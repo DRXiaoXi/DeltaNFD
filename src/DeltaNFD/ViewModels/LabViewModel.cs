@@ -63,7 +63,8 @@ public partial class AffinityCoreVm : ObservableObject
 /// <summary>实验室栏目（CPU 信息与核心调度）的页面状态。</summary>
 public partial class LabViewModel : ObservableObject
 {
-    private readonly ICpuTopologyService _cpu = ServiceLocator.Cpu;
+    private readonly ICpuTopologyService _cpu;
+    private readonly IPowerService _power;
 
     public bool NormalModeControlsEnabled => !OfflineModeGuard.BlocksNormalAutomation;
 
@@ -100,7 +101,7 @@ public partial class LabViewModel : ObservableObject
     }
 
     /// <summary>双CCD 调度的游戏 CCD 下拉选项（如 "CCD0（CPU0–15）"）。</summary>
-    public ObservableCollection<string> DualCcdChoices { get; } = new();
+    public IReadOnlyList<string> DualCcdChoices { get; private set; } = [];
 
     private CpuTopology? _topology;
 
@@ -206,53 +207,20 @@ public partial class LabViewModel : ObservableObject
     }
     partial void OnDualCcdVisibleChanged(bool value);
 
-    private bool dualCcdEnabled;
-    public bool DualCcdEnabled
-    {
-        get => dualCcdEnabled;
-        set => SetProperty(ref dualCcdEnabled, value);
-    }
-
-    private int dualCcdGameCcdIndex;
-    public int DualCcdGameCcdIndex
-    {
-        get => dualCcdGameCcdIndex;
-        set
-        {
-            if (!EqualityComparer<int>.Default.Equals(dualCcdGameCcdIndex, value))
-            {
-                OnPropertyChanging(nameof(DualCcdGameCcdIndex));
-                dualCcdGameCcdIndex = value;
-                OnDualCcdGameCcdIndexChanged(value);
-                OnPropertyChanged(nameof(DualCcdGameCcdIndex));
-            }
-        }
-    }
-    partial void OnDualCcdGameCcdIndexChanged(int value);
-
-    private int dualCcdApplyModeIndex;
-    public int DualCcdApplyModeIndex
-    {
-        get => dualCcdApplyModeIndex;
-        set
-        {
-            if (!EqualityComparer<int>.Default.Equals(dualCcdApplyModeIndex, value))
-            {
-                OnPropertyChanging(nameof(DualCcdApplyModeIndex));
-                dualCcdApplyModeIndex = value;
-                OnDualCcdApplyModeIndexChanged(value);
-                OnPropertyChanged(nameof(DualCcdApplyModeIndex));
-            }
-        }
-    }
-    partial void OnDualCcdApplyModeIndexChanged(int value);
+    private int dualCcdGameCcdIndex = -1;
+    public int DualCcdGameCcdIndex => dualCcdGameCcdIndex;
 
     private string dualCcdStatusText = "";
     public string DualCcdStatusText
     {
         get => dualCcdStatusText;
-        set => SetProperty(ref dualCcdStatusText, value);
+        private set
+        {
+            if (SetProperty(ref dualCcdStatusText, value)) OnPropertyChanged(nameof(ShowDualCcdStatus));
+        }
     }
+
+    public bool ShowDualCcdStatus => DualCcdStatusText.Length > 0;
 
     private bool singleCcdVisible;
     public bool SingleCcdVisible
@@ -261,29 +229,17 @@ public partial class LabViewModel : ObservableObject
         set => SetProperty(ref singleCcdVisible, value);
     }
 
-    private bool singleCcdBusy;
-    public bool SingleCcdBusy
-    {
-        get => singleCcdBusy;
-        set
-        {
-            if (!EqualityComparer<bool>.Default.Equals(singleCcdBusy, value))
-            {
-                OnPropertyChanging(nameof(SingleCcdBusy));
-                singleCcdBusy = value;
-                OnSingleCcdBusyChanged(value);
-                OnPropertyChanged(nameof(SingleCcdBusy));
-            }
-        }
-    }
-    partial void OnSingleCcdBusyChanged(bool value);
-
     private string singleCcdStatusText = "";
     public string SingleCcdStatusText
     {
         get => singleCcdStatusText;
-        set => SetProperty(ref singleCcdStatusText, value);
+        private set
+        {
+            if (SetProperty(ref singleCcdStatusText, value)) OnPropertyChanged(nameof(ShowSingleCcdStatus));
+        }
     }
+
+    public bool ShowSingleCcdStatus => SingleCcdStatusText.Length > 0;
 
     private string schemeStatusText = "正在读取无省电电源计划状态…";
     public string SchemeStatusText
@@ -392,45 +348,73 @@ public partial class LabViewModel : ObservableObject
 
     private bool _isGameRunning;
 
-    public bool CanRefresh => !IsLoading && !IntelPcoresBusy;
+    public bool CanRefresh => !IsLoading && !IsApplying && !IntelPcoresBusy;
 
-    public bool DualCcdApplyEnabled => !IsApplying && !IsLoading && DualCcdVisible;
+    public bool CanEditCcdSettings => !IsApplying && !IsLoading && NormalModeControlsEnabled && !ServiceLocator.Frame.FrameModeActive;
 
-    public bool DualCcdRevertEnabled => !IsApplying;
+    public bool CanEditDualCcdChoices => CanEditCcdSettings && DualCcdVisible;
+
+    public bool DualCcdEnabled { get; private set; }
+    public bool SingleCcdEnabled { get; private set; }
+
+    public bool CanToggleDualCcd => CanEditCcdSettings && (DualCcdEnabled || CanEditDualCcdChoices && DualCcdGameCcdIndex is 0 or 1);
+
+    public bool CanEditSingleCcdSettings => CanEditCcdSettings && SingleCcdVisible;
 
     partial void OnIsLoadingChanged(bool value)
     {
         OnPropertyChanged(nameof(CanPreferIntelPcores));
         OnPropertyChanged(nameof(IntelPcoreControlsEnabled));
         OnPropertyChanged(nameof(CanRefresh));
-        OnPropertyChanged(nameof(DualCcdApplyEnabled));
+        NotifyDualCcdChoiceAvailability();
     }
 
-    partial void OnDualCcdVisibleChanged(bool value) => OnPropertyChanged(nameof(DualCcdApplyEnabled));
+    partial void OnDualCcdVisibleChanged(bool value) => NotifyDualCcdChoiceAvailability();
+
+    private void NotifyDualCcdChoiceAvailability()
+    {
+        OnPropertyChanged(nameof(CanEditCcdSettings));
+        OnPropertyChanged(nameof(CanEditDualCcdChoices));
+        OnPropertyChanged(nameof(CanToggleDualCcd));
+        OnPropertyChanged(nameof(CanEditSingleCcdSettings));
+    }
 
     partial void OnIsApplyingChanged(bool value)
     {
         OnPropertyChanged(nameof(CanPreferIntelPcores));
         OnPropertyChanged(nameof(IntelPcoreControlsEnabled));
-        OnPropertyChanged(nameof(DualCcdApplyEnabled));
-        OnPropertyChanged(nameof(DualCcdRevertEnabled));
+        OnPropertyChanged(nameof(CanRefresh));
+        NotifyDualCcdChoiceAvailability();
     }
 
-    partial void OnSingleCcdBusyChanged(bool value)
+    internal void SelectDualCcdChoice(int value)
     {
-        OnPropertyChanged(nameof(SingleCcdApplyEnabled));
-        OnPropertyChanged(nameof(SingleCcdRestoreEnabled));
+        if (!CanEditDualCcdChoices || value is < 0 or > 1 || value >= DualCcdChoices.Count || value == DualCcdGameCcdIndex) return;
+        var result = SaveCcdPreference(s => s.DualCcdGameCcdIndex = value);
+        if (result.Success)
+        {
+            dualCcdGameCcdIndex = value;
+            UpdateCcdStatus(AppSettingsStore.Read());
+        }
+        else
+        {
+            DualCcdStatusText = result.Message;
+        }
+        OnPropertyChanged(nameof(DualCcdGameCcdIndex));
+        OnPropertyChanged(nameof(CanToggleDualCcd));
     }
 
-    partial void OnDualCcdGameCcdIndexChanged(int value) => SaveCcdChoice();
-
-    partial void OnDualCcdApplyModeIndexChanged(int value) => SaveCcdChoice();
-
-    private void SaveCcdChoice() => AppSettingsStore.Update(s =>
+    private void LoadDualCcdChoices(CpuTopology? topology, AppSettings saved)
     {
-        s.DualCcdGameCcdIndex = DualCcdGameCcdIndex;
-        s.DualCcdApplyModeIndex = DualCcdApplyModeIndex;
-    });
+        // 拿不到两个可用 CCD 时，不把原选择夹成 CCD0 并回写。
+        DualCcdVisible = topology is { IsAmdMultiCcd: true, GroupCount: 1 } && topology.Ccds.Count == 2 &&
+            topology.Ccds.All(c => c.Group == 0 && (c.Mask & ~1UL) != 0) &&
+            (topology.Ccds[0].Mask & topology.Ccds[1].Mask) == 0;
+        DualCcdChoices = DualCcdVisible ? topology!.Ccds.Select(c => $"CCD{c.Index}（掩码 0x{c.Mask:X}）").ToArray() : [];
+        dualCcdGameCcdIndex = DualCcdVisible && saved.DualCcdGameCcdIndex is 0 or 1 ? saved.DualCcdGameCcdIndex : -1;
+        OnPropertyChanged(nameof(DualCcdChoices));
+        OnPropertyChanged(nameof(DualCcdGameCcdIndex));
+    }
 
     // ---------------- 按本机处理器显示卡片 ----------------
 
@@ -456,10 +440,13 @@ public partial class LabViewModel : ObservableObject
         OnPropertyChanged(nameof(ShowSingleCcd));
     }
 
-    public LabViewModel()
+    public LabViewModel() : this(ServiceLocator.Cpu, ServiceLocator.Power) => _ = LoadAsync();
+
+    internal LabViewModel(ICpuTopologyService cpu, IPowerService power)
     {
+        _cpu = cpu;
+        _power = power;
         gameAffinityRuleEnabled = AppSettingsStore.Read().GameAffinityRuleEnabled;
-        _ = LoadAsync();
     }
 
     public void AttachGameState()
@@ -467,6 +454,8 @@ public partial class LabViewModel : ObservableObject
         ServiceLocator.Frame.PropertyChanged -= OnFramePropertyChanged;
         ServiceLocator.Frame.PropertyChanged += OnFramePropertyChanged;
         IsGameRunning = ServiceLocator.Frame.IsGameRunning;
+        UpdateCcdStatus(AppSettingsStore.Read());
+        NotifyDualCcdChoiceAvailability();
     }
 
     public void DetachGameState() => ServiceLocator.Frame.PropertyChanged -= OnFramePropertyChanged;
@@ -477,19 +466,32 @@ public partial class LabViewModel : ObservableObject
         {
             IsGameRunning = ServiceLocator.Frame.IsGameRunning;
         }
+        else if (e.PropertyName == nameof(IFrameService.FrameModeActive))
+        {
+            NotifyDualCcdChoiceAvailability();
+        }
+        else if (e.PropertyName == nameof(IFrameService.DualCcdSchedulingEnabled))
+        {
+            UpdateCcdStatus(AppSettingsStore.Read());
+        }
     }
 
     public async Task LoadAsync()
     {
-        if (IsLoading)
-        {
-            return;
-        }
+        if (IsLoading || IsApplying) return;
 
         IsLoading = true;
         try
         {
-            var topology = await _cpu.GetTopologyAsync();
+            CpuTopology topology;
+            try { topology = await _cpu.GetTopologyAsync(); }
+            catch (Exception ex)
+            {
+                Log.Warn("CPU 拓扑读取未完成：" + ex.Message);
+                LoadDualCcdChoices(null, AppSettingsStore.Read());
+                TopologyText = DualCcdStatusText = "CPU 拓扑暂不可用，已保留双 CCD 设置，请重新检测。";
+                return;
+            }
             _topology = topology;
             OnPropertyChanged(nameof(AffinityRuleSupported));
             // 大小核相关绑定依赖 _topology，刷新后必须通知，否则 P/E 按钮与标签不会出现
@@ -504,8 +506,6 @@ public partial class LabViewModel : ObservableObject
             CpuNameText = topology.CpuName;
             VendorText = topology.Vendor;
             TopologyText = $"物理核心 {topology.PhysicalCores} · 逻辑处理器 {topology.LogicalProcessors} · 处理器组 {topology.GroupCount}";
-            DualCcdVisible = topology.IsAmdMultiCcd && topology.Ccds.Count == 2 &&
-                topology.GroupCount == 1 && topology.Ccds.All(c => c.Group == 0);
 
             // CPU 亲和性规则：按逻辑处理器数重建核心勾选（勾选状态从持久化掩码读回；0 = 视为全核）
             _affinitySuppress = true;
@@ -564,28 +564,11 @@ public partial class LabViewModel : ObservableObject
                 });
             }
 
-            // 掩码来自实际 Die/L3 覆盖，不能假设两组逻辑处理器均分且连续。
-            DualCcdChoices.Clear();
-            foreach (var ccd in topology.Ccds.Take(2))
-            {
-                DualCcdChoices.Add($"CCD{ccd.Index}（掩码 0x{ccd.Mask:X}）");
-            }
-
             var stored = AppSettingsStore.Read();
-            DualCcdApplyModeIndex = Math.Clamp(stored.DualCcdApplyModeIndex, 0, 1);
-            DualCcdGameCcdIndex = Math.Clamp(stored.DualCcdGameCcdIndex, 0, Math.Max(0, DualCcdChoices.Count - 1));
-            SingleCcdStatusText = stored.SingleCcdExcludeCpu0Enabled
-                ? "单CCD规则已保存：工具启动后自动恢复，目标游戏启动时排除 CPU0。"
-                : "单CCD规则未启用。";
-            DualCcdStatusText = stored.DualCcdArmed
-                ? $"已登记帧格生效：帧格开启时游戏使用 CCD{stored.DualCcdGameCcdIndex}，退出帧格后撤销。"
-                : stored.DualCcdImmediateEnabled
-                    ? $"双CCD立即调度已保存：工具启动后重新应用，游戏使用 CCD{stored.DualCcdGameCcdIndex}。"
-                    : "双CCD调度未启用。";
+            LoadDualCcdChoices(topology, stored);
+            UpdateCcdStatus(stored);
 
             IsGameRunning = await _cpu.IsGameRunningAsync();
-            OnPropertyChanged(nameof(SingleCcdApplyEnabled));
-            OnPropertyChanged(nameof(SingleCcdRestoreEnabled));
         }
         finally
         {
@@ -787,68 +770,50 @@ public partial class LabViewModel : ObservableObject
             : $"已选 {coreCount} 核 · 掩码 0x{mask:X} · 游戏运行时自动应用硬锁核";
     }
 
-    // ---------------- 双CCD 专属调度 ----------------
+    // ---------------- 帧格 CCD 调度登记 ----------------
 
-    /// <summary>应用双CCD专属调度：立即生效模式马上调整亲和性；帧格生效模式登记到帧格模式随开关自动启停。</summary>
-    public async Task<OperationResult?> ApplyDualCcdAsync()
+    internal void SetCcdEnabled(bool dual, bool enabled)
     {
-        using var targetOperation = ServiceLocator.GameTarget.BeginOperation();
-        if (IsApplying)
+        if (enabled == (dual ? DualCcdEnabled : SingleCcdEnabled)) return;
+        if (!(dual ? CanToggleDualCcd : CanEditSingleCcdSettings)) return;
+        var result = SaveCcdPreference(settings =>
         {
-            return null;
+            if (dual)
+            {
+                if (enabled && settings.DualCcdGameCcdIndex != DualCcdGameCcdIndex)
+                    throw new InvalidOperationException("游戏 CCD 选择已变更，请重新检测。");
+                FrameCcdScheduling.SetDualEnabled(settings, enabled);
+            }
+            else FrameCcdScheduling.SetSingleEnabled(settings, enabled);
+        });
+        UpdateCcdStatus(AppSettingsStore.Read());
+        if (!result.Success)
+        {
+            if (dual) DualCcdStatusText = result.Message;
+            else SingleCcdStatusText = result.Message;
         }
+    }
 
-        // 硬件未检出多 CCD（虚拟机等环境）：给明确提示而不是静默无反应
-        if (DualCcdVisible == false)
-        {
-            return OperationResult.Fail("本机未检测到可用于调度的 AMD 双 CCD 掩码，双CCD调度不适用。");
-        }
+    private OperationResult SaveCcdPreference(Action<AppSettings> update)
+    {
+        if (!CanEditCcdSettings)
+            return OperationResult.Fail("请停用帧格，并等待当前操作完成后再修改 CCD 登记。");
 
         IsApplying = true;
         try
         {
-            if (DualCcdApplyModeIndex == 1)
+            AppSettingsStore.UpdateRequired(s =>
             {
-                // 从立即模式切到帧格模式时，先撤销旧的立即调度，避免留下未登记的运行时状态。
-                if (AppSettingsStore.Read().DualCcdImmediateEnabled)
-                {
-                    var revert = await _cpu.RevertDualCcdSchedulingAsync();
-                    if (!revert.Success)
-                    {
-                        return revert;
-                    }
-                }
-
-                // 帧格生效：只登记配置，开启帧格模式时由 FrameService 自动应用、关闭时自动撤销
-                AppSettingsStore.Update(s =>
-                {
-                    s.DualCcdArmed = true;
-                    s.DualCcdImmediateEnabled = false;
-                    s.DualCcdGameCcdIndex = DualCcdGameCcdIndex;
-                    s.DualCcdApplyModeIndex = 1;
-                });
-                return OperationResult.Ok(
-                    $"已登记：开启帧格模式时自动把游戏独占到 {CcdLabel(DualCcdGameCcdIndex)}"
-                    + "（其他进程推到另一个 CCD），关闭帧格模式时自动撤销。");
-            }
-
-            var result = await _cpu.ApplyDualCcdSchedulingAsync(DualCcdGameCcdIndex);
-            // 立即生效模式：清除帧格联动登记，避免下次开帧格重复应用
-            AppSettingsStore.Update(s =>
-            {
-                s.DualCcdArmed = false;
-                s.DualCcdApplyModeIndex = 0;
-                if (result.Success)
-                {
-                    s.DualCcdImmediateEnabled = true;
-                    s.SingleCcdExcludeCpu0Enabled = false;
-                }
+                if (s.FrameModeActive) throw new InvalidOperationException("请停用帧格后再修改 CCD 登记。");
+                update(s);
             });
-            if (result.Success)
-            {
-                _ = RefreshHeteroPoliciesAsync(); // 调度已强制覆写异类策略，刷新下拉显示
-            }
-            return result;
+            ServiceLocator.Frame.RefreshDualCcdArmState();
+            return OperationResult.Ok("");
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("CCD 调度登记未能确认保存：" + ex.Message);
+            return OperationResult.Fail("CCD 调度登记未能确认保存。" + ex.Message);
         }
         finally
         {
@@ -856,119 +821,19 @@ public partial class LabViewModel : ObservableObject
         }
     }
 
-    /// <summary>撤销双CCD专属调度（恢复所有进程到全部核心，并清除帧格联动登记）。</summary>
-    public async Task<OperationResult?> RevertDualCcdAsync()
+    private void UpdateCcdStatus(AppSettings settings)
     {
-        using var targetOperation = ServiceLocator.GameTarget.BeginOperation();
-        if (IsApplying)
-        {
-            return null;
-        }
-
-        IsApplying = true;
-        try
-        {
-            var result = await _cpu.RevertDualCcdSchedulingAsync();
-            AppSettingsStore.Update(s =>
-            {
-                s.DualCcdArmed = false;
-                s.DualCcdImmediateEnabled = false;
-            });
-            if (result.Success)
-            {
-                var settings = AppSettingsStore.Read();
-                if (settings.SingleCcdExcludeCpu0Enabled)
-                {
-                    var singleCcd = await _cpu.ExcludeCpu0FromGameAsync();
-                    if (!singleCcd.Success)
-                    {
-                        return OperationResult.Fail($"双CCD调度已撤销，但已保存的单CCD规则恢复失败：{singleCcd.Message}");
-                    }
-                }
-
-                _ = RefreshHeteroPoliciesAsync(); // 异类策略已还原原值，刷新下拉显示
-            }
-            return result;
-        }
-        finally
-        {
-            IsApplying = false;
-        }
-    }
-
-    private string CcdLabel(int index) =>
-        index >= 0 && index < DualCcdChoices.Count ? DualCcdChoices[index] : $"CCD{index}";
-
-    // ---------------- 单CCD 优化调度 ----------------
-
-    /// <summary>按钮不再要求游戏在运行：未运行时点击=登记规则，游戏启动后由轮询自动应用并持续保持。</summary>
-    public bool SingleCcdApplyEnabled => !SingleCcdBusy;
-
-    public bool SingleCcdRestoreEnabled => !SingleCcdBusy;
-
-    /// <summary>排除 CPU0（单CCD 优化调度）。</summary>
-    public async Task<OperationResult?> ExcludeCpu0Async()
-    {
-        using var targetOperation = ServiceLocator.GameTarget.BeginOperation();
-        if (SingleCcdBusy)
-        {
-            return null;
-        }
-
-        SingleCcdBusy = true;
-        try
-        {
-            if (CpuFrameStatusState.DualCcdSchedulingActive)
-            {
-                var dualCcd = await _cpu.RevertDualCcdSchedulingAsync();
-                if (!dualCcd.Success)
-                {
-                    return dualCcd;
-                }
-            }
-
-            var result = await _cpu.ExcludeCpu0FromGameAsync();
-            if (result.Success)
-            {
-                AppSettingsStore.Update(s =>
-                {
-                    s.SingleCcdExcludeCpu0Enabled = true;
-                    s.DualCcdImmediateEnabled = false;
-                });
-                _ = RefreshHeteroPoliciesAsync(); // 调度已强制覆写异类策略，刷新下拉显示
-            }
-            return result;
-        }
-        finally
-        {
-            SingleCcdBusy = false;
-        }
-    }
-
-    /// <summary>恢复目标游戏到全部核心。</summary>
-    public async Task<OperationResult?> RestoreFullCoresAsync()
-    {
-        using var targetOperation = ServiceLocator.GameTarget.BeginOperation();
-        if (SingleCcdBusy)
-        {
-            return null;
-        }
-
-        SingleCcdBusy = true;
-        try
-        {
-            var result = await _cpu.RestoreGameFullCoresAsync();
-            if (result.Success)
-            {
-                AppSettingsStore.Update(s => s.SingleCcdExcludeCpu0Enabled = false);
-                _ = RefreshHeteroPoliciesAsync(); // 异类策略已还原原值，刷新下拉显示
-            }
-            return result;
-        }
-        finally
-        {
-            SingleCcdBusy = false;
-        }
+        var (dual, single) = FrameCcdScheduling.Selected(settings);
+        var dualChanged = DualCcdEnabled != dual;
+        var singleChanged = SingleCcdEnabled != single;
+        DualCcdEnabled = dual;
+        SingleCcdEnabled = single;
+        if (dualChanged) OnPropertyChanged(nameof(DualCcdEnabled));
+        if (singleChanged) OnPropertyChanged(nameof(SingleCcdEnabled));
+        OnPropertyChanged(nameof(CanToggleDualCcd));
+        DualCcdStatusText = !DualCcdVisible && ShowDualCcd
+            ? "暂未取得可用的双 CCD 掩码，已保留此前选择。" : "";
+        SingleCcdStatusText = "";
     }
 
     // ---------------- 无省电电源计划（显示名「无省电释放模式」） ----------------
@@ -996,7 +861,7 @@ public partial class LabViewModel : ObservableObject
     {
         try
         {
-            var schemes = await ServiceLocator.Power.GetSchemesAsync();
+            var schemes = await _power.GetSchemesAsync();
             var settings = AppSettingsStore.Read();
             var guid = settings.AtlasPowerSchemeGuid;
             var scheme = schemes.FirstOrDefault(s => !string.IsNullOrWhiteSpace(guid) && s.Guid.Equals(guid, StringComparison.OrdinalIgnoreCase))
@@ -1041,7 +906,7 @@ public partial class LabViewModel : ObservableObject
         {
             Log.Info("调度改善·电源计划：点击导入/修正名称");
             var wasImported = SchemeImported;
-            var result = await ServiceLocator.Power.ImportNoPowerSaveSchemeAsync();
+            var result = await _power.ImportNoPowerSaveSchemeAsync();
             Log.Info($"调度改善·电源计划：导入结果={(result.Success ? "成功" : "失败")}，说明={result.Message}");
             if (!result.Success)
             {
@@ -1071,7 +936,7 @@ public partial class LabViewModel : ObservableObject
             var guid = settings.AtlasPowerSchemeGuid;
             if (string.IsNullOrWhiteSpace(guid))
             {
-                guid = (await ServiceLocator.Power.GetSchemesAsync())
+                guid = (await _power.GetSchemesAsync())
                     .FirstOrDefault(s => s.Name == PowerSchemes.NoPowerSaveSchemeName)?.Guid;
             }
 
@@ -1082,7 +947,7 @@ public partial class LabViewModel : ObservableObject
                 return;
             }
 
-            var activate = await ServiceLocator.Power.SetSchemeAsync(guid);
+            var activate = await _power.SetSchemeAsync(guid);
             Log.Info($"调度改善·电源计划：导入后自动激活结果={(activate.Success ? "成功" : "失败")}，目标 GUID={guid}，说明={activate.Message}");
             var activateNote = activate.Success
                 ? "导入后已自动激活，立即生效。"
@@ -1120,7 +985,7 @@ public partial class LabViewModel : ObservableObject
             Log.Info($"调度改善·电源计划：点击切换，页面 GUID={(string.IsNullOrWhiteSpace(guid) ? "(空)" : guid)}");
             if (string.IsNullOrWhiteSpace(guid))
             {
-                var import = await ServiceLocator.Power.ImportNoPowerSaveSchemeAsync();
+                var import = await _power.ImportNoPowerSaveSchemeAsync();
                 Log.Info($"调度改善·电源计划：切换前自动导入结果={(import.Success ? "成功" : "失败")}，说明={import.Message}");
                 if (!import.Success)
                 {
@@ -1137,7 +1002,7 @@ public partial class LabViewModel : ObservableObject
                 return OperationResult.Fail(SchemeStatusText);
             }
 
-            var result = await ServiceLocator.Power.SetSchemeAsync(guid);
+            var result = await _power.SetSchemeAsync(guid);
             Log.Info($"调度改善·电源计划：切换结果={(result.Success ? "成功" : "失败")}，目标 GUID={guid}，说明={result.Message}");
             if (result.Success)
             {
@@ -1187,7 +1052,7 @@ public partial class LabViewModel : ObservableObject
     {
         try
         {
-            var infos = await ServiceLocator.Power.GetHeteroPoliciesAsync();
+            var infos = await _power.GetHeteroPoliciesAsync();
             HeteroItems.Clear();
             foreach (var info in infos)
             {
@@ -1306,7 +1171,7 @@ public partial class LabViewModel : ObservableObject
         OnPropertyChanged(nameof(CanPreferIntelPcores));
         try
         {
-            var result = await ServiceLocator.Power.SetHeteroPolicyAsync(item.SettingGuid, value);
+            var result = await _power.SetHeteroPolicyAsync(item.SettingGuid, value);
             var notice = PowerLockConflictNotice();
             HeteroStatusText = $"{item.Title}：{result.Message}" + (notice.Length > 0 ? "\n" + notice : "");
             RefreshPowerLockNotice();

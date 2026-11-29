@@ -76,10 +76,10 @@
                                 <Grid ColumnSpacing="16">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                                     <StackPanel Spacing="4">
-                                        <TextBlock Text="{x:Bind GamePriorityTitle, Mode=OneWay}" FontWeight="SemiBold" TextWrapping="Wrap" ui:HelpTip.Text="一键帧格激活且当前目标游戏运行时，持续维持下方三项优先级。自定义模式按所选 EXE 的完整路径核验，同名的其他程序不会纳入。关闭帧格、停止监控或退出工具时按原值恢复；手动与规则设置优先。修改档位或更换目标前请先停用帧格。&#10;&#10;实时 CPU 优先级可能影响系统和输入响应。IO 高优先级受 Windows 权限与接口限制；写入或回读失败时会明确提示未生效，不绕过系统或反作弊保护。"/>
-                                        <TextBlock Text="帧格激活且当前目标游戏运行时维持下方三项优先级，退出时恢复原值。" Style="{StaticResource CardDescStyle}" TextWrapping="Wrap"/>
+                                        <TextBlock Text="{x:Bind GamePriorityTitle, Mode=OneWay}" FontWeight="SemiBold" TextWrapping="Wrap" ui:HelpTip.Text="一个总开关统一控制下方 CPU、IO、内存及 GPU 优先级。自定义模式按所选 EXE 的完整路径核验，同名的其他程序不会纳入。关闭帧格、停止监控或退出工具时按原值恢复；手动与规则设置优先。修改档位或更换目标前请先停用帧格。&#10;&#10;实时 CPU 优先级可能影响系统和输入响应。IO 高优先级受 Windows 权限与接口限制；写入或回读失败时会明确提示未生效，不绕过系统或反作弊保护。"/>
+                                        <TextBlock Text="帧格激活且当前目标游戏运行时维持四项优先级，退出时恢复原值。" Style="{StaticResource CardDescStyle}" TextWrapping="Wrap"/>
                                     </StackPanel>
-                                    <ToggleSwitch Grid.Column="1" VerticalAlignment="Center" IsOn="{x:Bind FrameSrv.GameProcessPriorityEnabled, Mode=TwoWay}" IsEnabled="{x:Bind FrameSrv.FeaturesEditable, Mode=OneWay}" OnContent="" OffContent="" MinWidth="0" AutomationProperties.Name="{x:Bind GamePriorityTitle, Mode=OneWay}"/>
+                                    <ToggleSwitch Grid.Column="1" VerticalAlignment="Center" IsOn="{x:Bind FrameSrv.GameProcessPriorityEnabled, Mode=TwoWay}" IsEnabled="{x:Bind FrameSrv.FeaturesEditable, Mode=OneWay}" OnContent="" OffContent="" MinWidth="0" AutomationProperties.Name="目标游戏进程及 GPU 优先级"/>
                                 </Grid>
                                 <Grid ColumnSpacing="16">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -102,58 +102,18 @@
                                         <ComboBoxItem Content="正常（默认）"/><ComboBoxItem Content="低于正常"/><ComboBoxItem Content="中"/><ComboBoxItem Content="低"/><ComboBoxItem Content="非常低"/>
                                     </ComboBox>
                                 </Grid>
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="GPU 优先级" TextWrapping="Wrap" VerticalAlignment="Center"
+                                        ui:HelpTip.Text="使用 Windows GPU 进程调度优先级，按当前游戏完整 EXE 路径和进程身份核对。与 CPU、IO、内存选项由同一个帧格总开关统一启停，关闭、退出游戏或退出工具时恢复原值；进程管理的手动和规则设置优先。不开放实时 GPU 档位；权限或驱动拒绝时显示未生效。此档位不等于 NVIDIA 前后台资源比例，也不保证帧率提升。"/>
+                                <ComboBox Grid.Column="1" MinWidth="180" SelectedIndex="{x:Bind GameGpuPriorityIndex, Mode=OneWay}" IsEnabled="{x:Bind GamePriorityOptionsEditable, Mode=OneWay}" SelectionChanged="GameGpuPriority_Changed" AutomationProperties.Name="目标游戏 GPU 调度优先级">
+                                        <ComboBoxItem Content="高"/><ComboBoxItem Content="高于正常"/><ComboBoxItem Content="正常"/><ComboBoxItem Content="低于正常"/><ComboBoxItem Content="低"/>
+                                    </ComboBox>
+                                                                </Grid>
                                 <TextBlock Text="{x:Bind GamePriorityStatusText, Mode=OneWay}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                             </StackPanel>
                         </Grid>
-                        <Grid Style="{StaticResource FeatureTileGridStyle}" Margin="0,4" ui:HoverLift.Enabled="True">
-                            <StackPanel Spacing="10">
-                                <Grid ColumnSpacing="16">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <StackPanel Spacing="4">
-                                        <TextBlock Text="{x:Bind GameGpuPriorityTitle, Mode=OneWay}" FontWeight="SemiBold" TextWrapping="Wrap" ui:HelpTip.Text="使用 Windows GPU 进程调度优先级，按当前游戏完整 EXE 路径和进程身份核对。随帧格启用，关闭、退出游戏或退出工具后恢复原值；进程管理的手动和规则设置优先。不开放实时 GPU 档位，权限或驱动拒绝时显示未生效。此档位不等于 NVIDIA 前后台资源比例，也不保证帧率提升。"/>
-                                        <TextBlock Text="仅调整当前目标游戏，适用于支持接口的 NVIDIA、AMD 和 Intel 显卡；以回读结果为准。" Style="{StaticResource CardDescStyle}" TextWrapping="Wrap"/>
-                                    </StackPanel>
-                                    <ToggleSwitch Grid.Column="1" IsOn="{x:Bind FrameSrv.GameGpuPriorityEnabled, Mode=TwoWay}" IsEnabled="{x:Bind FrameSrv.FeaturesEditable, Mode=OneWay}" OnContent="" OffContent="" MinWidth="0" AutomationProperties.Name="{x:Bind GameGpuPriorityTitle, Mode=OneWay}"/>
-                                </Grid>
-                                <Grid ColumnSpacing="16">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <TextBlock Text="GPU 调度优先级" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                                    <ComboBox Grid.Column="1" MinWidth="180" SelectedIndex="{x:Bind GameGpuPriorityIndex, Mode=OneWay}" IsEnabled="{x:Bind GameGpuPriorityOptionsEditable, Mode=OneWay}" SelectionChanged="GameGpuPriority_Changed" AutomationProperties.Name="目标游戏 GPU 调度优先级">
-                                        <ComboBoxItem Content="高"/><ComboBoxItem Content="高于正常"/><ComboBoxItem Content="正常"/><ComboBoxItem Content="低于正常"/><ComboBoxItem Content="低"/>
-                                    </ComboBox>
-                                </Grid>
-                                <TextBlock Text="{x:Bind GameGpuPriorityStatusText, Mode=OneWay}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-                            </StackPanel>
-                        </Grid>
-                        <Grid Style="{StaticResource FeatureTileGridStyle}" Margin="0,4" ui:HoverLift.Enabled="True">
-                            <StackPanel Spacing="10">
-                                <Grid ColumnSpacing="16">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <StackPanel Spacing="4">
-                                        <TextBlock Text="NVIDIA 前后台 GPU 比例" FontWeight="SemiBold" TextWrapping="Wrap" ui:HelpTip.Text="采用 NVIDIA App 相同的后台 YieldPct 数值：前台优先 10%，默认 20%，后台优先 50%；前台显示为 100% 减去后台比例。此为全局调度偏好，影响所有前台和后台 GPU 应用，比例不代表实际占用或独占资源。已核验的 621.14 驱动库配合单张 Blackwell 架构 NVIDIA 显卡，可直接通过驱动生效，无需安装 NVIDIA App；其他组合尝试已核验的 NVIDIA App 兼容模式。需要 HAGS 已生效。先备份实际原值，写后回读，帧格或目标游戏结束后恢复；检测到外部改动时退出接管并保留原值备份，不覆盖 NVIDIA App 的新设置。"/>
-                                        <TextBlock Text="影响所有应用；游戏或帧格结束后恢复原值。需 HAGS、NVIDIA App 11.0.9.585。" Style="{StaticResource CardDescStyle}" TextWrapping="Wrap"/>
-                                    </StackPanel>
-                                    <ToggleSwitch Grid.Column="1" IsOn="{x:Bind FrameSrv.NvidiaGpuShareEnabled, Mode=TwoWay}" IsEnabled="{x:Bind FrameSrv.FeaturesEditable, Mode=OneWay}" OnContent="" OffContent="" MinWidth="0" AutomationProperties.Name="NVIDIA 前后台 GPU 比例"/>
-                                </Grid>
-                                <ComboBox HorizontalAlignment="Stretch" SelectedIndex="{x:Bind NvidiaGpuPresetIndex, Mode=OneWay}" IsEnabled="{x:Bind NvidiaGpuOptionsEditable, Mode=OneWay}" SelectionChanged="NvidiaGpuPreset_Changed" AutomationProperties.Name="NVIDIA GPU 比例预设">
-                                    <ComboBoxItem Content="前台优先 · 前台 90% / 后台 10%"/>
-                                    <ComboBoxItem Content="默认 · 前台 80% / 后台 20%"/>
-                                    <ComboBoxItem Content="后台优先 · 前台 50% / 后台 50%"/>
-                                    <ComboBoxItem Content="自定义（按驱动支持范围验证）"/>
-                                </ComboBox>
-                                <Grid ColumnSpacing="16">
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <StackPanel Spacing="4">
-                                        <TextBlock Text="后台 GPU 比例（%）" TextWrapping="Wrap"/>
-                                        <TextBlock Text="{x:Bind NvidiaGpuRatioText, Mode=OneWay}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
-                                    </StackPanel>
-                                    <NumberBox x:Name="NvidiaGpuPercentBox" Grid.Column="1" Width="140" Minimum="0" Maximum="100" SmallChange="1" SpinButtonPlacementMode="Inline" Value="{x:Bind NvidiaGpuPercent, Mode=OneWay}" IsEnabled="{x:Bind NvidiaGpuOptionsEditable, Mode=OneWay}" ValueChanged="NvidiaGpuPercent_Changed" AutomationProperties.Name="后台 GPU 比例，百分比"/>
-                                </Grid>
-                                <TextBlock Text="{x:Bind NvidiaGpuRangeText, Mode=OneWay}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
-                                <TextBlock Text="{x:Bind NvidiaGpuShareStatusText, Mode=OneWay}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-                            </StackPanel>
-                        </Grid>
-                        <!-- 功能：游戏期间 DWM 持续监测与异常重启 -->
+                        <!-- 功能：目标游戏启动时重启 DWM -->
                         <Grid ColumnSpacing="16" Style="{StaticResource FeatureTileGridStyle}" Margin="0,4" ui:HoverLift.Enabled="True">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -161,7 +121,7 @@
                             </Grid.ColumnDefinitions>
                             <StackPanel Spacing="4" VerticalAlignment="Center">
                                 <StackPanel Orientation="Horizontal" Spacing="8">
-                                    <TextBlock Text="持续监测并修复 DWM 高占用" FontWeight="SemiBold" TextWrapping="Wrap" ui:HelpTip.Text="开启帧格且目标游戏运行时持续采样 DWM CPU。连续两个至少 3 秒的采样均达到半个逻辑核心负载时，才请求重启当前桌面的 DWM；等待新进程稳定后复查。两次重启至少间隔 60 秒，连续两次未恢复会暂停自动重启。工作集仅供参考，不以 200 MiB 或内存扫描结果单独触发重启。屏幕可能短暂闪烁，全屏应用可能切回桌面。"/>
+                                    <TextBlock Text="目标游戏启动时重启 DWM" FontWeight="SemiBold" TextWrapping="Wrap" ui:HelpTip.Text="开启一键帧格模式后，目标游戏默认启动满 5 秒就自动尝试重启一次当前桌面的 DWM。此操作在任何 CPU 占用下都会触发，随后等待新进程稳定并复查 CPU。屏幕可能短暂闪烁，全屏应用可能切回桌面。"/>
                                     <Border Style="{StaticResource ChipBorderStyle}" Background="{ThemeResource ControlFillColorDefaultBrush}">
                                         <TextBlock Text="当前桌面会话" Style="{StaticResource CaptionStyle}"/>
                                     </Border>
@@ -322,17 +282,17 @@
                                 </StackPanel>
                             </Border>
                         </StackPanel>
-                        <!-- 功能：双CCD 专属调度（实验室登记为帧格生效时才显示） -->
+                        <!-- 调度改善登记后显示双 CCD 联动选项。 -->
                         <Grid x:Name="DualCcdFrameOption" x:Load="{x:Bind FrameSrv.IsDualCcdArmed, Mode=OneWay}" ColumnSpacing="16" Style="{StaticResource FeatureTileGridStyle}" Margin="0,4" ui:HoverLift.Enabled="True">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
                                 <ColumnDefinition Width="Auto"/>
                             </Grid.ColumnDefinitions>
                             <StackPanel Spacing="4" VerticalAlignment="Center">
-                                <TextBlock Text="双CCD 专属调度（帧格生效）" FontWeight="SemiBold" TextWrapping="Wrap" ui:HelpTip.Text="已在调度改善把双CCD调度的生效方式设为「帧格生效」：开启一键帧格模式时自动让游戏独占一个 CCD、其余进程推到另一个 CCD，退出帧格模式时自动撤销。关闭本开关则帧格模式不再联动双CCD调度（登记仍在，可在调度改善调整或撤销）。"/>
+                                <TextBlock Text="双CCD 专属调度（帧格生效）" FontWeight="SemiBold" TextWrapping="Wrap" ui:HelpTip.Text="此开关与调度改善页同步。开启双 CCD 会关闭单 CCD，之后启动帧格才应用调度。退出帧格时撤销。"/>
                                 <TextBlock Style="{StaticResource NoteStyle}" TextWrapping="Wrap" Text="帧格开启时让游戏独占一个 CCD，退出时撤销。"/>
                             </StackPanel>
-                            <ToggleSwitch Grid.Column="1" VerticalAlignment="Center" IsOn="{x:Bind FrameSrv.DualCcdSchedulingEnabled, Mode=TwoWay}" IsEnabled="{x:Bind FrameSrv.FeaturesEditable, Mode=OneWay}" OnContent="" OffContent="" MinWidth="0" Margin="0" HorizontalAlignment="Right"/>
+                            <ToggleSwitch Grid.Column="1" VerticalAlignment="Center" IsOn="{x:Bind FrameSrv.DualCcdSchedulingEnabled, Mode=TwoWay}" IsEnabled="{x:Bind FrameSrv.FeaturesEditable, Mode=OneWay}" AutomationProperties.Name="帧格双 CCD 调度" OnContent="" OffContent="" MinWidth="0" Margin="0" HorizontalAlignment="Right"/>
                         </Grid>
                     </StackPanel>
                 </Border>
@@ -346,7 +306,7 @@
                             <ColumnDefinition Width="Auto"/>
                         </Grid.ColumnDefinitions>
                         <StackPanel Spacing="3" VerticalAlignment="Center">
-                            <TextBlock Text="手动重启 DWM" FontWeight="SemiBold" TextWrapping="Wrap" ui:HelpTip.Text="手动请求重启当前桌面的 DWM，并等待新进程稳定后复查 CPU；同样遵守 60 秒冷却。未确认新进程或复查仍高占用时会明确提示。"/>
+                            <TextBlock Text="手动重启 DWM" FontWeight="SemiBold" TextWrapping="Wrap" ui:HelpTip.Text="手动请求重启当前桌面的 DWM，并等待新进程稳定后复查 CPU。手动操作需等最近一次重启尝试满 60 秒。未确认新进程或复查仍高占用时会明确提示。"/>
                             <TextBlock Style="{StaticResource WarningTextStyle}" TextWrapping="Wrap" Text="屏幕会短暂闪烁，全屏游戏会切回桌面；两次重启至少间隔 60 秒。"/>
                         </StackPanel>
                         <Button Grid.Column="1" Content="立即重启 DWM" VerticalAlignment="Center" Click="RestartDwmButton_Click" Style="{StaticResource DangerButtonStyle}"/>
@@ -357,7 +317,7 @@
             <Grid>
                 <Border Style="{StaticResource CardBorderStyle}" Padding="20,14" ui:HoverLift.Enabled="False">
                     <StackPanel Spacing="6">
-                        <TextBlock Text="使用说明" FontWeight="SemiBold" TextWrapping="Wrap" ui:HelpTip.Text="· DWM 自动守护只在帧格开启且目标游戏运行时采样，游戏退出、帧格关闭或工具退出后停止；正常 CPU 不因游戏启动而重启。复用已有监控循环，不新增常驻计时器。&#10;&#10;· 开启「电源计划锁定」后，一键帧格模式会锁定你选择的计划（默认当前计划，防止被其他程序改成省电方案），并快照该计划的非亮度设置：游戏期间被改动的计划内容（含调度改善的「异类调度策略」）会按快照自动还原；普通亮度、暗屏亮度和自适应亮度不参与内容守护或旧快照恢复；退出时自动解除并还原原计划。&#10;&#10;· 「加速系统响应模式」三项机制全部为运行时行为：不写系统配置、不修改任何电源计划，退出帧格/关闭工具后自动恢复，重启无残留。&#10;&#10;· 「前台加速响应」与「降低省电延迟」在开启帧格时写入系统调度/省电设置（降低省电延迟含电源计划的 USB 选择性暂停与 PCI Express 链接状态电源管理 ASPM），退出帧格时自动还原为开启前的原值；原值备份独立保存，重启后退出帧格仍能完整还原。&#10;&#10;· 双CCD 专属调度在调度改善的生效方式选为「帧格生效」后会作为帧格选项出现在本页，随帧格模式自动启停。&#10;&#10;· 重启 DWM 瞬间屏幕会黑一下 / 闪一下并自动恢复，全屏游戏中执行会短暂切回桌面，属正常现象。"/>
+                        <TextBlock Text="使用说明" FontWeight="SemiBold" TextWrapping="Wrap" ui:HelpTip.Text="· 开启帧格和 DWM 自动重启选项后，每轮游戏启动时只自动尝试重启一次。游戏退出后，等待下一次启动。&#10;&#10;· 开启「电源计划锁定」后，一键帧格模式会锁定你选择的计划（默认当前计划，防止被其他程序改成省电方案），并快照该计划的非亮度设置：游戏期间被改动的计划内容（含调度改善的「异类调度策略」）会按快照自动还原；普通亮度、暗屏亮度和自适应亮度不参与内容守护或旧快照恢复；退出时自动解除并还原原计划。&#10;&#10;· 「加速系统响应模式」三项机制全部为运行时行为：不写系统配置、不修改任何电源计划，退出帧格/关闭工具后自动恢复，重启无残留。&#10;&#10;· 「前台加速响应」与「降低省电延迟」在开启帧格时写入系统调度/省电设置（降低省电延迟含电源计划的 USB 选择性暂停与 PCI Express 链接状态电源管理 ASPM），退出帧格时自动还原为开启前的原值；原值备份独立保存，重启后退出帧格仍能完整还原。&#10;&#10;· 在调度改善登记的单 CCD 或双 CCD 调度随帧格启停。双 CCD 登记后可在本页调整联动开关。&#10;&#10;· 重启 DWM 瞬间屏幕会黑一下 / 闪一下并自动恢复，全屏游戏中执行会短暂切回桌面，属正常现象。"/>
                         <TextBlock Style="{StaticResource NoteStyle}" Text="开关会自动保存；帧格激活期间功能开关锁定，请先退出帧格再修改。"/>
                         <TextBlock Style="{StaticResource WarningTextStyle}" Text="帧格意外退出（如进程被结束）时临时改写不会自动还原；重新打开本工具后再开启/退出一次帧格即可还原。"/>
                     </StackPanel>

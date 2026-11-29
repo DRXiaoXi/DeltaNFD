@@ -216,8 +216,7 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
         nameof(GameTimerIgnoreStatusText),
         nameof(GamePriorityStatusText), nameof(GamePriorityOptionsEditable), nameof(GameCpuPriorityIndex), nameof(GameIoPriorityIndex), nameof(GameMemoryPriorityIndex),
         nameof(GamePriorityTitle), nameof(TargetLabel),
-        nameof(GameGpuPriorityTitle), nameof(GameGpuPriorityOptionsEditable), nameof(GameGpuPriorityIndex), nameof(GameGpuPriorityStatusText),
-        nameof(NvidiaGpuOptionsEditable), nameof(NvidiaGpuPresetIndex), nameof(NvidiaGpuPercent), nameof(NvidiaGpuRatioText), nameof(NvidiaGpuShareStatusText), nameof(NvidiaGpuRangeText),
+        nameof(GameGpuPriorityIndex),
         nameof(ResponsivenessSelected), nameof(PrioritySelected), nameof(NicSelected), nameof(UsbSelected),
         nameof(PcieSelected),
         nameof(ForegroundSubTogglesEditable), nameof(PowerSaveSubTogglesEditable),
@@ -274,8 +273,7 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
             or nameof(IFrameService.GameTimerIgnoreEnabled) or nameof(IFrameService.GameTimerIgnoreStatusText) or nameof(IFrameService.GameTimerIgnoreSupported) or nameof(IFrameService.GameTimerIgnoreHasError)
             or nameof(IFrameService.PendulumPrepared) or nameof(IFrameService.PendulumEnabled) or nameof(IFrameService.PendulumStatusText)
             or nameof(IFrameService.GameProcessPriorityEnabled) or nameof(IFrameService.GameCpuPriority) or nameof(IFrameService.GameIoPriority) or nameof(IFrameService.GameMemoryPriority) or nameof(IFrameService.GamePriorityStatusText)
-            or nameof(IFrameService.GameGpuPriorityEnabled) or nameof(IFrameService.GameGpuPriority) or nameof(IFrameService.GameGpuPriorityStatusText)
-            or nameof(IFrameService.NvidiaGpuShareEnabled) or nameof(IFrameService.NvidiaGpuBackgroundPercent) or nameof(IFrameService.NvidiaGpuShareStatusText) or nameof(IFrameService.NvidiaGpuShareInfo)
+            or nameof(IFrameService.GameGpuPriority)
             or nameof(IFrameService.ForegroundBoostEnabled) or nameof(IFrameService.ForegroundResponsivenessEnabled)
             or nameof(IFrameService.PowerPlanLockText) or nameof(IFrameService.PowerPlanLockEnabled) or nameof(IFrameService.FramePowerLockTargetGuid)
             or nameof(IFrameService.ForegroundPriorityEnabled) or nameof(IFrameService.PowerSaveLatencyEnabled)

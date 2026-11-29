@@ -247,8 +247,8 @@ public sealed class ProcmanReleaseArgs
 /// <summary>进程管理状态快照（空闲状态推送 + status 命令共用）。</summary>
 public sealed class ProcmanStatusSnapshot
 {
+    public RtssBackgroundStatus? RtssBackground { get; init; }
     public FrameGamePrioritySnapshot FramePriority { get; init; } = new();
-    public FrameNvidiaGpuShareSnapshot FrameNvidiaGpuShare { get; init; } = new();
 
     /// <summary>帧格：让系统忽略三角洲定时器分辨率请求的实际状态。</summary>
     public FrameTimerIgnoreSnapshot FrameTimerIgnore { get; init; } = new();
@@ -460,3 +460,5 @@ public sealed class ProcmanCcdArgs
 {
     public int GameCcdIndex { get; set; }
 }
+
+public sealed record ProcmanFrameCcdArgs([property: System.Text.Json.Serialization.JsonRequired] bool Active);

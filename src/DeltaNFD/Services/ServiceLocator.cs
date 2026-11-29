@@ -55,8 +55,8 @@ public static class ServiceLocator
     {
         var s = AppSettingsStore.Read();
         var owners = new Dictionary<string, string>();
-        if (s.GameAffinityRuleEnabled || s.SingleCcdExcludeCpu0Enabled || s.DualCcdImmediateEnabled ||
-            (s.FrameModeActive && s.DualCcdArmed && s.DualCcdFrameEnabled))
+        if (s.GameAffinityRuleEnabled || FrameCcdScheduling.Wanted(s) != (false, false)
+            || CpuFrameStatusState.DualCcdSchedulingActive || CpuFrameStatusState.SingleCcdExcludeActive)
         { owners["cpu.affinity"] = "CPU 锁核 / CCD 调度"; owners["cpu.sets"] = "CPU 锁核 / CCD 调度"; }
         if (s.GamePriorityEnabled) owners["process.priority"] = "自动优先级";
         if (s.FramePowerRestorePending || (s.FrameModeActive && s.FramePowerLockEnabled)) owners["power.scheme"] = "帧格电源锁定 / 待恢复";
@@ -85,7 +85,7 @@ public static class ServiceLocator
     /// <summary>系统精简优化：Hyper-V/VBS / 内存压缩 / 分页合并 / 预读取 / 游戏微调（真实后端，需管理员）。</summary>
     public static ISystemTweakService SystemTweaks => Backends.PageBackendSessions.Service(SystemTweaksLazy, () => new Backends.BackendSystemTweakService(), "system", "ace");
 
-    /// <summary>帧格：游戏运行期间的自动化帧数保障（一键帧格模式 / DWM 高占用持续守护）。</summary>
+    /// <summary>帧格：游戏运行期间的自动化帧数保障（一键帧格模式 / 游戏启动时重启 DWM）。</summary>
     public static IFrameService Frame => FrameLazy.Value;
 
     /// <summary>游戏进程优化：自动提权 / 真实进程扫描与清理 / 内存整理。</summary>

@@ -1,5 +1,6 @@
 using DeltaNFD.Native;
 using DeltaNFD.Services;
+using DeltaNFD.Services.Backends;
 using DeltaNFD.Services.Plugins;
 using DeltaNFD.Views;
 using Microsoft.UI.Xaml;
@@ -343,6 +344,7 @@ public sealed partial class MainWindow : Window
         Services.Backends.BackendAttention.RefreshPersisted();
 
         var retiredRecovery = await OfflineModeRetirement.RecoverAsync();
+        if (retiredRecovery.Success) RtssBackendSession.StartIfEnabled();
         if (!retiredRecovery.Success)
         {
             RestoreFromTray();
@@ -955,7 +957,8 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (settings.SuppressBackgroundRunPrompt || !HasBackgroundWorkToPreserve(settings))
+        if (settings.SuppressBackgroundRunPrompt
+            || !HasBackgroundWorkRequiringWinUi(settings) && settings.RtssManagement is not { Enabled: true })
         {
             args.Cancel = true;
             DispatcherQueue.TryEnqueue(ExitApplication);
@@ -976,7 +979,7 @@ public sealed partial class MainWindow : Window
             var content = new StackPanel { Spacing = 12 };
             content.Children.Add(new TextBlock
             {
-                Text = "帧格或 CPU 调度功能仍在运行。退出工具后，相关后台监控和自动调度会停止。是否开启关闭后最小化到托盘，让这些功能继续工作？",
+                Text = "仍有后台功能在运行。退出工具后，软件的后台监控和自动管理会停止。是否关闭窗口时最小化到托盘？",
                 TextWrapping = TextWrapping.Wrap,
             });
             content.Children.Add(rememberChoice);
@@ -1017,8 +1020,7 @@ public sealed partial class MainWindow : Window
                 }
 
                 Log.Info("关闭提示：用户选择开启后台驻留" + (rememberChoice.IsChecked == true ? "并记住选择" : ""));
-                FlushWindowPlacement();
-                HideWinUiToTray();
+                DispatcherQueue.TryEnqueue(HideToTray);
             }
             else if (choice == ContentDialogResult.Secondary)
             {
@@ -1041,16 +1043,12 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private static bool HasBackgroundWorkToPreserve(AppSettings settings)
+    private static bool HasBackgroundWorkRequiringWinUi(AppSettings settings)
     {
         var frameActive = settings.FrameModeActive || ServiceLocator.Frame.FrameModeActive;
         var frameMonitoringActive = frameActive; // DWM 仅选择但未激活帧格，不构成正在运行的后台工作。
         var cpuSchedulingActive =
             (settings.GameAffinityRuleEnabled && settings.GameAffinityRuleMask != 0)
-            || settings.SingleCcdExcludeCpu0Enabled
-            || settings.DualCcdImmediateEnabled
-            || CpuFrameStatusState.SingleCcdExcludeActive
-            || CpuFrameStatusState.DualCcdSchedulingActive
             || CpuFrameStatusState.SingleCcdExcludeActive
             || CpuFrameStatusState.DualCcdSchedulingActive;
 
@@ -1347,11 +1345,11 @@ public sealed partial class MainWindow : Window
         Type pageType = item.Tag?.ToString() switch
         {
             "system" => typeof(SystemOptimizePage),
-            "crashlogs" => typeof(CrashDiagnosticsPage),
             "spoof" => typeof(GpuSpoofPage),
             "nvsettings" => ResolveGraphicsSettingsPage(),
             "gamemods" => typeof(GameModificationsPage),
             "frame" => typeof(FramePage),
+            "rtss" => typeof(RtssPage),
             "clock" => typeof(OptimalClockPage),
             "shader" => typeof(ShaderPage),
             "ace" => typeof(AcePage),

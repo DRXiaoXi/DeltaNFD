@@ -15,8 +15,8 @@ internal static class UpdateChannelChecks
         var beta92Path = Path.Combine(root, "beta092-defaults.json");
         UpdateChannelInstallation.Apply(beta92Path, new("beta092", "Beta0.92", ""));
         Check(AppSettingsStore.Read(beta92Path) is { UpdateChannel: UpdateChannel.Public,
-            UpdateServer: UpdateServer.SelfHosted, UpdateMode: UpdateMode.ChangedFiles },
-            "Beta0.92新安装默认公测、自建服务器、替换文件");
+            UpdateServer: UpdateServer.Automatic, UpdateMode: UpdateMode.ChangedFiles },
+            "Beta 安装身份采用当前默认服务器与更新方式");
         AppSettingsStore.Update(beta92Path, s => { s.UpdateServer = UpdateServer.GitHub; s.UpdateMode = UpdateMode.FullInstaller; });
         UpdateChannelInstallation.Apply(beta92Path, new("beta092-reinstall", "Beta0.92", ""));
         Check(AppSettingsStore.Read(beta92Path) is { UpdateServer: UpdateServer.GitHub, UpdateMode: UpdateMode.FullInstaller },
@@ -27,8 +27,8 @@ internal static class UpdateChannelChecks
         var beta921Path = Path.Combine(root, "beta0921-defaults.json");
         UpdateChannelInstallation.Apply(beta921Path, new("beta0921", "Beta0.921", ""));
         Check(AppSettingsStore.Read(beta921Path) is { UpdateChannel: UpdateChannel.Public,
-            UpdateServer: UpdateServer.SelfHosted, UpdateMode: UpdateMode.ChangedFiles },
-            "Beta0.921新安装默认公测、自建服务器、替换文件");
+            UpdateServer: UpdateServer.Automatic, UpdateMode: UpdateMode.ChangedFiles },
+            "Beta0.921 安装身份采用当前公测及自动服务器默认值");
         Check(UpdateService.TryParseVersion("0.9210", out var beta921Numeric)
             && UpdateService.CompareVersions(beta921Numeric, beta92Numeric) > 0,
             "Beta0.921内部数值0.9210必须高于已发布0.9200");
@@ -36,16 +36,16 @@ internal static class UpdateChannelChecks
         var beta922Path = Path.Combine(root, "beta0922-defaults.json");
         UpdateChannelInstallation.Apply(beta922Path, new("beta0922", "Beta0.922", ""));
         Check(AppSettingsStore.Read(beta922Path) is { UpdateChannel: UpdateChannel.Public,
-            UpdateServer: UpdateServer.SelfHosted, UpdateMode: UpdateMode.ChangedFiles },
-            "Beta0.922新安装默认公测、自建服务器、替换文件");
+            UpdateServer: UpdateServer.Automatic, UpdateMode: UpdateMode.ChangedFiles },
+            "Beta0.922 安装身份采用当前公测及自动服务器默认值");
         Check(UpdateService.TryParseVersion("0.9220", out var beta922Numeric)
             && UpdateService.CompareVersions(beta922Numeric, new Version(0, 9212)) > 0,
             "Beta0.922内部数值0.9220高于已发布0.9212");
         var beta921Rc2Path = Path.Combine(root, "beta0921-rc2-defaults.json");
         UpdateChannelInstallation.Apply(beta921Rc2Path, new("beta0921-rc2", "Beta0.921-RC2", ""));
         Check(AppSettingsStore.Read(beta921Rc2Path) is { UpdateChannel: UpdateChannel.Public,
-            UpdateServer: UpdateServer.SelfHosted, UpdateMode: UpdateMode.ChangedFiles },
-            "Beta0.921-RC2新安装仍默认公测、自建服务器、替换文件");
+            UpdateServer: UpdateServer.Automatic, UpdateMode: UpdateMode.ChangedFiles },
+            "Beta0.921-RC2 安装身份采用当前公测及自动服务器默认值");
         Check(UpdateService.TryParseVersion("0.9212", out var beta921Rc2Numeric)
             && UpdateService.CompareVersions(beta921Rc2Numeric, beta921Numeric) > 0,
             "Beta0.921-RC2内部数值0.9212高于已发布0.9210");
@@ -63,6 +63,25 @@ internal static class UpdateChannelChecks
         Check(AppSettingsStore.Read(testInstallPath).UpdateServer == UpdateServer.GitHub, "same installation preserves subsequent user changes");
         UpdateChannelInstallation.Apply(testInstallPath, new("194-test", "Alpha0.9194", "194-test"));
         Check(AppSettingsStore.Read(testInstallPath) is { UpdateServer: UpdateServer.SelfHosted, UpdateMode: UpdateMode.ChangedFiles }, "194 committed installation reinitializes defaults once");
+        var oldServerPath = Path.Combine(root, "old-default-server.json");
+        File.WriteAllText(oldServerPath, """{"UpdateServer":2,"UpdateChannel":1,"UpdateMode":1,"AutoUpdateCheckEnabled":false}""");
+        UpdateServerPolicy.ApplyDefault(oldServerPath);
+        Check(AppSettingsStore.ReadRequired(oldServerPath) is { UpdateServer: UpdateServer.Automatic,
+            UpdateServerDefaultApplied: true, UpdateChannel: UpdateChannel.Public, UpdateMode: UpdateMode.FullInstaller,
+            AutoUpdateCheckEnabled: false }, "旧仅自建设置升级为自动，保留其他更新选项");
+        AppSettingsStore.UpdateRequired(oldServerPath, s => s.UpdateServer = UpdateServer.SelfHosted);
+        UpdateChannelInstallation.Apply(oldServerPath, new("new-beta-batch", "Beta0.95", ""));
+        UpdateServerPolicy.ApplyDefault(oldServerPath);
+        Check(AppSettingsStore.ReadRequired(oldServerPath).UpdateServer == UpdateServer.SelfHosted,
+            "迁移后重新选择自建服务器，重启或升级也会保留");
+        var githubServerPath = Path.Combine(root, "old-github-server.json");
+        File.WriteAllText(githubServerPath, """{"UpdateServer":1}""");
+        UpdateServerPolicy.ApplyDefault(githubServerPath);
+        Check(AppSettingsStore.ReadRequired(githubServerPath).UpdateServer == UpdateServer.GitHub, "旧仅 GitHub 设置保留");
+        var freshServerPath = Path.Combine(root, "missing-server-settings.json");
+        UpdateServerPolicy.ApplyDefault(freshServerPath);
+        Check(!File.Exists(freshServerPath) && AppSettingsStore.ReadRequired(freshServerPath).UpdateServer == UpdateServer.Automatic,
+            "没有旧配置时直接使用自动默认值");
         var path = Path.Combine(root, "channel-settings.json");
         Check(AppSettings.Save(path, publicSettings), "测试通道设置可写入隔离目录");
         Check(AppSettings.Load(path).UpdateChannel == UpdateChannel.Public,
@@ -100,6 +119,10 @@ internal static class UpdateChannelChecks
         try { UpdateChannelInstallation.Apply(corruptSettings, new("alpha-bad", "Alpha1.0", "alpha-bad")); }
         catch (JsonException) { rejected = true; }
         Check(rejected && File.ReadAllText(corruptSettings) == "{broken", "安装规则不覆盖损坏的旧设置");
+        rejected = false;
+        try { UpdateServerPolicy.ApplyDefault(corruptSettings); }
+        catch (JsonException) { rejected = true; }
+        Check(rejected && File.ReadAllText(corruptSettings) == "{broken", "服务器默认值迁移保护损坏的旧配置");
         var typoSettings = Path.Combine(root, "typo-install.json");
         UpdateChannelInstallation.Apply(typoSettings, new("typo", "AAlpha1.0", ""));
         Check(!File.Exists(typoSettings), "AAlpha 错字不新增安装阶段别名");

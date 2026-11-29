@@ -1,4 +1,4 @@
-namespace DeltaNFD.Backends;
+﻿namespace DeltaNFD.Backends;
 
 /// <summary>官方后端命令名常量。命令名 = 模块前缀.动作；只有出现在模块白名单里的命令才允许执行。</summary>
 public static class BackendCommands
@@ -72,6 +72,13 @@ public static class BackendCommands
     public const string ProcmanBackgroundGet = "procman.background.get";
     public const string ProcmanBackgroundSave = "procman.background.save";
     public const string ProcmanFrameBackgroundSync = "procman.background.frame.sync";
+    public const string ProcmanRtssStatus = "procman.rtss.frame-limiter.status";
+    public const string ProcmanRtssChange = "procman.rtss.frame-limiter.change";
+    public const string ProcmanRtssMaintain = "procman.rtss.frame-limiter.maintain";
+    public const string ProcmanRtssDownload = "procman.rtss.installer.download";
+    public const string ProcmanRtssInstall = "procman.rtss.installer.install";
+
+
     public const string RuntimeRedistListV14 = "runtime.redist.list-v14";
     // Historical command identifiers only: never registered or dispatched.
     public const string RuntimeRepair = "runtime.repair";
@@ -134,6 +141,7 @@ public static class BackendCommands
     public const string ProcmanNativeProbe = "procman.native.probe";
     // 单/双 CCD 调度（原 CPU/帧格后端，现由进程管理后端执行）
     public const string ProcmanCcdApply = "procman.ccd.apply";
+    public const string ProcmanFrameCcdSync = "procman.ccd.frame.sync";
     public const string ProcmanCcdRevert = "procman.ccd.revert";
     public const string ProcmanSingleCcdApply = "procman.single-ccd.apply";
     public const string ProcmanSingleCcdRevert = "procman.single-ccd.revert";
@@ -385,8 +393,16 @@ public static class BackendModules
                     [BackendCommands.ProcmanBackgroundGet] = TwoMinutes,
                     [BackendCommands.ProcmanBackgroundSave] = TwoMinutes,
                     [BackendCommands.ProcmanFrameBackgroundSync] = TwoMinutes,
+                    [BackendCommands.ProcmanRtssStatus] = TwoMinutes,
+                    [BackendCommands.ProcmanRtssChange] = TwoMinutes,
+                    [BackendCommands.ProcmanRtssMaintain] = TwoMinutes,
+                    [BackendCommands.ProcmanRtssDownload] = TimeSpan.FromMinutes(15),
+                    [BackendCommands.ProcmanRtssInstall] = TimeSpan.FromMinutes(15),
+
+
                     [BackendCommands.ProcmanNativeProbe] = TwoMinutes,
                     [BackendCommands.ProcmanCcdApply] = TwoMinutes,
+                    [BackendCommands.ProcmanFrameCcdSync] = TwoMinutes,
                     [BackendCommands.ProcmanCcdRevert] = TwoMinutes,
                     [BackendCommands.ProcmanSingleCcdApply] = TwoMinutes,
                     [BackendCommands.ProcmanSingleCcdRevert] = TwoMinutes,
@@ -533,7 +549,10 @@ public static class BackendModules
         BackendCommands.ProcmanStatus, BackendCommands.ProcmanList,
         BackendCommands.ProcmanDetail, BackendCommands.ProcmanCapability,
         BackendCommands.ProcmanCpuTopology, BackendCommands.ProcmanReconcile, BackendCommands.ProcmanTimerRequestSurvey,
-        BackendCommands.ProcmanNativeProbe,
+        BackendCommands.ProcmanNativeProbe, BackendCommands.ProcmanRtssStatus,
+        // The fixed RTSS installer downloads only into its protected cache; cancellation is supported.
+        BackendCommands.ProcmanRtssDownload,
+
         BackendCommands.ProcmanClockCompare, BackendCommands.ProcmanClockScan,
         BackendCommands.ProcmanRulesList,
         BackendCommands.RuntimeSafeUninstallPreview,

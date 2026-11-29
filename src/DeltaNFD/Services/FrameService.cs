@@ -50,7 +50,7 @@ public sealed partial class FrameService : IFrameService
     private bool _gpuSpoofEnabled;
     private bool _gpuSpoofFrameConfigured;
     private bool _dualCcdArmed;
-    private bool _dualCcdEnabled = true;
+    private bool _dualCcdEnabled;
     private bool _gamePowerThrottlingDisabled;
     private string _gamePowerStatusText = "";
     private bool _gameTimerIgnoreEnabled;
@@ -165,34 +165,14 @@ public sealed partial class FrameService : IFrameService
         else _dispatcher.TryEnqueue(Apply);
     }
 
-    /// <summary>应用启动后重新登记 CPU 亲和性规则（CPU/帧格后端）及已保存的单/双 CCD 调度（进程管理后端）。</summary>
+    /// <summary>应用启动后重新登记独立的 CPU 亲和性规则。CCD 由帧格启动流程登记。</summary>
     internal async Task RestorePersistentCpuSchedulingAsync()
     {
         try
         {
             if (OfflineModeGuard.BlocksNormalAutomation) return;
             var cpuFrame = Backends.BackendCpuFrameService.Instance;
-            var procman = Backends.BackendProcmanService.Instance;
             var settings = AppSettingsStore.Read();
-            // 帧格生效的双 CCD 原由 CPU/帧格 tick 补应用；迁到进程管理后端后在此显式恢复。
-            OperationResult? result = null;
-            if (settings.DualCcdImmediateEnabled)
-            {
-                result = await procman.ApplyDualCcdAsync(settings.DualCcdGameCcdIndex);
-            }
-            else if (settings.SingleCcdExcludeCpu0Enabled)
-            {
-                result = await procman.ApplySingleCcdAsync();
-            }
-
-            if (result is not null)
-            {
-                Log.Info(result.Success
-                    ? $"CPU调度：已按启动设置恢复（后端）。{result.Message}"
-                    : $"CPU调度：启动恢复失败，保留设置待下次重试。{result.Message}");
-            }
-
-            settings = AppSettingsStore.Read();
             if (settings.GameAffinityRuleEnabled && settings.GameAffinityRuleMask != 0)
             {
                 await cpuFrame.ApplyAffinityAsync(settings.GameAffinityRuleMask);
@@ -236,13 +216,19 @@ public sealed partial class FrameService : IFrameService
         }
     }
 
+    // Single UI choice controls the CPU/IO/memory and GPU target-game priority set.
+    // Reading the union migrates either explicitly saved pre-merge preference without rewriting it during load.
     public bool GameProcessPriorityEnabled
     {
-        get => _gamePriorityEnabled;
+        get => _gamePriorityEnabled || _gameGpuPriorityEnabled;
         set
         {
-            if (!FeaturesEditable || _gamePriorityEnabled == value) return;
-            _gamePriorityEnabled = value; SaveSettings(); OnPropertyChanged(); OnPropertyChanged(nameof(GamePriorityStatusText));
+            if (!FeaturesEditable || (_gamePriorityEnabled == value && _gameGpuPriorityEnabled == value)) return;
+            _gamePriorityEnabled = value;
+            _gameGpuPriorityEnabled = value;
+            SaveSettings();
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(GamePriorityStatusText));
         }
     }
     public FrameCpuPriority GameCpuPriority
@@ -465,18 +451,41 @@ public sealed partial class FrameService : IFrameService
     }
 
     /// <summary>从设置重读双CCD登记状态（实验室页登记/撤销后由帧格页进入时刷新）。</summary>
-    public void RefreshDualCcdArmState() => IsDualCcdArmed = AppSettingsStore.Read().DualCcdArmed;
+    public void RefreshDualCcdArmState()
+    {
+        var settings = AppSettingsStore.Read();
+        IsDualCcdArmed = FrameCcdScheduling.IsDualArmed(settings);
+        var enabled = FrameCcdScheduling.Selected(settings).Dual;
+        if (_dualCcdEnabled == enabled) return;
+        _dualCcdEnabled = enabled;
+        OnPropertyChanged(nameof(DualCcdSchedulingEnabled));
+    }
 
-    /// <summary>帧格功能：双CCD调度是否随帧格模式自动应用/撤销（登记存在时可关，默认开）。</summary>
+    /// <summary>帧格页和调度改善共用的双 CCD 开关。</summary>
     public bool DualCcdSchedulingEnabled
     {
         get => _dualCcdEnabled;
         set
         {
             if (_dualCcdEnabled == value) return;
-            _dualCcdEnabled = value;
-            SaveSettings();
-            OnPropertyChanged();
+            try
+            {
+                if (!FeaturesEditable || !IsDualCcdArmed || OfflineModeGuard.BlocksNormalAutomation)
+                    throw new InvalidOperationException("请停用帧格后再修改 CCD 调度。");
+                AppSettingsStore.UpdateRequired(s =>
+                {
+                    if (s.FrameModeActive) throw new InvalidOperationException("请停用帧格后再修改 CCD 调度。");
+                    if (value && s.DualCcdGameCcdIndex is not (0 or 1))
+                        throw new InvalidOperationException("请在调度改善页选择可用的游戏 CCD。");
+                    FrameCcdScheduling.SetDualEnabled(s, value);
+                });
+                RefreshDualCcdArmState();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("双 CCD 设置未能确认保存：" + ex.Message);
+                OnPropertyChanged();
+            }
         }
     }
 
@@ -960,13 +969,13 @@ public sealed partial class FrameService : IFrameService
 
         using (Backends.BackendOperationGate.EnterStart()) FrameModeActive = true;
 
-        // 双CCD 专属调度（帧格生效模式）：帧格开启时自动应用，退出时自动撤销。
-        var dual = await ApplyArmedDualCcdAsync();
+        var (dual, single) = FrameCcdScheduling.Wanted(AppSettingsStore.Read());
+        var ccd = dual || single ? await Backends.BackendProcmanService.Instance.SyncFrameCcdAsync(true) : OperationResult.Ok("");
 
         // 游戏节能 / 临时优化 / 电源锁定：由后端执行。
         var execution = await SyncBackendExecutionAsync();
-        var notes = dual.Message + execution.Message;
-        if (!execution.Success || !dual.Success || dual.IsPartial)
+        var notes = ccd.Message + execution.Message;
+        if (!execution.Success || !ccd.Success || ccd.IsPartial || ccd.OutcomeUnknown)
             return new OperationResult { Success = true, IsPartial = true,
                 RequiresReboot = useSpoof && GpuSpoofApplyMode == GpuSpoofApplyMode.Reboot,
                 RequiresDisplayConfirm = needsDisplayConfirm,
@@ -1083,17 +1092,17 @@ public sealed partial class FrameService : IFrameService
         if (FrameModeActive) FrameModeActive = false;
         GpuSpoofEnabled = false;
 
-        var background = await Backends.BackendProcmanService.Instance.SyncFrameBackgroundAsync();
-
-        var dualNote = await RevertArmedDualCcdAsync();
+        var procman = Backends.BackendProcmanService.Instance;
+        var ccd = await procman.SyncFrameCcdAsync(false);
+        var background = await procman.SyncFrameBackgroundAsync();
 
         // 退出帧格：后端撤销游戏节能、临时优化与电源锁定；失败时如实报告并保留恢复记录。
         var cpuFrame = Backends.BackendCpuFrameService.Instance;
         var gamePowerNote = await cpuFrame.ApplyGamePowerAsync(false);
         var tweaksNote = await cpuFrame.RevertTweaksAsync();
         var powerNote = await cpuFrame.UnlockPowerAsync();
-        var notes = dualNote + " " + gamePowerNote.Message + " " + tweaksNote.Message + " " + powerNote.Message + " " + background.Message;
-        var recoveryResults = new[] { gamePowerNote, tweaksNote, powerNote, background };
+        var notes = ccd.Message + " " + gamePowerNote.Message + " " + tweaksNote.Message + " " + powerNote.Message + " " + background.Message;
+        var recoveryResults = new[] { ccd, gamePowerNote, tweaksNote, powerNote, background };
 
         if (recoveryResults.Any(result => !result.Success || result.IsPartial || result.OutcomeUnknown))
             return new OperationResult
@@ -1209,53 +1218,6 @@ public sealed partial class FrameService : IFrameService
         }
     }
 
-    // ---------------- 双CCD 专属调度（帧格生效模式，执行在进程管理后端） ----------------
-
-    private async Task<OperationResult> ApplyArmedDualCcdAsync()
-    {
-        try
-        {
-            var s = AppSettingsStore.Read();
-            if (!s.DualCcdArmed || !s.DualCcdFrameEnabled) return OperationResult.Ok("");
-            var result = await Backends.BackendProcmanService.Instance.ApplyDualCcdAsync(s.DualCcdGameCcdIndex);
-            return result.Success
-                ? result
-                : OperationResult.Fail($"双CCD调度应用失败：{result.Message}");
-        }
-        catch (Exception ex)
-        {
-            return OperationResult.Fail($"双CCD调度应用失败：{ex.Message}");
-        }
-    }
-
-    private async Task<string> RevertArmedDualCcdAsync()
-    {
-        try
-        {
-            var s = AppSettingsStore.Read();
-            if (!s.DualCcdArmed || !s.DualCcdFrameEnabled) return "";
-
-            var procman = Backends.BackendProcmanService.Instance;
-            var result = await procman.RevertDualCcdAsync();
-            if (!result.Success) return $"双CCD调度撤销失败：{result.Message}";
-
-            var note = "双CCD调度已撤销，所有进程恢复全部核心。";
-            if (s.SingleCcdExcludeCpu0Enabled)
-            {
-                var singleCcd = await procman.ApplySingleCcdAsync();
-                note += singleCcd.Success
-                    ? "已恢复先前保存的单CCD排除 CPU0 规则。"
-                    : $"单CCD规则恢复失败：{singleCcd.Message}";
-            }
-
-            return note;
-        }
-        catch (Exception ex)
-        {
-            return $"双CCD调度撤销失败：{ex.Message}";
-        }
-    }
-
     // ---------------- 内存清理（执行在后端） ----------------
 
     /// <summary>手动立即执行一次内存清理（交由 CPU/帧格后端执行）。</summary>
@@ -1295,7 +1257,9 @@ public sealed partial class FrameService : IFrameService
             var spoofPart = IsGpuSpoofInFrame && _gpuSpoofEnabled
                 ? $" · 显卡伪装为「{_gpuSpoofFakeName}」" : "";
             var powerPart = FrameStatusPresentation.Power(_powerPlanLockEnabled, _powerLockTargetGuid, snapshot, now);
-            var dualPart = _dualCcdArmed && _dualCcdEnabled ? " · 双CCD调度" : "";
+            var ccdStatus = Backends.BackendProcmanService.Instance.LatestStatus;
+            var ccdPart = ccdStatus?.DualCcdSchedulingActive == true ? " · 双CCD调度"
+                : ccdStatus?.SingleCcdExcludeActive == true ? " · 单CCD调度" : "";
             var powerThrottlePart = _gamePowerThrottlingDisabled ? " · 游戏节能关闭" : "";
             var foregroundPart = _foregroundBoostEnabled ? " · 前台加速" : "";
             var powerSavePart = _powerSaveLatencyEnabled ? " · 省电延迟" : "";
@@ -1304,7 +1268,7 @@ public sealed partial class FrameService : IFrameService
             var gamePart = FrameStatusPresentation.Game(observation.TargetRunning, target);
             var execution = FrameStatusPresentation.Execution(snapshot, now, observation.AutomationError);
             var clockPart = !PendulumPrepared ? "" : " · 钟摆计划：" + PendulumStatusText;
-            return $"{execution}{spoofPart}{powerPart}{dualPart}{powerThrottlePart}{foregroundPart}{powerSavePart}{memCleanPart}{gamePart}{clockPart}";
+            return $"{execution}{spoofPart}{powerPart}{ccdPart}{powerThrottlePart}{foregroundPart}{powerSavePart}{memCleanPart}{gamePart}{clockPart}";
         }
 
         return GameTargetService.Default.Status;
@@ -1666,19 +1630,17 @@ public sealed partial class FrameService : IFrameService
         _powerLockTargetGuid = s.FramePowerLockTargetGuid ?? "";
         _gpuSpoofEnabled = s.GpuSpoofEnabled;
         _gpuSpoofFrameConfigured = s.GpuSpoofFrameConfigured;
-        _dualCcdArmed = s.DualCcdArmed;
-        _dualCcdEnabled = s.DualCcdFrameEnabled;
+        _dualCcdArmed = FrameCcdScheduling.IsDualArmed(s);
+        _dualCcdEnabled = FrameCcdScheduling.Selected(s).Dual;
         _gameTimerIgnoreEnabled = ReleaseFeaturePolicy.FrameTimerIgnoreEnabled && s.FrameGameTimerIgnoreEnabled;
         _pendulumEnabled = ReleaseFeaturePolicy.PendulumEnabled && s.FramePendulumEnabled;
         _gamePowerThrottlingDisabled = s.FrameGamePowerThrottlingDisabled;
-        _gamePriorityEnabled = s.FrameGamePriorityEnabled;
+        _gamePriorityEnabled = s.FrameGamePriorityEnabled || s.FrameGameGpuPriorityEnabled;
         _gameCpuPriority = s.FrameGameCpuPriority;
         _gameIoPriority = s.FrameGameIoPriority;
         _gameMemoryPriority = s.FrameGameMemoryPriority;
-        _gameGpuPriorityEnabled = s.FrameGameGpuPriorityEnabled;
+        _gameGpuPriorityEnabled = _gamePriorityEnabled;
         _gameGpuPriority = s.FrameGameGpuPriority;
-        _nvidiaGpuShareEnabled = s.FrameNvidiaGpuShareEnabled;
-        _nvidiaGpuBackgroundPercent = s.FrameNvidiaGpuBackgroundPercent;
         _memoryCleanEnabled = false; // Ignore the obsolete persisted switch.
         _memoryCleanGameAutoEnabled = false;
         _memoryCleanThresholdPercent = Math.Clamp(s.FrameMemoryCleanThresholdPercent, 30, 95);
@@ -1709,17 +1671,15 @@ public sealed partial class FrameService : IFrameService
                 s.FramePowerLockTargetGuid = _powerLockTargetGuid;
                 s.GpuSpoofEnabled = _gpuSpoofEnabled;
                 s.GpuSpoofFrameConfigured = _gpuSpoofFrameConfigured;
-                s.DualCcdFrameEnabled = _dualCcdEnabled;
                 if (ReleaseFeaturePolicy.FrameTimerIgnoreEnabled) s.FrameGameTimerIgnoreEnabled = _gameTimerIgnoreEnabled;
                 s.FrameGamePowerThrottlingDisabled = _gamePowerThrottlingDisabled;
                 s.FrameGamePriorityEnabled = _gamePriorityEnabled;
+                s.FrameGameGpuPriorityEnabled = _gamePriorityEnabled;
                 s.FrameGameCpuPriority = _gameCpuPriority;
                 s.FrameGameIoPriority = _gameIoPriority;
                 s.FrameGameMemoryPriority = _gameMemoryPriority;
-                s.FrameGameGpuPriorityEnabled = _gameGpuPriorityEnabled;
+                s.FrameGameGpuPriorityEnabled = _gamePriorityEnabled;
                 s.FrameGameGpuPriority = _gameGpuPriority;
-                s.FrameNvidiaGpuShareEnabled = _nvidiaGpuShareEnabled;
-                s.FrameNvidiaGpuBackgroundPercent = _nvidiaGpuBackgroundPercent;
                 s.FrameMemoryCleanEnabled = false;
                 s.GpuSpoofApplyMode = _gpuSpoofApplyMode.ToString();
                 s.GpuSpoofRegistryPath = _gpuSpoofRegistryPath;

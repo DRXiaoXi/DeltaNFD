@@ -30,18 +30,23 @@ public static class NvEnvironmentInspection
     // DeviceDesc (and WMI Name derived from it) may be spoofed. Resolve DriverDesc only
     // from the driver bound to the exact PCI instance selected above, not the first NVIDIA driver.
     internal static string ReadOriginalGpuName(ShaderDriverReading? reading,
+        Func<string, string[], IReadOnlyDictionary<string, object?>?> readKey) =>
+        reading?.State == ShaderGpuDetectionState.Nvidia ? ReadOriginalGpuName(reading.PnpDeviceId, readKey) : "";
+
+    internal static string ReadOriginalGpuNameForInstance(string instanceId) => ReadOriginalGpuName(instanceId, ReadRegistryKey);
+
+    private static string ReadOriginalGpuName(string instanceId,
         Func<string, string[], IReadOnlyDictionary<string, object?>?> readKey)
     {
-        if (reading?.State != ShaderGpuDetectionState.Nvidia || reading.PnpDeviceId.Length > 512)
-            return "";
-        var instance = Regex.Match(reading.PnpDeviceId,
+        if (instanceId.Length > 512) return "";
+        var instance = Regex.Match(instanceId,
             @"^PCI\\(?<chip>VEN_10DE&DEV_[0-9A-F]{4})(?:&[0-9A-Z_]+)*\\[0-9A-Z&_.-]+\z", IgnoreCase);
         if (!instance.Success)
             return "";
 
         try
         {
-            var device = readKey(DeviceRoot + reading.PnpDeviceId, ["ClassGUID", "Driver", "HardwareID"]);
+            var device = readKey(DeviceRoot + instanceId, ["ClassGUID", "Driver", "HardwareID"]);
             if (!string.Equals(device?.GetValueOrDefault("ClassGUID") as string, DisplayClass, StringComparison.OrdinalIgnoreCase)
                 || device?.GetValueOrDefault("Driver") is not string driverKey
                 || !Regex.IsMatch(driverKey, "^" + Regex.Escape(DisplayClass) + @"\\[0-9]{4}\z", IgnoreCase)

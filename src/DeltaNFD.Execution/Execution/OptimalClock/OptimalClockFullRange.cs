@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using DeltaNFD.Services;
 
 namespace DeltaNFD.Execution.OptimalClock;
@@ -54,7 +54,7 @@ internal sealed partial class OptimalClockScanner
             score => new List<BurstScore> { score });
         for (var pass = 1; pass <= ConfirmationPasses; pass++)
         {
-            var order = pass % 2 == 1 ? finalists.Reverse() : finalists;
+            IEnumerable<BurstScore> order = pass % 2 == 1 ? Enumerable.Reverse(finalists) : finalists.AsEnumerable();
             foreach (var finalist in order)
             {
                 var target = finalist.Candidate.Resolution100ns;
@@ -73,7 +73,8 @@ internal sealed partial class OptimalClockScanner
                 RunMedians = batches.SelectMany(score => score.Candidate.RunMedians).ToArray(),
                 Runs = batches.Sum(score => score.Candidate.Runs),
                 Mean = batches.Average(score => score.Candidate.Mean),
-            }, batches.Max(score => score.SlowSamples), batches.Max(score => score.SlowRounds)))).ToArray();
+            }, batches.Max(score => score.SlowSamples), batches.Max(score => score.SlowRounds))))
+            .ToArray();
         // The aggregate records the worst batch, so it passes exactly when every batch passed.
         var verified = compared.Where(score => score.Passes).ToArray();
         var best = verified.FirstOrDefault();

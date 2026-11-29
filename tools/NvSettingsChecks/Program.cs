@@ -19,6 +19,18 @@ internal static class Program
         NvDriverSettingPolicy.ReadIds.ToDictionary(id => id, id => (false, NvDriverSettingPolicy.MissingValue(id)));
     private static async Task Main(string[] args)
     {
+        if (args is ["--host-nv-rebar-hardware-readonly"])
+        {
+            var report = await NvRebarInspection.ReadAsync();
+            Console.WriteLine(JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true }));
+            return;
+        }
+        if (args is ["--nv-rebar-hardware-checks"])
+        {
+            NvRebarHardwareChecks.Run(SourceRoot(), Check);
+            Console.WriteLine($"TOTAL {_checks} ReBAR hardware checks passed; no device settings written.");
+            return;
+        }
         if (args is ["--host-rebar-readonly"])
         {
             var ids = new uint[] { 0x000F00BA, 0x000BFA21, 0x000F00BB, 0x000F00BE, 0x00E942FC };
@@ -137,6 +149,7 @@ internal static class Program
         await NvIndicatorAndSaveViewChecks.RunAsync();
         await ProfileResetChecks.RunAsync();
         UiWiringChecks(source);
+        NvRebarHardwareChecks.Run(source, Check);
         await ShaderCacheViewChecks.RunAsync();
         Console.WriteLine($"TOTAL {_checks} NVIDIA settings checks passed; shader cache/DLSS UI checks also passed; no driver settings written.");
     }

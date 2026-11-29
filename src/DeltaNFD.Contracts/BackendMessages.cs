@@ -36,7 +36,9 @@ public sealed record BackendReady(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     int NvSettingsSaveVersion = 0,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
-    int NvDisplayContainerVersion = 0);
+    int NvDisplayContainerVersion = 0,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    int RtssInstallerVersion = 0);
 
 /// <summary>invoke（宿主→后端）：白名单命令 + 参数对象。</summary>
 public sealed record BackendInvoke(string Command, JsonElement Args);
@@ -172,7 +174,7 @@ public static class BackendMessages
     public static BackendReady ParseReady(JsonElement payload)
     {
         BackendJson.EnsureNoExtraProperties(payload,
-            ["nonce", "module", "moduleVersion", "protocolMinor", "pid", "startTimeUtcTicks", "imagePath", "imageSha256", "gameInstallationScopeVersion", "clockValueVersion", "manualAsdVersion", "clockEnvironmentVersion", "nvSettingsSaveVersion", "nvDisplayContainerVersion"],
+            ["nonce", "module", "moduleVersion", "protocolMinor", "pid", "startTimeUtcTicks", "imagePath", "imageSha256", "gameInstallationScopeVersion", "clockValueVersion", "manualAsdVersion", "clockEnvironmentVersion", "nvSettingsSaveVersion", "nvDisplayContainerVersion", "rtssInstallerVersion"],
             "ready");
         if (!BackendJson.TryGetString(payload, "nonce", out var nonce) || !IsNonce(nonce))
             throw new BackendContractException("ready：nonce 必须是 32 字节随机数的 Base64 文本。");
@@ -226,8 +228,14 @@ public static class BackendMessages
                     _ => false
                 })))
             throw new BackendContractException("ready：NVIDIA 显示容器协议版本无效或不兼容。");
+
+        var rtssInstallerVersion = 0;
+        if (payload.TryGetProperty("rtssInstallerVersion", out _) &&
+            (!BackendJson.TryGetInt(payload, "rtssInstallerVersion", out rtssInstallerVersion) ||
+             rtssInstallerVersion is < 0 or > 2 || rtssInstallerVersion != 0 && module != BackendModules.Procman))
+            throw new BackendContractException("ready：RTSS 安装器协议版本无效或不兼容。");
         return new BackendReady(nonce, module, moduleVersion, protocolMinor, pid, ticks, imagePath, sha.ToLowerInvariant(),
-            scopeVersion, clockVersion, asdVersion, environmentVersion, nvSaveVersion, nvContainerVersion);
+            scopeVersion, clockVersion, asdVersion, environmentVersion, nvSaveVersion, nvContainerVersion, rtssInstallerVersion);
     }
 
     public static BackendInvoke ParseInvoke(JsonElement payload)

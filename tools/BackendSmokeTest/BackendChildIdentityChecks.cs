@@ -76,8 +76,34 @@ internal static class BackendChildIdentityChecks
             BackendUnconfirmedStore.DescendantsForTests = _ => ([], false);
             Check(!BackendUnconfirmedStore.RefreshChildren(BackendModules.CpuFrame)
                 && !BackendUnconfirmedStore.ReviewAll().Single().CanAcknowledge, "枚举失败不得靠清名单解除阻塞");
+
+            var acePath = BackendUnconfirmedStore.RecordPathForTests(BackendModules.Ace);
+            var boot = DateTime.UtcNow.AddMinutes(-3);
+            var written = boot.AddMinutes(-1);
+            var aceEvidence = JsonSerializer.Serialize(new
+            {
+                Module = BackendModules.Ace, Phase = "unconfirmed", Command = BackendCommands.AceClean,
+                Reason = "partial", Pid = int.MaxValue, StartTicks = boot.AddMinutes(-2).Ticks,
+                CreatedUtc = new DateTimeOffset(written),
+                Path = Path.Combine(root, BackendModules.Require(BackendModules.Ace).ExecutableName),
+                Children = new[] { new { Name = "reused-pid", Pid = self.Id, StartTicks = 0L } },
+                ChildrenUnknown = true,
+            });
+            File.WriteAllText(acePath, aceEvidence);
+            File.SetLastWriteTimeUtc(acePath, written);
+            BackendUnconfirmedStore.BootTicksForTests = () => 0;
+            Check(!BackendUnconfirmedStore.RefreshChildren(BackendModules.Ace), "无法确认启动时间时保留旧 ACE 阻塞");
+            BackendUnconfirmedStore.BootTicksForTests = () => boot.Ticks;
+            Check(BackendUnconfirmedStore.RefreshChildren(BackendModules.Ace), "确认记录早于本次启动后可继续核对 ACE");
+            var previousBoot = BackendUnconfirmedStore.ReviewAll().Single(r => r.Module == BackendModules.Ace);
+            Check(previousBoot.CanRestore && previousBoot.ChildNames.Count == 0 && !BackendRecovery.CanKeepCurrentState(previousBoot, null),
+                "启动核对移除过时 PID 阻塞，但归档仍需 ACE 当前状态");
+            Check(Directory.GetFiles(Path.Combine(root, "official-backend-reviewed"), "ace-children-recheck-*.json")
+                .Any(p => File.ReadAllText(p) == aceEvidence), "跨启动核对原始 ACE 记录逐字保留");
+            File.WriteAllText(acePath, aceEvidence);
+            Check(!BackendUnconfirmedStore.RefreshChildren(BackendModules.Ace), "本次启动中写入的证据不可按旧启动释放");
             Console.WriteLine($"Backend child identities: {checks} checks passed; synthetic PID reuse, orphan retention and isolated evidence only; no process killed or system changed.");
         }
-        finally { BackendUnconfirmedStore.DescendantsForTests = null; Directory.Delete(root, true); }
+        finally { BackendUnconfirmedStore.DescendantsForTests = null; BackendUnconfirmedStore.BootTicksForTests = null; Directory.Delete(root, true); }
     }
 }

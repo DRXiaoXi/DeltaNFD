@@ -47,7 +47,7 @@ if (args is ["--host-read-only"])
     var state = svc.Read();
     Console.WriteLine(System.Text.Json.JsonSerializer.Serialize(state));
     var image = NvDisplayContainerService.ParseImage(state.Image)!;
-    Console.WriteLine("NVIDIA signature: " + DeltaNFD.Execution.Procman.NativeNvidiaGpuShareApi.TrustedNvidia(image));
+    Console.WriteLine("NVIDIA signature: " + NvidiaAuthenticodeVerifier.IsTrusted(image));
     return;
 }
 if (args is ["--host-telemetry-status"])

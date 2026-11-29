@@ -293,6 +293,7 @@ private Task<AceScanResult> ScanAsyncFixtureAsync() => Task.Run(() =>
 
         var done = new List<BackendResultItem>();
         var problems = new List<string>();
+        var preserved = new List<string>();
 
         var guard = new AceCleanupGuard(() => _target.IsCustom, () => _environment.IsElevated, () =>
         {
@@ -382,14 +383,14 @@ private Task<AceScanResult> ScanAsyncFixtureAsync() => Task.Run(() =>
                 {
                     if (Gate("registry-backup:" + path) is { } gateBackup) return gateBackup;
                     if (!_environment.HasAceRegistryOwnership(hive, path))
-                    { problems.Add($"注册表 {label}\\{path} 归属未确认，已保留"); continue; }
+                    { preserved.Add($"注册表 {label}\\{path} 归属未确认，已保留"); continue; }
                     var backup = await _environment.BackupRegistryKeyAsync(hive, path);
-                    if (!backup.Success) { problems.Add($"注册表 {label}\\{path} 备份未核验，已保留：{backup.Message}"); continue; }
+                    if (!backup.Success) { preserved.Add($"注册表 {label}\\{path} 备份未核验，已保留：{backup.Message}"); continue; }
                     Log.Info(backup.Message);
                     registryTargets.Add((label, hive, path));
                 }
             }
-            catch (Exception ex) { problems.Add($"注册表 {label}\\{root} 枚举或备份未完成，保留未确认项：{ex.Message}"); }
+            catch (Exception ex) { preserved.Add($"注册表 {label}\\{root} 枚举或备份未完成，保留未确认项：{ex.Message}"); }
         }
 
         foreach (var (label, hive, keyPath) in registryTargets)
@@ -398,7 +399,7 @@ private Task<AceScanResult> ScanAsyncFixtureAsync() => Task.Run(() =>
             try
             {
                 if (AceRegistryPolicy.IsSharedPath(keyPath) && !_environment.HasAceRegistryOwnership(hive, keyPath))
-                { problems.Add($"注册表 {label}\\{keyPath} 备份后归属变化，已保留"); continue; }
+                { preserved.Add($"注册表 {label}\\{keyPath} 备份后归属变化，已保留"); continue; }
                 _environment.DeleteRegistryTree(hive, keyPath, throwOnMissingSubKey: false);
                 done.Add(new BackendResultItem($"registry:{keyPath}", BackendResultStatuses.Ok, $"注册表 {label}\\{keyPath} 已删除"));
             }
@@ -426,7 +427,7 @@ private Task<AceScanResult> ScanAsyncFixtureAsync() => Task.Run(() =>
             // 只允许删除已知 ACE 目标（目录名必须为 AntiCheatExpert）；重解析点可能被改道到任意位置，一律拒绝。
             if (!IsAllowedAceDirectory(dir) || _environment.IsReparsePoint(dir))
             {
-                problems.Add($"{dir} 不是已知 ACE 目录或含重解析点，已拒绝删除");
+                preserved.Add($"{dir} 不是已知 ACE 目录或含重解析点，已拒绝删除");
                 continue;
             }
 
@@ -448,23 +449,27 @@ private Task<AceScanResult> ScanAsyncFixtureAsync() => Task.Run(() =>
             }
         }
 
+        var issues = problems.Concat(preserved).ToArray();
+        var needsReview = problems.Count > 0 || rebootPending > 0;
         var summary =
-            $"ACE 清理{(problems.Count > 0 ? "部分完成" : "完成")}：{done.Count} 步操作，释放 {freedMb:0.0} MB。";
+            $"ACE 清理{(issues.Length > 0 ? "部分完成" : "完成")}：{done.Count} 步操作，释放 {freedMb:0.0} MB。";
         if (rebootPending > 0)
         {
             summary += $"有 {rebootPending} 个被占用文件将在重启电脑后自动删除。";
         }
 
-        Log.Info($"ACE清理：{summary}（跳过 {problems.Count} 项）");
+        Log.Info($"ACE清理：{summary}（未完成 {issues.Length} 项）");
 
         var rebootNote = "下次启动游戏时 ACE 会自动重新安装。请用 WeGame / 游戏启动器对三角洲执行一次「修复」" +
                         "（普通修复即可，不要使用深度修复），以重新安装干净的 ACE 组件。";
 
-        if (problems.Count > 0)
+        if (issues.Length > 0)
         {
-            var message = $"{summary}部分项目跳过（{string.Join("；", problems.Take(2))}{(problems.Count > 2 ? " 等" : "")}）。" + rebootNote;
+            var message = $"{summary}未完成项目（{string.Join("；", issues.Take(2))}{(issues.Length > 2 ? " 等" : "")}）。" + rebootNote;
+            Log.Warn($"ACE清理未完成项目：{string.Join("；", issues.Take(8))}");
             return BackendResult.PartialResult("ace.clean-partial", message, done,
-                data: new OperationResult { Success = false, IsPartial = true, Message = message, RequiresReboot = rebootPending > 0 });
+                data: new OperationResult { Success = false, IsPartial = true, Message = message, RequiresReboot = rebootPending > 0 },
+                requiresReview: needsReview);
         }
 
         var okMessage = $"{summary}{rebootNote}";

@@ -39,7 +39,8 @@ public sealed partial class MainWindow
     private static string PageRoute(Type? page) => page == typeof(SystemOptimizePage) || page == typeof(TimerRecoveryPage) || page == typeof(LowMemoryRecoveryPage) || page == typeof(StartupItemsPage) ? "system"
         : page == typeof(GpuSpoofPage) ? "spoof" : page == typeof(ShaderPage) || page == typeof(ShaderRecoveryPage) ? "shader"
         : page == typeof(AcePage) ? "ace" : page == typeof(RuntimePage) ? "runtime"
-        : page == typeof(NvSettingsPage) ? "nvsettings" : page == typeof(GameModificationsPage) ? "gamemods" : "";
+        : page == typeof(NvSettingsPage) ? "nvsettings" : page == typeof(GameModificationsPage) ? "gamemods"
+        : page == typeof(RtssPage) ? "rtss" : "";
     private static bool CanEnterGamePage(string route) => !GameLockedPages.Contains(route)
         || PageBackendSessions.Manager.DeltaRunning == false;
     private void PageFrameNavigating(object sender, NavigatingCancelEventArgs e)

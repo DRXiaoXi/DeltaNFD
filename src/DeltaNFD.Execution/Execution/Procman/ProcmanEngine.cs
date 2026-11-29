@@ -72,7 +72,6 @@ public sealed partial class ProcmanEngine : IDisposable
         _properties = new ProcessPropertyGate(Path.Combine(Path.GetDirectoryName(logPath)!, "procman-owners.json"));
         _framePriority = new(Path.Combine(Path.GetDirectoryName(logPath)!, "frame-game-priority.json"), _properties, priorityApi,
             accept: IsSelectedFrameTarget, customScope: FrameCustomBackupPath);
-        _frameNvidiaGpuShare = new(Path.Combine(Path.GetDirectoryName(logPath)!, "frame-nvidia-gpu-share.json"));
         _frameTimerIgnore = new(Path.Combine(Path.GetDirectoryName(logPath)!, "frame-game-timer-ignore.json"), _properties, timerIgnoreApi, timerProbe,
             accept: IsSelectedFrameTarget, label: "目标游戏", customScope: FrameCustomBackupPath);
         _timerIgnoreList = new(Path.Combine(Path.GetDirectoryName(logPath)!, "timer-ignore-list.json"), _properties, timerIgnoreApi, timerProbe,
@@ -93,24 +92,23 @@ public sealed partial class ProcmanEngine : IDisposable
     public void Dispose()
     {
         lock (_gate) _memoryDisposed = true;
-        try { _ = StopRulesEngineAsync().GetAwaiter().GetResult(); }
-        finally { _frameNvidiaGpuShare.Dispose(); }
+        _ = StopRulesEngineAsync().GetAwaiter().GetResult();
     }
 
     // ---------------- 状态 ----------------
 
-    public ProcmanStatusSnapshot Snapshot() => new()
+    public ProcmanStatusSnapshot Snapshot(RtssBackgroundStatus? rtssBackground = null) => new()
     {
+        RtssBackground = rtssBackground,
         BackendPid = Environment.ProcessId,
         BackendPriorityClass = ReadOwnPriority(),
         RulesEngineRunning = _rulesEngineRunning,
         AffinityRuleReadbacks = Volatile.Read(ref _affinityRuleReadbacks),
         ResponsivenessEnabled = false, // Legacy wire fields: suppression has been retired.
         ResponsivenessConfig = null,
-        HeldChangeCount = _changeLog.Records.Count + _framePriority.Snapshot.BackupCount + NvidiaGpuShareHeldCount + _frameTimerIgnore.Snapshot.BackupCount + _timerIgnoreList.Snapshot.BackupCount,
-        UnreconciledCount = _changeLog.Records.Count + _framePriority.Snapshot.BackupCount + NvidiaGpuShareHeldCount + _frameTimerIgnore.Snapshot.BackupCount + _timerIgnoreList.Snapshot.BackupCount,
+        HeldChangeCount = _changeLog.Records.Count + _framePriority.Snapshot.BackupCount + _frameTimerIgnore.Snapshot.BackupCount + _timerIgnoreList.Snapshot.BackupCount,
+        UnreconciledCount = _changeLog.Records.Count + _framePriority.Snapshot.BackupCount + _frameTimerIgnore.Snapshot.BackupCount + _timerIgnoreList.Snapshot.BackupCount,
         FramePriority = FramePriorityState,
-        FrameNvidiaGpuShare = _frameNvidiaGpuShare.Snapshot,
         FrameTimerIgnore = FrameTimerIgnoreState,
         TimerIgnoreList = TimerIgnoreListState,
         OptimalClock = OptimalClockState,
@@ -724,7 +722,7 @@ public sealed partial class ProcmanEngine : IDisposable
         var timerIgnoreRestored = RestoreFrameTimerIgnore();
         timerIgnoreRestored &= RestoreTimerIgnoreList("全部还原：忽略列表的定时器请求已恢复");
         var clockRestored = StopOptimalClock("全部还原：钟摆计划已释放");
-        message += " " + FramePriorityState.Message + " " + _frameNvidiaGpuShare.Snapshot.Message + " " + FrameTimerIgnoreState.Message + " " + OptimalClockState.Message;
+        message += " " + FramePriorityState.Message + " " + FrameTimerIgnoreState.Message + " " + OptimalClockState.Message;
         if (failed > 0 || conflict > 0 || !frameRestored || !timerIgnoreRestored || !clockRestored) { SetError(message); return OperationResult.Fail(message); }
         SetAction(message);
         return OperationResult.Ok(message);
@@ -852,7 +850,7 @@ public sealed partial class ProcmanEngine : IDisposable
             var clock = StopOptimalClock("进程管理监控已停止，钟摆计划已释放");
             return priorities && timerIgnore && clock
                 ? OperationResult.Ok("规则引擎已停止，帧格进程优先级、定时器忽略状态与钟摆计划均已恢复。")
-                : OperationResult.Fail(FramePriorityState.Message + " " + _frameNvidiaGpuShare.Snapshot.Message + " " + FrameTimerIgnoreState.Message + " " + OptimalClockState.Message);
+                : OperationResult.Fail(FramePriorityState.Message + " " + FrameTimerIgnoreState.Message + " " + OptimalClockState.Message);
         }
         finally { lock (_gate) _memoryStopping--; }
     }
@@ -1156,7 +1154,7 @@ public sealed partial class ProcmanEngine : IDisposable
         try { _rules.Save(rule); }
         catch (Exception ex) { return OperationResult.Fail("规则保存失败：" + ex.Message); }
         // 有启用规则时保证引擎在跑（关窗驻留/最小化时规则仍在后台执行）。
-        if (_rules.EnabledRules().Count > 0 || _automaticMemoryActive || FramePriorityRequested || FrameNvidiaGpuRequested || FrameTimerIgnoreRequested || TimerIgnoreListRequested || OptimalClockRequested) _ = StartRulesEngine();
+        if (_rules.EnabledRules().Count > 0 || _automaticMemoryActive || FramePriorityRequested || FrameTimerIgnoreRequested || TimerIgnoreListRequested || OptimalClockRequested) _ = StartRulesEngine();
         else lock (_gate) _frozen = false;
         SetAction($"规则已保存：{rule.ExecutablePath} {rule.Capability}={rule.Value}" + (rule.Enabled ? "（启用）" : "（停用）"));
         return OperationResult.Ok("规则已保存。");
@@ -1180,7 +1178,7 @@ public sealed partial class ProcmanEngine : IDisposable
         if (!_rules.Delete(executablePath, capability))
             return OperationResult.Fail("规则删除失败：未找到或文件被占用。");
         SetAction($"规则已删除并恢复其修改：{executablePath} {capability}");
-        if (_rules.EnabledRules().Count > 0 || _automaticMemoryActive || FramePriorityRequested || FrameNvidiaGpuRequested || FrameTimerIgnoreRequested || TimerIgnoreListRequested || OptimalClockRequested) _ = StartRulesEngine();
+        if (_rules.EnabledRules().Count > 0 || _automaticMemoryActive || FramePriorityRequested || FrameTimerIgnoreRequested || TimerIgnoreListRequested || OptimalClockRequested) _ = StartRulesEngine();
         else lock (_gate) _frozen = false;
         await Task.CompletedTask;
         return OperationResult.Ok("规则已删除，其拥有的修改已还原。");

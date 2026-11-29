@@ -284,6 +284,9 @@ public static class BxCatalog
         t.Key?.Equals("HwSchMode", StringComparison.OrdinalIgnoreCase) == true &&
         t.Path.EndsWith(@"\Control\GraphicsDrivers", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>HAGS remains configurable in its dedicated section, but is not presented as a UP recommendation.</summary>
+    public static bool IsUpRecommendationVisible(BxItem item) => !IsHagsItem(item);
+
     private static List<BxServiceEntry>? _allServices;
 
     /// <summary>658 个 Windows 服务数据库（服务组栏目使用）。</summary>

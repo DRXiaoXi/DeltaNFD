@@ -5,6 +5,9 @@ namespace DeltaNFD.Services.Backends;
 /// <summary>Publish evidence only after its complete contents have been flushed to disk.</summary>
 internal static class BackendEvidenceFiles
 {
+    internal static string UnconfirmedPath(string module) =>
+        Path.Combine(AppDataPaths.Root, "official-backend-unconfirmed", module + ".json");
+
     internal static void WriteJson(string path, object value, bool overwrite = false) =>
         WriteBytes(path, JsonSerializer.SerializeToUtf8Bytes(value), overwrite);
 

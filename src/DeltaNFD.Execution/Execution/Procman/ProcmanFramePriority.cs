@@ -6,14 +6,10 @@ namespace DeltaNFD.Execution.Procman;
 public sealed partial class ProcmanEngine
 {
     private readonly FrameGamePriority _framePriority;
-    private FrameNvidiaGpuShare _frameNvidiaGpuShare;
-    private DateTime _lastNvidiaGpuTick;
-    private int NvidiaGpuShareHeldCount => _frameNvidiaGpuShare.Snapshot is { Maintaining: true } or { RestorePending: true } ? 1 : 0;
     private string _framePriorityError = "";
     private DateTime _lastFramePriorityTick;
     internal Func<IReadOnlyList<ProcmanProcessIdentity>>? FramePriorityTargetsForTests { get; set; }
     private bool FramePriorityRequested => FrameBackgroundActive && (AppSettingsStore.Read().FrameGamePriorityEnabled || AppSettingsStore.Read().FrameGameGpuPriorityEnabled);
-    private bool FrameNvidiaGpuRequested => FrameBackgroundActive && AppSettingsStore.Read().FrameNvidiaGpuShareEnabled;
     private FrameGamePrioritySnapshot FramePriorityState
     {
         get
@@ -32,47 +28,11 @@ public sealed partial class ProcmanEngine
     }
     private bool RestoreFramePriorities(string reason = "游戏进程优先级原值已恢复")
     {
-        var ok = RestoreFrameProcessPriorities(reason);
-        var nvidia = _frameNvidiaGpuShare.Sync(false, 10, () => false, resetBlock: true);
-        GameTargetService.Default.SetRestoreFailure("帧格 NVIDIA 前后台比例", !nvidia || _frameNvidiaGpuShare.Snapshot.RestorePending);
-        if (!nvidia) Volatile.Write(ref _framePriorityError, _frameNvidiaGpuShare.Snapshot.Message);
-        return ok && nvidia;
+        return RestoreFrameProcessPriorities(reason);
     }
     private bool FramePriorityTick(bool force = false)
     {
-        var process = FrameProcessPriorityTick(force);
-        var nvidia = FrameNvidiaGpuTick(force);
-        return process && nvidia;
-    }
-    private bool FrameNvidiaGpuTick(bool force)
-    {
-        lock (_gate)
-        {
-            var now = ClockForTests?.Invoke() ?? DateTime.UtcNow;
-            if (!force && now - _lastNvidiaGpuTick < TimeSpan.FromSeconds(2)) return !_frameNvidiaGpuShare.Snapshot.HasError;
-            _lastNvidiaGpuTick = now;
-            try
-            {
-                using var operation = GameTargetService.Default.BeginOperation();
-                var settings = AppSettingsStore.Read(); var target = FrameTarget;
-                bool Allowed() => !_frozen && FrameBackgroundActive && FrameTargetCurrent(target)
-                    && AppSettingsStore.Read().FrameNvidiaGpuShareEnabled
-                    && AppSettingsStore.Read().FrameNvidiaGpuBackgroundPercent == settings.FrameNvidiaGpuBackgroundPercent
-                    && (_rulesEngineRunning || BackgroundLoopDisabledForTests)
-                    && ReadFrameGameTargets(target, FramePriorityTargetsForTests).Count > 0;
-                var requested = settings.FrameNvidiaGpuShareEnabled && FrameBackgroundActive && !_frozen;
-                var result = _frameNvidiaGpuShare.Sync(requested && Allowed(), settings.FrameNvidiaGpuBackgroundPercent, Allowed,
-                    resetBlock: !requested);
-                GameTargetService.Default.SetRestoreFailure("帧格 NVIDIA 前后台比例", _frameNvidiaGpuShare.Snapshot.RestorePending);
-                return result;
-            }
-            catch
-            {
-                var result = _frameNvidiaGpuShare.Sync(false, 10, () => false);
-                GameTargetService.Default.SetRestoreFailure("帧格 NVIDIA 前后台比例", !result || _frameNvidiaGpuShare.Snapshot.RestorePending);
-                return result;
-            }
-        }
+        return FrameProcessPriorityTick(force);
     }
     private bool FrameProcessPriorityTick(bool force = false)
     {
@@ -116,6 +76,4 @@ public sealed partial class ProcmanEngine
         }
     }
     internal bool FramePriorityOnceForTests() => FramePriorityTick(force: true);
-    internal void NvidiaGpuApiForTests(INvidiaGpuShareApi api, string path, Func<IDisposable> lease)
-    { _frameNvidiaGpuShare.Dispose(); _frameNvidiaGpuShare = new(path, api, lease); }
 }

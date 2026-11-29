@@ -571,7 +571,10 @@ public partial class BxDbViewModel : ObservableObject
             var systemDrive = (await SystemInspectionCache.Drives()).FirstOrDefault(d => d.IsSystemDrive);
             bool? systemDriveIsHdd = systemDrive is null || (!systemDrive.IsMechanical && !systemDrive.IsSolidState)
                 ? null : systemDrive.IsMechanical;
-            var itemRows = items.Select(i =>
+            // Keep the catalog entry available to the basic-settings page and legacy recovery,
+            // but remove HAGS from the UP recommendation list in the UI.
+            var visibleItems = section.Id == "pending" ? items.Where(BxCatalog.IsUpRecommendationVisible) : items;
+            var itemRows = visibleItems.Select(i =>
             {
                 var (name, desc) = BxCatalog.Describe(i.Name);
                 var unavailable = BxCatalog.GetUnavailableReason(i, Environment.OSVersion.Version.Build, systemDriveIsHdd);
@@ -664,7 +667,7 @@ public partial class BxDbViewModel : ObservableObject
             if (section.Id == "pending")
             {
                 deepStatuses = await _tweaks.GetStatusesAsync();
-                // UP 推荐已包含关闭 HAGS；不再附加相反方向的深度优化入口。
+                // HAGS 已从 UP 推荐移除；其独立配置入口保留在「基本设置」。
                 var totalMemory = DeltaNFD.Inspection.PhysicalMemoryInspection.InstalledBytes();
                 foreach (var status in deepStatuses.Where(s => LowMemoryPolicy.ShowUpTweak(s.Tweak, totalMemory)))
                 {

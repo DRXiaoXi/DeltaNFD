@@ -11,8 +11,8 @@
     <LangVersion>latest</LangVersion>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseAppHost>true</UseAppHost>
-    <Version>0.9500</Version>
-    <InformationalVersion>Beta0.95</InformationalVersion>
+    <Version>0.9502</Version>
+    <InformationalVersion>Beta0.95-RC2</InformationalVersion>
     <WindowsPackageType>None</WindowsPackageType>
   </PropertyGroup>
 

@@ -1,4 +1,8 @@
 using DeltaNFD.Services;
+if (args is ["--rtss-discovery-readonly"]) { try { RtssInstallerChecks.RunReadOnlyDiscovery(); } catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; } return; }
+if (args is ["--rtss-installer-checks"]) { try { RtssInstallerChecks.Run(); } catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; } return; }
+if (args is ["--rtss-background-checks"]) { try { await RtssBackgroundChecks.RunAsync(); } catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; } return; }
+if (args is ["--update-speed-checks"]) { try { await UpdateSpeedChecks.RunAsync(); } catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; } return; }
 if (args is ["--clock-burst-checks"])
 {
     try { ClockBurstChecks.Run(); }
@@ -20,7 +24,6 @@ if (args is ["--dpc-pendulum-checks"]) { try { DpcPendulumChecks.Run(); } catch 
 if (args is ["--pendulum-driver-preparation-checks"]) { try { PendulumDriverPreparationChecks.Run(); } catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; } return; }
 if (args is ["--frame-timer-policy-checks"]) { try { FrameTimerPolicyChecks.Run(); } catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; } return; }
 if (args is ["--game-installation-scope-checks"]) { try { await GameInstallationScopeChecks.RunAsync(); } catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; } return; }
-if (args is ["--frame-gpu-checks"]) { try { await BackendSmokeTest.FrameGpuChecks.RunAsync(); } catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; } return; }
 if (args is ["--display-interrupt-checks", var interruptFixture])
 {
     try { BackendSmokeTest.DisplayInterruptPriorityChecks.Run(interruptFixture); }
@@ -90,6 +93,7 @@ if (args is ["--vc14-alert-policy-checks"])
     catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
     return;
 }
+
 
 if (args is ["--frame-ui-doc-checks"])
 {
@@ -1012,10 +1016,12 @@ if (Path.GetFileNameWithoutExtension(Environment.ProcessPath ?? "")
 
 if (args.Contains("--backend-handover-checks", StringComparer.OrdinalIgnoreCase)
     || args.Contains("--deployment-handover-checks", StringComparer.OrdinalIgnoreCase)
-    || args.Contains("--display-container-recovery-checks", StringComparer.OrdinalIgnoreCase))
+    || args.Contains("--display-container-recovery-checks", StringComparer.OrdinalIgnoreCase)
+    || args.Contains("--ace-cleanup-flow-checks", StringComparer.OrdinalIgnoreCase))
 {
     try { await BackendHandoverChecks.RunAsync(args.Contains("--deployment-handover-checks", StringComparer.OrdinalIgnoreCase),
-        args.Contains("--display-container-recovery-checks", StringComparer.OrdinalIgnoreCase)); }
+        args.Contains("--display-container-recovery-checks", StringComparer.OrdinalIgnoreCase),
+        args.Contains("--ace-cleanup-flow-checks", StringComparer.OrdinalIgnoreCase)); }
     catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; }
     return;
 }

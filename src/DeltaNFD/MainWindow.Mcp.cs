@@ -1,4 +1,4 @@
-using System.Text.Json;
+﻿using System.Text.Json;
 using DeltaNFD.AgentBridge;
 using DeltaNFD.Backends;
 using DeltaNFD.Services;
@@ -175,7 +175,8 @@ public sealed partial class MainWindow
                     {
                         sections = Services.TweakDb.BxCatalog.Sections,
                         items = Services.TweakDb.BxCatalog.Database.ToDictionary(p => p.Key,
-                            p => p.Value.Select(item => new { item.Name, item.Description, item.Risk, item.NoSupport, item.ValidationError })),
+                            p => p.Value.Where(item => p.Key != "pending" || Services.TweakDb.BxCatalog.IsUpRecommendationVisible(item))
+                                .Select(item => new { item.Name, item.Description, item.Risk, item.NoSupport, item.ValidationError })),
                         serviceGroups = Services.TweakDb.BxCatalog.ServiceGroups,
                         deepTweaks = Enum.GetValues<SystemTweak>().Where(t => LowMemoryPolicy.ShowUpTweak(t, installedMemory)).Select(t => t.ToString()).ToArray(),
                     });

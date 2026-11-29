@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using DeltaNFD.Execution.Procman;
 using DeltaNFD.Services;
 
 internal static class CcdModelChecks
@@ -9,6 +10,8 @@ internal static class CcdModelChecks
     internal static void Run()
     {
         _checks = 0;
+        CheckFrameScheduling();
+        CheckFrameSchedulerAdmissionAsync().GetAwaiter().GetResult();
         var expected = new (string Name, int Cores)[]
         {
             ("Ryzen 9 3900",12), ("Ryzen 9 3900X",12), ("Ryzen 9 3900XT",12), ("Ryzen 9 3950X",16),
@@ -111,7 +114,104 @@ internal static class CcdModelChecks
             Check(!CpuCacheRelationshipReader.TryReadL3(Record(0xFFFF, 0).AsSpan(0, length), out _), "truncated cache " + length);
         var larger = new byte[72]; Record(0xFFFF, 1).CopyTo(larger, 0); BinaryPrimitives.WriteInt32LittleEndian(larger.AsSpan(4), 72);
         Check(!CpuCacheRelationshipReader.TryReadL3(larger, out _), "unmodeled multi-group cache record rejected");
-        Console.WriteLine($"CCD model and topology checks passed: {_checks}. No process affinity or system configuration was changed.");
+        Console.WriteLine($"CCD model, topology and frame admission checks passed: {_checks}. No process affinity or system configuration was changed.");
+    }
+
+    private static void CheckFrameScheduling()
+    {
+        bool[] values = [false, true];
+        foreach (var frame in values)
+        foreach (var single in values)
+        foreach (var armed in values)
+        foreach (var frameDual in values)
+        foreach (var legacyDual in values)
+        {
+            var settings = new AppSettings
+            {
+                FrameModeActive = frame,
+                SingleCcdExcludeCpu0Enabled = single,
+                DualCcdArmed = armed,
+                DualCcdFrameEnabled = frameDual,
+                DualCcdImmediateEnabled = legacyDual,
+            };
+            var label = $"frame={frame}, single={single}, armed={armed}, frame dual={frameDual}, legacy dual={legacyDual}";
+            var expectedDual = frame && frameDual && (armed || legacyDual);
+            var expectedSingle = frame && single && !expectedDual;
+            Check(FrameCcdScheduling.IsDualArmed(settings) == (armed || legacyDual), "dual CCD saved preference: " + label);
+            Check(FrameCcdScheduling.Wanted(settings) == (expectedDual, expectedSingle), "frame-only CCD selection: " + label);
+            Check(ProcmanCcdScheduler.OwnsGameAffinity(settings) == (expectedDual || expectedSingle), "CCD affinity ownership: " + label);
+        }
+
+        var previousSession = new AppSettings { FrameModeActive = true, DualCcdImmediateEnabled = true, SingleCcdExcludeCpu0Enabled = true };
+        FrameSessionState.BeginLaunch(previousSession);
+        Check(FrameCcdScheduling.Wanted(previousSession) == (false, false), "CCD stays inactive during app startup recovery");
+        previousSession.FrameStartupRecoveryPending = false;
+        Check(FrameCcdScheduling.Wanted(previousSession) == (false, false), "completing recovery does not start CCD independently");
+        FrameSessionState.UserSetActive(previousSession, true);
+        Check(FrameCcdScheduling.Wanted(previousSession) == (true, false), "normal frame startup honors the saved CCD preference");
+        FrameSessionState.BeginShutdown(previousSession);
+        Check(FrameCcdScheduling.Wanted(previousSession) == (false, false), "shutdown releases the CCD scheduling preference");
+
+        var switches = new AppSettings { DualCcdGameCcdIndex = 1, SingleCcdExcludeCpu0Enabled = true };
+        FrameCcdScheduling.SetDualEnabled(switches, true);
+        Check(FrameCcdScheduling.Selected(switches) == (true, false) && !switches.SingleCcdExcludeCpu0Enabled,
+            "turning on dual CCD clears the saved single CCD preference");
+        Check(switches.DualCcdGameCcdIndex == 1, "switching modes keeps the selected game CCD");
+        FrameCcdScheduling.SetSingleEnabled(switches, true);
+        Check(FrameCcdScheduling.Selected(switches) == (false, true) && !switches.DualCcdFrameEnabled,
+            "turning on single CCD switches off dual CCD in both views");
+        FrameCcdScheduling.SetSingleEnabled(switches, false);
+        Check(FrameCcdScheduling.Selected(switches) == (false, false), "turning off single CCD does not restore dual CCD");
+        FrameCcdScheduling.SetDualEnabled(switches, true);
+        FrameCcdScheduling.SetDualEnabled(switches, false);
+        Check(FrameCcdScheduling.Selected(switches) == (false, false) && FrameCcdScheduling.IsDualArmed(switches),
+            "turning off dual CCD leaves both off and preserves the Frame switch");
+
+        var legacy = new AppSettings { DualCcdImmediateEnabled = true, SingleCcdExcludeCpu0Enabled = true };
+        Check(FrameCcdScheduling.Selected(legacy) == (true, false), "conflicting historical settings show only dual CCD");
+        FrameCcdScheduling.SetDualEnabled(legacy, false);
+        Check(FrameCcdScheduling.Selected(legacy) == (false, false) && !legacy.DualCcdImmediateEnabled && !legacy.SingleCcdExcludeCpu0Enabled,
+            "turning off a historical dual selection does not expose the old single selection");
+    }
+
+    private static async Task CheckFrameSchedulerAdmissionAsync()
+    {
+        var id = Guid.NewGuid();
+        var root = Path.Combine(AppContext.BaseDirectory, "ccd-fixture-" + id.ToString("N"));
+        Directory.CreateDirectory(root);
+        File.WriteAllText(Path.Combine(root, "isolated-test.marker"), id.ToString("D"));
+        AppDataPaths.ConfigureIsolatedDataRoot(root, id);
+        // A denied request must return before touching a CPU execution service.
+        using var scheduler = new ProcmanCcdScheduler(null!);
+        try
+        {
+            AppSettingsStore.UpdateRequired(settings =>
+            {
+                settings.SingleCcdExcludeCpu0Enabled = true;
+                settings.DualCcdImmediateEnabled = true;
+                settings.DualCcdFrameEnabled = true;
+            });
+            Check(!(await scheduler.SyncFrameAsync(true)).Success, "inactive Frame rejects a CCD start with saved legacy rules");
+
+            AppSettingsStore.UpdateRequired(settings =>
+            {
+                settings.FrameModeActive = true;
+                settings.FrameStartupRecoveryPending = true;
+            });
+            Check(!(await scheduler.SyncFrameAsync(true)).Success, "pending Frame recovery rejects CCD start");
+            Check((await scheduler.SyncFrameAsync(false)).Success && !ProcmanCcdScheduler.Active && !scheduler.HasRestorePending,
+                "stop is an idle no-op after both rejected starts");
+
+            AppSettingsStore.UpdateRequired(settings => FrameCcdScheduling.SetSingleEnabled(settings, true));
+            Check(FrameCcdScheduling.Selected(AppSettingsStore.ReadRequired()) == (false, true), "single selection survives a settings reload");
+            AppSettingsStore.UpdateRequired(settings => FrameCcdScheduling.SetDualEnabled(settings, true));
+            Check(FrameCcdScheduling.Selected(AppSettingsStore.ReadRequired()) == (true, false), "dual selection survives reload and replaces single");
+        }
+        finally
+        {
+            foreach (var file in Directory.GetFiles(root)) File.Delete(file);
+            Directory.Delete(root);
+        }
     }
 
     private static List<CcdInfo> Expect(string name, List<CpuCoreInfo> cores, CpuDomain[] dies,

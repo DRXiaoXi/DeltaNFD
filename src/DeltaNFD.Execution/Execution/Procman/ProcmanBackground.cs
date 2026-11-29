@@ -74,7 +74,7 @@ public sealed partial class ProcmanEngine
             if (!legacyRecovery.Success) _automaticMemoryActive = false;
         }
         var stopped = OperationResult.Ok("");
-        if (_automaticMemoryActive || _rules.EnabledRules().Count > 0 || FramePriorityRequested || FrameNvidiaGpuRequested || FrameTimerIgnoreRequested || TimerIgnoreListRequested || OptimalClockRequested) _ = StartRulesEngine();
+        if (_automaticMemoryActive || _rules.EnabledRules().Count > 0 || FramePriorityRequested || FrameTimerIgnoreRequested || TimerIgnoreListRequested || OptimalClockRequested) _ = StartRulesEngine();
         else
         {
             stopped = StopRulesEngineAsync().GetAwaiter().GetResult();
@@ -112,18 +112,18 @@ public sealed partial class ProcmanEngine
         catch (InvalidDataException ex)
         {
             lock (_gate) { _backgroundLoadError = ex.Message; _automaticMemoryActive = false; }
-            if (FramePriorityRequested || FrameNvidiaGpuRequested || FrameTimerIgnoreRequested || TimerIgnoreListRequested || OptimalClockRequested) _ = StartRulesEngine();
+            if (FramePriorityRequested || FrameTimerIgnoreRequested || TimerIgnoreListRequested || OptimalClockRequested) _ = StartRulesEngine();
             FramePriorityTick(force: true);
             FramePendulumTick(force: true);
             TimerIgnoreListTick(force: true);
-            return OperationResult.Fail(ex.Message + "；" + FramePriorityState.Message + " " + _frameNvidiaGpuShare.Snapshot.Message + " " + FrameTimerIgnoreState.Message + " " + TimerIgnoreListState.Message + " " + OptimalClockState.Message);
+            return OperationResult.Fail(ex.Message + "；" + FramePriorityState.Message + " " + FrameTimerIgnoreState.Message + " " + TimerIgnoreListState.Message + " " + OptimalClockState.Message);
         }
         var memory = SaveBackgroundConfig(config with { AutomaticMemoryEnabled = memoryActive });
         var priorityOk = FramePriorityTick(force: true);
         var clockAndIgnoreOk = FramePendulumTick(force: true);
         var timerListOk = TimerIgnoreListTick(force: true);
         if (!memory.Success || !priorityOk || !clockAndIgnoreOk || !timerListOk)
-            return OperationResult.Fail(memory.Message + "；" + FramePriorityState.Message + " " + _frameNvidiaGpuShare.Snapshot.Message + " " + FrameTimerIgnoreState.Message + " " + TimerIgnoreListState.Message + " " + OptimalClockState.Message);
+            return OperationResult.Fail(memory.Message + "；" + FramePriorityState.Message + " " + FrameTimerIgnoreState.Message + " " + TimerIgnoreListState.Message + " " + OptimalClockState.Message);
         var status = BackgroundStatus();
         if (memoryActive && !status.AutomaticMemoryActive)
             return OperationResult.Fail("帧格后台功能同步后，自动内存回收当前暂停：" + status.Note);
@@ -131,7 +131,6 @@ public sealed partial class ProcmanEngine
             ? $"帧格自动内存回收{(memoryActive ? "已启用" : "未选择")}。"
             : "自动内存回收已随帧格停用，功能选项和详细参数保留。")
             + (AppSettingsStore.Read().FrameGamePriorityEnabled || AppSettingsStore.Read().FrameGameGpuPriorityEnabled || FramePriorityState.RestorePending ? "；" + FramePriorityState.Message : "")
-            + (AppSettingsStore.Read().FrameNvidiaGpuShareEnabled || _frameNvidiaGpuShare.Snapshot.RestorePending ? "；" + _frameNvidiaGpuShare.Snapshot.Message : "")
             + (FrameTimerIgnoreRequested || FrameTimerIgnoreState.RestorePending ? "；" + FrameTimerIgnoreState.Message : "")
             + (TimerIgnoreListRequested || TimerIgnoreListState.RestorePending || TimerIgnoreListState.HasError ? "；" + TimerIgnoreListState.Message : "")
             + (OptimalClockRequested || OptimalClockState.Holding ? "；" + OptimalClockState.Message : ""));

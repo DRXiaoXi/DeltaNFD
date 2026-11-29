@@ -78,6 +78,7 @@ internal static class AceCleanupScopeChecks
             var r7 = await new AceService(store, new GameTargetService(settingsPath), static () => false, failing)
                 .CleanPhasedAsync(null, CancellationToken.None);
             Check(r7.Status == BackendResultStatuses.Partial, "服务删除失败转为部分完成");
+            Check(r7.RequiresReview, "服务写入失败仍需要核对");
             Check(r7.Data is { } partialData && !BackendJson.Deserialize<OperationResult>(partialData).Success,
                 "执行侧部分完成数据不能返回成功");
             Check(!AceCleanupResults.ToOperationResult(r7).Success && AceCleanupResults.ToOperationResult(r7).IsPartial,
@@ -103,6 +104,7 @@ internal static class AceCleanupScopeChecks
             Check(operation is { Success: false, IsPartial: true }, "文件占用不显示完整成功");
             Check(r9.Message.Contains("重启", StringComparison.Ordinal), "结果提示重启后删除");
             Check(r9.Status == BackendResultStatuses.Partial, "仍存在的目录不显示为已删除");
+            Check(r9.RequiresReview, "待重启删除仍需要核对");
             Check(!r9.Items.Any(i => i.Id == "files:" + locked.InstallDirectory), "被占用目录不作为已删除项");
             Check(locked.Directories.Contains(locked.InstallDirectory), "被占用目录保留");
 
@@ -131,10 +133,12 @@ internal static class AceCleanupScopeChecks
             var r12 = await new AceService(store, new GameTargetService(settingsPath), static () => false, unknown).CleanPhasedAsync(null, CancellationToken.None);
             Check(unknown.RegistryKeys.Contains(unknownKey) && r12.Status == BackendResultStatuses.Partial,
                 "同名前缀但无安装路径归属证据的键保留，不宣称完全成功");
+            Check(!r12.RequiresReview, "已明确保留的未写入项不锁住 ACE 后端");
             var noBackup = new FakeEnvironment { BackupFails = true };
             var r13 = await new AceService(store, new GameTargetService(settingsPath), static () => false, noBackup).CleanPhasedAsync(null, CancellationToken.None);
             Check(noBackup.OwnedKeys.All(noBackup.RegistryKeys.Contains) && r13.Status == BackendResultStatuses.Partial,
                 "备份失败时保留对应键");
+            Check(!r13.RequiresReview, "保护性跳过仍为部分完成，已结束的清理可落账");
             var changedOwner = new FakeEnvironment { OwnershipChangesAfterBackup = true };
             var r14 = await new AceService(store, new GameTargetService(settingsPath), static () => false, changedOwner).CleanPhasedAsync(null, CancellationToken.None);
             Check(changedOwner.RegistryKeys.Contains(FakeEnvironment.OwnedLm) && r14.Status == BackendResultStatuses.Partial,

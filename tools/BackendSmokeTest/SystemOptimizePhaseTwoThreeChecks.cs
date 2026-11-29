@@ -21,8 +21,13 @@ internal static class SystemOptimizePhaseTwoThreeChecks
         var hags = BxCatalog.Database["basic"].Single(i => i.Name == "HAGS");
         var disableHags = BxCatalog.Database["pending"].Single(i => i.Name == "UpDisableHags");
         Assert(BxCatalog.IsHagsItem(hags) && BxCatalog.IsHagsItem(disableHags), "HAGS shared setting identification");
-        Assert(hags.Tweaks.Single(t => t.Key == "HwSchMode").Values.Any(v => v.Value == "2" && v.ValueTypes.Contains("ON")), "HAGS enable value");
-        Assert(disableHags.Tweaks.Single(t => t.Key == "HwSchMode").Values.Any(v => v.Value == "1" && v.ValueTypes.Contains("ON")), "HAGS disable value");
+        Assert(!BxCatalog.IsUpRecommendationVisible(disableHags), "HAGS is excluded from UP recommendations");
+        Assert(BxCatalog.Database["pending"].Where(BxCatalog.IsUpRecommendationVisible).All(i => !BxCatalog.IsHagsItem(i)),
+            "no HAGS registry row is visible in UP recommendations");
+        Assert(BxCatalog.IsUpRecommendationVisible(BxCatalog.Database["pending"].First(i => !BxCatalog.IsHagsItem(i))),
+            "non-HAGS UP recommendations remain visible");
+        Assert(hags.Tweaks.Single(t => t.Key == "HwSchMode").Values.Any(v => v.Value == "2" && v.ValueTypes.Contains("ON")), "HAGS remains configurable in basic settings");
+        Assert(disableHags.Tweaks.Single(t => t.Key == "HwSchMode").Values.Any(v => v.Value == "1" && v.ValueTypes.Contains("ON")), "legacy UP HAGS catalog data remains available for recovery");
         foreach (var name in new[] { "setssmartscreen", "CodeIntegrity", "SecurityHealthService" })
             Assert(BxCatalog.Database["security"].Single(i => i.Name == name).Risk == "High", name + " risk");
 

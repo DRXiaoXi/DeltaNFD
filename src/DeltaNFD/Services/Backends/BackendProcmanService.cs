@@ -83,6 +83,44 @@ internal sealed class BackendProcmanService
         try { StatusUpdated?.Invoke(status); } catch (Exception ex) { Log.Warn("进程管理状态订阅失败：" + ex.Message); }
     }
 
+    internal async Task<RtssFrameLimiterStatus> ReadRtssFrameLimiterAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var result = await InvokeAsync(BackendCommands.ProcmanRtssStatus, new { }, ct);
+            if (result.Status != BackendResultStatuses.Ok || result.Data is not { } data)
+                return new() { Message = "RTSS 状态读取未完成：" + result.Message };
+            return BackendJson.Deserialize<RtssFrameLimiterStatus>(data);
+        }
+        catch (Exception ex) when (ex is BackendContractException or IOException or InvalidOperationException)
+        { return new() { Message = "RTSS 状态读取失败：" + ex.Message }; }
+    }
+
+
+internal Task<BackendResult> DownloadRtssInstallerAsync(CancellationToken ct, IProgress<string>? progress = null)
+    {
+        return _caller.InvokeAsync("procman.rtss.installer.download", new { }, progress, ct);
+    }
+internal Task<BackendResult> InstallRtssAsync(CancellationToken ct, IProgress<string>? progress = null)
+    {
+        return _caller.InvokeAsync("procman.rtss.installer.install", new { }, progress, ct);
+    }
+
+    internal async Task WaitForRtssBackendDisconnectAsync(CancellationToken token)
+    {
+        var result = await InvokeAsync(BackendCommands.ProcmanStatus, new { }, token).ConfigureAwait(false);
+        _ = BackendResults.RequireData<ProcmanStatusSnapshot>(result, "连接 RTSS 托管后端");
+        if (_caller.SharedClient is { } client)
+            await client.WaitForDisconnectAsync(token).ConfigureAwait(false);
+    }
+
+    internal async Task<BackendResult> ChangeRtssFrameLimiterAsync(RtssFrameLimiterChange change, CancellationToken ct = default)
+    {
+        var result = await InvokeAsync(BackendCommands.ProcmanRtssChange, change, ct);
+        if (_caller.SharedClient is { IsUsable: true }) await InvokeAsync(BackendCommands.ProcmanRtssStatus, new { }, ct);
+        return result;
+    }
+
     internal async Task<OperationResult> SyncFrameBackgroundAsync()
     {
         try
@@ -178,6 +216,9 @@ internal sealed class BackendProcmanService
         => _caller.InvokeAsync(BackendCommands.ProcmanReconcile, new { }, null, ct);
 
     // ---------------- 单/双 CCD 调度（执行在进程管理后端） ----------------
+
+    internal Task<OperationResult> SyncFrameCcdAsync(bool active, CancellationToken ct = default) =>
+        CcdCommandAsync(BackendCommands.ProcmanFrameCcdSync, new ProcmanFrameCcdArgs(active), ct);
 
     internal Task<OperationResult> ApplyDualCcdAsync(int gameCcdIndex, CancellationToken ct = default) =>
         CcdCommandAsync(BackendCommands.ProcmanCcdApply, new ProcmanCcdArgs { GameCcdIndex = gameCcdIndex }, ct);

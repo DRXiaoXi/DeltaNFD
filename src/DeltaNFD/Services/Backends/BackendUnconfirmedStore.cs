@@ -16,6 +16,7 @@ internal static class BackendUnconfirmedStore
 {
     internal static Func<int, (IReadOnlyList<ChildProcess> Children, bool Ok)>? DescendantsForTests { get; set; }
     internal static Func<IReadOnlyList<BackendProcessTree.Entry>>? ProcessSnapshotForTests { get; set; }
+    internal static Func<long>? BootTicksForTests { get; set; }
     internal const string PhaseIntent = "intent";
     internal const string PhaseUnconfirmed = "unconfirmed";
 
@@ -36,7 +37,8 @@ internal static class BackendUnconfirmedStore
         IReadOnlyList<ChildProcess>? Children = null,
         bool ChildrenUnknown = false,
         IReadOnlyList<string>? CompletedItems = null,
-        string? ResultDetail = null);
+        string? ResultDetail = null,
+        long? AceRecheckedBootTicks = null);
 
     internal sealed record Review(string Module, string Fingerprint, string Description, bool CanAcknowledge)
     {
@@ -56,7 +58,7 @@ internal static class BackendUnconfirmedStore
         string Module, string Command, Guid RequestId, Guid SessionId, string ArgsDigest,
         int Pid, long StartTicks, string ImagePath);
 
-    private static string RecordPath(string module) => Path.Combine(AppDataPaths.Root, "official-backend-unconfirmed", module + ".json");
+    private static string RecordPath(string module) => BackendEvidenceFiles.UnconfirmedPath(module);
 
     /// <summary>测试用：暴露记录路径，便于构造「路径被目录占用」等写入失败场景。</summary>
     internal static string RecordPathForTests(string module) => RecordPath(module);
@@ -258,6 +260,17 @@ internal static class BackendUnconfirmedStore
         var bytes = ReadEvidence(path);
         var e = JsonSerializer.Deserialize<Evidence>(bytes) ?? throw new InvalidDataException("记录为空。");
         if (e.Module != module || e.Pid <= 0 || e.StartTicks <= 0) return false;
+        if (AceExitVerifiedAfterRestart(e)) return true;
+        if (IsAceCleanup(e) && (e.ChildrenUnknown || e.Children?.Count > 0))
+        {
+            var boot = (BootTicksForTests ?? ReadBootTicks)();
+            var written = File.GetLastWriteTimeUtc(path).Ticks;
+            if (BelongsToOlderBoot(e, boot, written))
+            {
+                SaveChildrenRecheck(path, bytes, e with { Children = [], ChildrenUnknown = false, AceRecheckedBootTicks = boot });
+                return true;
+            }
+        }
         bool Unavailable()
         {
             if (!e.ChildrenUnknown)
@@ -293,14 +306,41 @@ internal static class BackendUnconfirmedStore
             combined = combined.Concat(descendants.Where(c => c.StartTicks / 10 >= child.StartTicks / 10))
                 .DistinctBy(c => (c.Pid, c.StartTicks)).ToArray();
         }
+        if (!e.ChildrenUnknown && combined.SequenceEqual(e.Children ?? []))
+        {
+            if (!ReadEvidence(path).SequenceEqual(bytes)) throw new IOException("记录已变化，请重新核对。");
+            return true;
+        }
+        SaveChildrenRecheck(path, bytes, e with { Children = combined, ChildrenUnknown = false });
+        return true;
+    }
+
+    private static bool IsAceCleanup(Evidence e) => e.Module == BackendModules.Ace
+        && e.Phase is PhaseIntent or PhaseUnconfirmed
+        && e.Command is (BackendCommands.AceClean or BackendCommands.AceCoreClean)
+        && e.Pid > 0 && e.StartTicks > 0 && e.CreatedUtc != default
+        && Path.IsPathFullyQualified(e.Path)
+        && Path.GetFileName(e.Path).Equals(BackendModules.Require(BackendModules.Ace).ExecutableName, StringComparison.OrdinalIgnoreCase);
+
+    private static long ReadBootTicks() => long.TryParse(DeltaNFD.Inspection.PendulumGlobalInspection.CurrentBootId,
+        System.Globalization.CultureInfo.InvariantCulture, out var ticks) ? ticks : 0;
+
+    private static bool BelongsToOlderBoot(Evidence e, long boot, long written) =>
+        boot > 0 && boot <= DateTime.UtcNow.Ticks
+        && e.StartTicks <= e.CreatedUtc.UtcTicks && e.CreatedUtc.UtcTicks <= written && written < boot
+        && (e.Children ?? []).All(child => child.StartTicks < boot);
+
+    private static bool AceExitVerifiedAfterRestart(Evidence e) => IsAceCleanup(e)
+        && e.AceRecheckedBootTicks is { } boot && boot > e.CreatedUtc.UtcTicks && boot > e.StartTicks
+        && !e.ChildrenUnknown && e.Children is { Count: 0 };
+
+    private static void SaveChildrenRecheck(string path, byte[] bytes, Evidence updated)
+    {
         if (!ReadEvidence(path).SequenceEqual(bytes)) throw new IOException("记录已变化，请重新核对。");
-        if (!e.ChildrenUnknown && combined.SequenceEqual(e.Children ?? [])) return true;
-        // Preserve the original failed query as audit evidence, without discarding the blocker.
         var directory = Path.Combine(AppDataPaths.Root, "official-backend-reviewed");
         Directory.CreateDirectory(directory);
-        BackendEvidenceFiles.WriteBytes(Path.Combine(directory, module + "-children-recheck-" + Guid.NewGuid().ToString("N") + ".json"), bytes);
-        WriteReplace(path, e with { Children = combined, ChildrenUnknown = false });
-        return true;
+        BackendEvidenceFiles.WriteBytes(Path.Combine(directory, updated.Module + "-children-recheck-" + Guid.NewGuid().ToString("N") + ".json"), bytes);
+        WriteReplace(path, updated);
     }
 
     /// <summary>把 intent 提升为 unconfirmed（超时/断线/取消未确认）。无进程身份时按传入信息补建。</summary>
@@ -386,6 +426,7 @@ internal static class BackendUnconfirmedStore
     private static bool ConfirmExited(Evidence evidence)
     {
         if (evidence.Pid <= 0 || evidence.StartTicks <= 0 || !Path.IsPathFullyQualified(evidence.Path)) return false;
+        if (AceExitVerifiedAfterRestart(evidence)) return true;
         if (IsProcessAlive(evidence.Pid, evidence.StartTicks)) return false;
         return !ChildrenAlive(evidence.Children);
     }
@@ -438,6 +479,7 @@ internal static class BackendUnconfirmedStore
                 if (childNames.Length > 0)
                     lines.Add($"子进程:{string.Join("、", childNames)}（{(childrenAlive ? "仍在运行" : "已退出")}）");
                 if (e.ChildrenUnknown) lines.Add("子进程状态:未知（禁止解除阻塞）");
+                if (AceExitVerifiedAfterRestart(e)) lines.Add("旧执行者及其子进程来自上次 Windows 启动，原记录已保留，可继续只读核对 ACE 当前状态。");
                 if (e.CompletedItems is { Count: > 0 }) lines.Add($"已完成:{string.Join("；", e.CompletedItems.Take(5))}");
                 lines.Add(exited
                     ? "原后端已确认退出；这不代表修改已还原。"

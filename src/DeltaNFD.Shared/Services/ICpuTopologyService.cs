@@ -115,12 +115,6 @@ public interface ICpuTopologyService
     /// <summary>判断三角洲游戏进程当前是否在运行。</summary>
     Task<bool> IsGameRunningAsync();
 
-    /// <summary>
-    /// 双CCD专属调度：把三角洲进程锁定到指定 CCD（CCD0 时排除 CPU0 给系统），
-    /// 同时把所有其他用户进程推到另一个 CCD，实现游戏独占。
-    /// </summary>
-    Task<OperationResult> ApplyDualCcdSchedulingAsync(int gameCcdIndex);
-
     /// <summary>恢复双CCD调度前的默认状态（所有进程回到全部核心）。</summary>
     Task<OperationResult> RevertDualCcdSchedulingAsync();
 
@@ -133,10 +127,6 @@ public interface ICpuTopologyService
 
     /// <summary>一键移除 bcdedit removememory 内存限制（需重启电脑生效）。</summary>
     Task<OperationResult> RemoveMemoryLimitAsync();
-
-    /// <summary>单CCD优化调度：把三角洲进程的 CPU 亲和性排除 CPU0（让出给系统中断/内核）。
-    /// 三角洲未运行时登记规则（游戏启动后由轮询自动应用并持续保持），同时强制覆写异类策略。</summary>
-    Task<OperationResult> ExcludeCpu0FromGameAsync();
 
     /// <summary>恢复三角洲进程到全部核心的默认亲和性，并解除单CCD规则与异类策略覆写（游戏未运行也可解除）。</summary>
     Task<OperationResult> RestoreGameFullCoresAsync();

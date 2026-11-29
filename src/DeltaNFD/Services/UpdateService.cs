@@ -408,11 +408,6 @@ public sealed partial class UpdateService : IUpdateService
         if (githubInstallers.Count > 0)
             installers.RemoveAll(i => !UpdateUrlRewriter.IsGitHubUrl(i.Url)
                 && !githubInstallers.Any(g => SameInstaller(g, i)));
-        var fallbackResolved = server != UpdateServer.Automatic || githubInstallers.Count == 0
-            || installers.Any(i => UpdateUrlRewriter.IsSelfHostedUrl(i.Url))
-            || !(_config.ManifestUrls ?? []).Concat(_config.InternalManifestUrls)
-                .Contains(SelfHostedManifest(settings.UpdateChannel), StringComparer.OrdinalIgnoreCase);
-
         var versionTag = SanitizeSegment(AppVersion.Format(remote));
         var versionDir = Path.Combine(UpdateRootDirectory, versionTag);
         var finalPath = Path.Combine(versionDir, $"DeltaNFD_Setup_{versionTag}_x64.exe");
@@ -437,30 +432,26 @@ public sealed partial class UpdateService : IUpdateService
         }
 
         var errors = new List<string>();
+        if (server == UpdateServer.Automatic)
+        {
+            var preferred = await PrepareInstallerSourcesAsync(manifest, remote, settings, installers, errors, progress, cancellationToken)
+                .ConfigureAwait(false);
+            if (!UpdateModePolicy.SameSelection(settings, AppSettingsStore.Read()))
+                return UpdateDownloadResult.Fail("更新选项已变化，请重新检查。");
+            installers = installers.OrderBy(i => DownloadSourceRank(i.Url, preferred)).ToList();
+        }
 
-        for (var index = 0; index <= installers.Count; index++)
+        for (var index = 0; index < installers.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (!UpdateModePolicy.SameSelection(settings, AppSettingsStore.Read())) return UpdateDownloadResult.Fail("更新选项已变化，请重新检查。");
-            if (!fallbackResolved && (index == installers.Count || !UpdateUrlRewriter.IsGitHubUrl(installers[index].Url)))
-            {
-                fallbackResolved = true;
-                try
-                {
-                    var backupInstallers = await FetchSelfHostedInstallersAsync(manifest, githubInstallers, cancellationToken).ConfigureAwait(false);
-                    installers.InsertRange(index, backupInstallers.Where(i => !installers.Any(existing =>
-                        string.Equals(existing.Url, i.Url, StringComparison.OrdinalIgnoreCase))));
-                }
-                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-                catch (Exception ex) { errors.Add("自建服务器：" + ex.Message); }
-            }
-            if (index == installers.Count) break;
             var installer = installers[index];
             var partPath = finalPath + ".part";
             TryDelete(partPath);
 
             try
             {
+                progress?.Report(new() { Stage = "正在下载完整安装包 · " + DownloadSourceName(installer.Url) });
                 await DownloadOneAsync(installer, partPath, progress, server, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -509,27 +500,6 @@ public sealed partial class UpdateService : IUpdateService
     private static bool SameInstaller(UpdateInstallerInfo first, UpdateInstallerInfo second) =>
         first.SizeBytes == second.SizeBytes
         && string.Equals(first.Sha256, second.Sha256, StringComparison.OrdinalIgnoreCase);
-
-    private async Task<List<UpdateInstallerInfo>> FetchSelfHostedInstallersAsync(UpdateManifest original,
-        IReadOnlyList<UpdateInstallerInfo> githubInstallers, CancellationToken token)
-    {
-        Log.Info("更新：GitHub 安装包下载失败，核对自建服务器备用清单。");
-        var json = await FetchStringAsync(SelfHostedManifest(AppSettingsStore.Read().UpdateChannel), _config, token, _httpClient).ConfigureAwait(false);
-        if (!TryParseManifest(json, _config, out var fallback, out var reason) || fallback is null)
-            throw new InvalidDataException("备用清单不可用：" + reason);
-        if (!TryParseVersion(original.Version, out var version)
-            || !TryParseVersion(fallback.Version, out var fallbackVersion)
-            || CompareVersions(version, fallbackVersion) != 0
-            || UpdateChannelPolicy.Classify(original.Version, original.DisplayVersion, original.Channel)
-                != UpdateChannelPolicy.Classify(fallback.Version, fallback.DisplayVersion, fallback.Channel)
-            || !UpdateChannelPolicy.Allows(AppSettingsStore.Read().UpdateChannel, fallback))
-            throw new InvalidDataException("备用清单版本或通道与当前更新不一致，请稍后重试。");
-        var matches = (fallback.Installers ?? []).Where(i => UpdateUrlRewriter.IsSelfHostedUrl(i.Url)
-            && githubInstallers.Any(g => SameInstaller(g, i))).ToList();
-        if (matches.Count == 0)
-            throw new InvalidDataException("备用安装包的大小或 SHA256 与 GitHub 不一致，已拒绝回退。");
-        return matches;
-    }
 
     private async Task DownloadOneAsync(
         UpdateInstallerInfo installer,
@@ -1490,7 +1460,7 @@ public sealed partial class UpdateService : IUpdateService
     }
 
     private static async Task<HttpResponseMessage> SendGetAsync(HttpClient client, string url, UpdateConfig config,
-        UpdateServer server, CancellationToken token)
+        UpdateServer server, CancellationToken token, long? sampleBytes = null)
     {
         var source = new Uri(url, UriKind.Absolute);
         for (var redirects = 0; redirects <= 5; redirects++)
@@ -1502,6 +1472,11 @@ public sealed partial class UpdateService : IUpdateService
                 throw new InvalidDataException("更新地址或重定向不属于所选服务器，已停止请求。");
             using var request = new HttpRequestMessage(HttpMethod.Get, source);
             request.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
+            if (sampleBytes is { } bytes)
+            {
+                request.Headers.Range = new RangeHeaderValue(0, bytes - 1);
+                request.Headers.AcceptEncoding.ParseAdd("identity");
+            }
             var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
             if (response.StatusCode is not (HttpStatusCode.MovedPermanently or HttpStatusCode.Redirect or HttpStatusCode.TemporaryRedirect
                 or HttpStatusCode.PermanentRedirect or HttpStatusCode.SeeOther))

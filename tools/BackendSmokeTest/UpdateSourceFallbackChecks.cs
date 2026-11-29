@@ -46,8 +46,10 @@ internal static class UpdateSourceFallbackChecks
             return (await service.DownloadAsync(manifest, cancellationToken: token), seen);
         }
 
-        var success = await Download(Manifest(GitHubAsset), (_, _) => Bytes(Payload));
-        Check(success.Result.Success && success.Seen.SequenceEqual([GitHubAsset]), "GitHub 成功时不读取服务器清单或安装包");
+        var success = await Download(Manifest(GitHubAsset), (url, _) => url == UpdateService.OfficialManifestUrl
+            ? Json(Manifest(ServerAsset)) : Bytes(Payload));
+        Check(success.Result.Success && success.Seen.SequenceEqual([UpdateService.OfficialManifestUrl, GitHubAsset]),
+            "自动模式先核对备用清单，再用原顺序下载达不到测速大小的安装包");
         Check(File.ReadAllBytes(success.Result.InstallerPath).SequenceEqual(Payload), "直连下载写入通过哈希校验的内容");
 
         foreach (var failure in new[] { "404", "network", "timeout", "hash" })
@@ -64,14 +66,14 @@ internal static class UpdateSourceFallbackChecks
                     _ => Bytes(Enumerable.Repeat((byte)0, Payload.Length).ToArray()),
                 };
             });
-            Check(fallback.Result.Success && fallback.Seen.SequenceEqual([GitHubAsset, UpdateService.OfficialManifestUrl, ServerAsset]),
-                failure + " 后才获取自建清单并下载同一安装包");
+            Check(fallback.Result.Success && fallback.Seen.SequenceEqual([UpdateService.OfficialManifestUrl, GitHubAsset, ServerAsset]),
+                "已核对备用清单，" + failure + " 后回退下载同一安装包");
             Check(File.ReadAllBytes(fallback.Result.InstallerPath).SequenceEqual(Payload)
                 && !File.Exists(fallback.Result.InstallerPath + ".part"), "回退成功无坏包或临时文件残留：" + failure);
         }
 
         var reordered = await Download(Manifest(ServerAsset, GitHubAsset), (_, _) => Bytes(Payload));
-        Check(reordered.Result.Success && reordered.Seen.SequenceEqual([GitHubAsset]), "旧清单服务器在前也优先从 GitHub 下载");
+        Check(reordered.Result.Success && reordered.Seen.SequenceEqual([GitHubAsset]), "没有可比速度样本时保持原下载顺序");
         var existingFallback = await Download(Manifest(ServerAsset, GitHubAsset), (url, _) =>
             url == GitHubAsset ? new(HttpStatusCode.BadGateway) : Bytes(Payload));
         Check(existingFallback.Result.Success && existingFallback.Seen.SequenceEqual([GitHubAsset, ServerAsset]),
@@ -99,7 +101,7 @@ internal static class UpdateSourceFallbackChecks
                     _ => Json(invalid),
                 };
             });
-            Check(!rejected.Result.Success && rejected.Seen.SequenceEqual([GitHubAsset, UpdateService.OfficialManifestUrl]),
+            Check(!rejected.Result.Success && rejected.Seen.SequenceEqual([UpdateService.OfficialManifestUrl, GitHubAsset]),
                 "拒绝不匹配或不可用的备用清单：" + mismatch);
             Check(string.IsNullOrEmpty(rejected.Result.InstallerPath), "失败不返回可执行安装包路径：" + mismatch);
         }
@@ -122,10 +124,10 @@ internal static class UpdateSourceFallbackChecks
             }, cts.Token);
         }
         catch (OperationCanceledException) { cancelled = true; }
-        Check(cancelled && cancellationSeen.SequenceEqual([GitHubAsset]), "用户取消立即结束，不回退自建服务器");
+        Check(cancelled && cancellationSeen.SequenceEqual([UpdateService.OfficialManifestUrl]), "用户取消镜像核对时不再下载");
 
         var migrated = await Download(Manifest("https://gh-proxy.com/" + GitHubAsset), (_, _) => Bytes(Payload));
-        Check(migrated.Result.Success && migrated.Seen.SequenceEqual([GitHubAsset]), "旧安装包代理地址迁移直连");
+        Check(migrated.Result.Success && migrated.Seen.SequenceEqual([UpdateService.OfficialManifestUrl, GitHubAsset]), "旧安装包代理地址迁移直连");
         var config = UpdateService.LoadConfig(null);
         var serviceForChecks = new UpdateService(config);
         foreach (var channel in new[] { UpdateChannel.Public, UpdateChannel.Internal })
@@ -149,8 +151,8 @@ internal static class UpdateSourceFallbackChecks
                 (url, _) => { requested.Add(url); return Task.FromResult("[]"); });
             Check(noRelease.Status == UpdateCheckStatus.UpToDate && requested.Count == 1, "有效暂无更新不额外访问备用站：" + channel);
         }
-        Check(new AppSettings().UpdateServer == UpdateServer.SelfHosted, "未配置服务器默认自建");
-        Check(UpdateServerPolicy.Normalize((UpdateServer)99) == UpdateServer.SelfHosted, "未知服务器值回退自建服务器");
+        Check(new AppSettings().UpdateServer == UpdateServer.Automatic, "未配置服务器默认自动测速");
+        Check(UpdateServerPolicy.Normalize((UpdateServer)99) == UpdateServer.Automatic, "未知服务器值回退自动默认值");
         var settingsPath = Path.Combine(root, "server-settings.json");
         foreach (var server in new[] { UpdateServer.Automatic, UpdateServer.GitHub, UpdateServer.SelfHosted })
         {

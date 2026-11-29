@@ -1,4 +1,4 @@
-using System.Text.RegularExpressions;
+﻿using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 /// <summary>
@@ -9,12 +9,14 @@ internal static class UiDensityChecks
     private static readonly XNamespace X = "http://schemas.microsoft.com/winfx/2006/xaml";
     private static readonly XNamespace Ui = "using:DeltaNFD.Controls";
     private static readonly string[] SimplifiedPages =
-        { "FramePage", "SettingsPage", "ProcessPage", "LabPage", "RuntimePage", "AcePage", "ShaderPage", "SystemOptimizePage", "NvSettingsPage", "GameModificationsPage" };
+        { "FramePage", "RtssPage", "SettingsPage", "ProcessPage", "LabPage", "RuntimePage", "AcePage", "ShaderPage", "SystemOptimizePage", "NvSettingsPage", "GameModificationsPage" };
 
     public static void Run()
     {
-        var root = new DirectoryInfo(AppContext.BaseDirectory);
-        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "DeltaNFD", "Views", "FramePage.xaml"))) root = root.Parent;
+        var configured = Environment.GetEnvironmentVariable("DELTANFD_UI_SOURCE_ROOT");
+        var root = string.IsNullOrWhiteSpace(configured) ? new DirectoryInfo(AppContext.BaseDirectory) : new DirectoryInfo(Path.GetFullPath(configured));
+        while (root is not null && !File.Exists(Path.Combine(root.FullName, "src", "DeltaNFD", "Views", "FramePage.xaml")))
+            root = string.IsNullOrWhiteSpace(configured) ? root.Parent : null;
         if (root is null) throw new Exception("UI source unavailable.");
         var app = Path.Combine(root.FullName, "src", "DeltaNFD");
         string Source(params string[] parts) => File.ReadAllText(Path.Combine(new[] { app }.Concat(parts).ToArray()));

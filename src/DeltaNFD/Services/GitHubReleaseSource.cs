@@ -5,8 +5,25 @@ namespace DeltaNFD.Services;
 
 internal static class GitHubReleaseSource
 {
-    internal const string ReleasesUrl = "https://api.github.com/repos/DRXiaoXi/DeltaNFD/releases?per_page=100";
+    private const string ReleasesApi = "https://api.github.com/repos/DRXiaoXi/DeltaNFD/releases";
+    internal const string ReleasesUrl = ReleasesApi + "?per_page=100";
     internal const string NoMatchingReleaseReason = "当前更新通道没有已发布版本。";
+
+    internal static string TagApiUrl(UpdateManifest release, Version version)
+    {
+        const string releasePath = "/DRXiaoXi/DeltaNFD/releases/tag/";
+        var fields = version.Revision > 0 ? 4 : version.Build > 0 ? 3 : 2;
+        var tag = "v" + version.ToString(fields);
+        if (UpdateUrlRewriter.IsGitHubUrl(release.ReleasePageUrl) && Uri.TryCreate(release.ReleasePageUrl, UriKind.Absolute, out var page)
+            && page.Host == "github.com" && page.AbsolutePath.StartsWith(releasePath, StringComparison.OrdinalIgnoreCase))
+        {
+            var candidate = Uri.UnescapeDataString(page.AbsolutePath[releasePath.Length..]);
+            if (!candidate.Contains('/') && UpdateService.TryParseVersion(candidate, out var candidateVersion)
+                && UpdateService.CompareVersions(version, candidateVersion) == 0)
+                tag = candidate;
+        }
+        return ReleasesApi + "/tags/" + Uri.EscapeDataString(tag);
+    }
 
     /// <summary>
     /// 判断 URL 是否指向本仓库的 Releases API（兼容识别历史代理配置，实际请求始终直连）。

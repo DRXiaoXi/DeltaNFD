@@ -221,7 +221,7 @@ public sealed partial class ProcmanEngine
                 return OperationResult.Fail("钟摆计划由帧格统一控制，请关闭帧格以释放精度锁定。");
             var result = StopOptimalClock();
             if (!result) return OperationResult.Fail("钟摆计划释放失败，恢复记录已保留。");
-            stopLoop = _rules.EnabledRules().Count == 0 && !_automaticMemoryActive && !FramePriorityRequested && !FrameNvidiaGpuRequested
+            stopLoop = _rules.EnabledRules().Count == 0 && !_automaticMemoryActive && !FramePriorityRequested
                 && !FrameTimerIgnoreRequested && !TimerIgnoreListRequested;
         }
         // 不在 _gate 内等待规则线程退出；规则线程可能正等待同一把锁。

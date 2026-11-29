@@ -40,7 +40,8 @@ internal sealed class FactoryResetConfiguration(string root)
         var settings = original is null ? new AppSettings() : JsonSerializer.Deserialize<AppSettings>(original)
             ?? throw new InvalidDataException("设置文件为空，未猜测恢复配置。");
         settings.FrameModeActive = settings.DwmRestartOnGameStart = settings.GamePriorityEnabled = settings.GameAffinityRuleEnabled = false;
-        settings.SingleCcdExcludeCpu0Enabled = settings.DualCcdImmediateEnabled = false;
+        settings.SingleCcdExcludeCpu0Enabled = settings.DualCcdImmediateEnabled = settings.DualCcdArmed = false;
+        settings.RtssManagement = (settings.RtssManagement ?? new()) with { Enabled = false };
         settings.FrameAutomaticMemoryEnabled = false;
         settings.FrameGamePriorityEnabled = false;
         settings.FrameGamePowerThrottlingDisabled = false;

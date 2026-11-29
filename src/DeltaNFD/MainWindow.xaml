@@ -57,6 +57,9 @@
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItemHeader Content="游戏相关"/>
+                <NavigationViewItem Tag="rtss" Content="RTSS 锁帧">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE9D2;"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
                 <NavigationViewItem Tag="gamemods" Content="游戏改动">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE713;"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
@@ -83,11 +86,6 @@
                     </NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItemHeader Content="高级功能"/>
-                <NavigationViewItem Tag="crashlogs" Content="蓝屏日志分析">
-                    <NavigationViewItem.Icon>
-                        <FontIcon Glyph=""/>
-                    </NavigationViewItem.Icon>
-                </NavigationViewItem>
                 <NavigationViewItem Tag="lab" Content="调度改善">
                     <NavigationViewItem.Icon>
                         <FontIcon Glyph=""/>

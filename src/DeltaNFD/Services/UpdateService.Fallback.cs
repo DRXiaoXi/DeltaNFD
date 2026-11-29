@@ -35,9 +35,7 @@ public sealed partial class UpdateService
         catch (Exception ex) { return UpdateDownloadResult.Fail("自动回退已停止：" + ex.Message); }
         Log.Warn("更新：文件更新失败，正在按当前服务器选择回退完整安装包。");
         progress?.Report(new() { Stage = "文件更新失败，正在回退全量更新" });
-        var result = await DownloadFullAsync(manifest, new ForwardProgress(p => progress?.Report(new()
-        { Stage = "文件更新失败，正在回退全量更新", BytesReceived = p.BytesReceived,
-            TotalBytes = p.TotalBytes, BytesPerSecond = p.BytesPerSecond })), cancellationToken, fallback: true).ConfigureAwait(false);
+        var result = await DownloadFullAsync(manifest, progress, cancellationToken, fallback: true).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         if (!UpdateModePolicy.SameSelection(selection, AppSettingsStore.Read()))
             return UpdateDownloadResult.Fail("更新方式、服务器或通道已变化，已停止自动回退。");

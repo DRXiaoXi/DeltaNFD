@@ -18,9 +18,8 @@ internal interface IDwmWatchEnvironment
 }
 
 /// <summary>
-/// Reuses the frame tick: CPU deltas only, no sleeping tick or memory/code-region scanning.
-/// The supplied tool's three-second, half-a-core measurement is retained; two high samples
-/// are required. Replacement discovery and post-restart verification are separate states.
+/// Uses the existing frame tick for one startup attempt per game session and for bounded
+/// post-restart verification. CPU sampling is only used to verify a replacement DWM.
 /// </summary>
 internal sealed class DwmWatchdog(IDwmWatchEnvironment environment)
 {
@@ -36,36 +35,60 @@ internal sealed class DwmWatchdog(IDwmWatchEnvironment environment)
     private DwmIdentity? _replacement;
     private TimeSpan _restartAt, _replacementAt;
     private TimeSpan? _lastAttempt;
-    private string _game = "";
-    private int _highSamples, _failures;
+    private bool _automaticAttempted;
     internal DwmMonitorSnapshot Status => Volatile.Read(ref _status);
 
-    internal void Pause(string message)
+    internal void Pause(string message, bool endSession = false)
     {
         // StopMonitor runs before the automation gate drains. An already submitted manual
         // command retains responsibility for its verification until it completes/cancels.
-        lock (_lifecycle) { if (!_manualActive) PauseCore(message); }
+        lock (_lifecycle)
+        {
+            if (endSession) _automaticAttempted = false;
+            if (!_manualActive) PauseCore(message, endSession);
+        }
     }
 
-    private void PauseCore(string message)
+    private void PauseCore(string message, bool endSession = false)
     {
         var incomplete = _pending is not null;
         if (incomplete) _review = "上次重启后的复查未完成";
-        _sample = null; _pending = null; _replacement = null; _highSamples = 0;
+        _sample = null; _pending = null; _replacement = null;
         Publish(Status with { Monitoring = false, CheckingAfterRestart = false, CpuCorePercent = null,
+            RestartedThisGame = !endSession && Status.RestartedThisGame, Pid = null, WorkingSetMiB = null,
             Message = message + (_review.Length > 0 ? "；" + _review : ""), HasError = _review.Length > 0 });
     }
 
-    internal void Tick(bool enabled, string game, string pauseReason, Func<bool> allowed)
+    internal void Tick(bool ready, bool gameRunning, string pauseReason, Func<bool> allowed)
     {
-        if (!enabled) { Pause(pauseReason); return; }
-        if (_game != game)
+        if (!ready || !gameRunning) { Pause(pauseReason, endSession: !gameRunning); return; }
+
+        var previous = Status;
+        if (_automaticAttempted)
         {
-            _game = game; _sample = null; _highSamples = 0; _failures = 0;
-            Publish(Status with { RestartedThisGame = false });
+            var message = previous.Monitoring ? previous.Message
+                : _review.Length > 0 ? _review : "本轮游戏已自动尝试重启 DWM";
+            Publish(previous with { Monitoring = true, Message = message });
+            if (_pending is not null) AdvanceVerification();
+            return;
         }
-        Publish(Status with { Monitoring = true });
-        Advance(allowed, automatic: true);
+
+        if (!allowed())
+        {
+            Publish(previous with { Monitoring = true, Message = "等待核验目标游戏及 DWM 重启条件" });
+            return;
+        }
+
+        _automaticAttempted = true;
+        Publish(previous with { Monitoring = true });
+        try
+        {
+            BeginRestart(_env.Read(), allowed);
+        }
+        catch (Exception ex)
+        {
+            Fail("游戏启动时自动重启 DWM 失败：" + ex.Message);
+        }
     }
 
     // Caller serializes this with the frame tick. No restart task survives command/host cancellation.
@@ -84,7 +107,6 @@ internal sealed class DwmWatchdog(IDwmWatchEnvironment environment)
         {
             if (!allowed()) return OperationResult.Fail("DWM 操作已被停止或被恢复/紧急策略门禁阻止。");
             var reading = _env.Read();
-            _failures = 0;
             var started = BeginRestart(reading, allowed);
             if (!started.Success) return started;
             while (_pending is not null)
@@ -92,7 +114,7 @@ internal sealed class DwmWatchdog(IDwmWatchEnvironment environment)
                 await _env.Delay(TimeSpan.FromMilliseconds(300), token).ConfigureAwait(false);
                 token.ThrowIfCancellationRequested();
                 if (!allowed()) { PauseCore("DWM 操作已停止"); return OperationResult.Fail(Status.Message); }
-                Advance(allowed, automatic: false);
+                AdvanceVerification();
             }
             return Status.HasError ? OperationResult.Fail(Status.Message) : OperationResult.Ok(Status.Message);
         }
@@ -103,58 +125,41 @@ internal sealed class DwmWatchdog(IDwmWatchEnvironment environment)
         finally { lock (_lifecycle) _manualActive = false; }
     }
 
-    private void Advance(Func<bool> allowed, bool automatic)
+    private void AdvanceVerification()
     {
         var now = _env.Now;
         DwmReading reading;
         try { reading = _env.Read(); }
         catch (Exception ex)
         {
-            _sample = null; _highSamples = 0;
-            if (_pending is not null && now - _restartAt >= TimeSpan.FromSeconds(30))
+            _sample = null;
+            if (now - _restartAt >= TimeSpan.FromSeconds(30))
                 Fail("DWM 重启后 30 秒内未能确认新进程：" + ex.Message);
             else Publish(Status with { CpuCorePercent = null, HasError = true, Message = "DWM 状态待核对：" + ex.Message });
             return;
         }
         Publish(Status with { Pid = reading.Identity.Pid, WorkingSetMiB = reading.WorkingSetMiB });
-        if (_pending is not null)
+        if (now - _restartAt >= TimeSpan.FromSeconds(45))
+        { Fail("DWM 重启后复查超时，未确认恢复；请手动核对，必要时注销或重启电脑。"); return; }
+        if (reading.Identity == _pending)
         {
-            if (now - _restartAt >= TimeSpan.FromSeconds(45))
-            { Fail("DWM 重启后复查超时，未确认恢复；请手动核对，必要时注销或重启电脑。"); return; }
-            if (reading.Identity == _pending)
-            {
-                if (now - _restartAt >= TimeSpan.FromSeconds(30)) Fail("30 秒内未确认 DWM 更换为新进程，请手动核对。");
-                else Publish(Status with { Message = "已请求重启 DWM，等待 Windows 拉起新进程…" });
-                return;
-            }
-            if (reading.Identity != _replacement)
-            { _replacement = reading.Identity; _replacementAt = now; _sample = null; }
-            if (now - _replacementAt < TimeSpan.FromSeconds(8))
-            { Publish(Status with { Message = "已发现新的 DWM，等待 8 秒稳定后复查…", HasError = false }); return; }
-            if (!TryMeasure(reading, now, out var cpu)) return;
-            _pending = null; _replacement = null;
-            if (cpu >= 50) Fail($"DWM 已更换为新进程，但复查 CPU 仍高（单核口径 {cpu:F1}%）；未确认恢复。");
-            else
-            {
-                _failures = 0; _review = "";
-                Publish(Status with { CheckingAfterRestart = false, HasError = false,
-                    Message = $"DWM 已重启并复查，CPU 已低于触发阈值（单核口径 {cpu:F1}%）" });
-            }
+            if (now - _restartAt >= TimeSpan.FromSeconds(30)) Fail("30 秒内未确认 DWM 更换为新进程，请手动核对。");
+            else Publish(Status with { Message = "已请求重启 DWM，等待 Windows 拉起新进程…" });
             return;
         }
-        if (!automatic) return;
-        if (_failures >= 2)
+        if (reading.Identity != _replacement)
+        { _replacement = reading.Identity; _replacementAt = now; _sample = null; }
+        if (now - _replacementAt < TimeSpan.FromSeconds(8))
+        { Publish(Status with { Message = "已发现新的 DWM，等待 8 秒稳定后复查…", HasError = false }); return; }
+        if (!TryMeasure(reading, now, out var cpu)) return;
+
+        if (cpu >= 50) Fail($"DWM 已更换为新进程，但复查 CPU 仍高（单核口径 {cpu:F1}%）；未确认恢复。");
+        else
         {
-            Publish(Status with { HasError = true, Message = "DWM 连续两次处理未恢复，已暂停自动重启；请手动核对。" });
-            return;
+            _pending = null; _replacement = null; _sample = null; _review = "";
+            Publish(Status with { CheckingAfterRestart = false, HasError = false,
+                Message = $"DWM 已重启并复查（CPU 单核口径 {cpu:F1}%）" });
         }
-        if (!TryMeasure(reading, now, out var percent)) return;
-        _highSamples = percent >= 50 ? _highSamples + 1 : 0;
-        var cooling = _lastAttempt is { } attempt && now - attempt < Cooldown;
-        Publish(Status with { HasError = false, Message = cooling ? "DWM 重启后冷却中，持续监测…"
-            : _highSamples == 0 ? "DWM 持续监测中，CPU 未达到触发阈值"
-            : "DWM CPU 偏高，正在确认持续负载…" });
-        if (_highSamples >= 2 && !cooling && allowed()) BeginRestart(reading, allowed);
     }
 
     private bool TryMeasure(DwmReading reading, TimeSpan now, out double percent)
@@ -163,7 +168,7 @@ internal sealed class DwmWatchdog(IDwmWatchEnvironment environment)
         if (_sample is not { } sample || sample.Reading.Identity != reading.Identity
             || now < sample.At || now - sample.At > TimeSpan.FromSeconds(15) || reading.CpuTime < sample.Reading.CpuTime)
         {
-            _sample = (reading, now); _highSamples = 0;
+            _sample = (reading, now);
             Publish(Status with { CpuCorePercent = null, Message = "正在采样 DWM CPU（至少 3 秒）…" });
             return false;
         }
@@ -177,8 +182,13 @@ internal sealed class DwmWatchdog(IDwmWatchEnvironment environment)
 
     private OperationResult BeginRestart(DwmReading reading, Func<bool> allowed)
     {
-        if (!allowed()) return OperationResult.Fail("DWM 重启前门禁复核未通过。");
-        _lastAttempt = _env.Now; _sample = null; _highSamples = 0;
+        if (!allowed())
+        {
+            const string message = "DWM 重启前门禁复核未通过。";
+            Fail(message);
+            return OperationResult.Fail(message);
+        }
+        _lastAttempt = _env.Now; _sample = null;
         OperationResult result;
         try { result = _env.Restart(reading.Identity, allowed); }
         catch (Exception ex) { result = OperationResult.Fail(ex.Message); }
@@ -187,13 +197,13 @@ internal sealed class DwmWatchdog(IDwmWatchEnvironment environment)
         Publish(Status with { CheckingAfterRestart = true, RestartCount = Status.RestartCount + 1,
             RestartedThisGame = true, CpuCorePercent = null, HasError = false,
             Message = "已请求重启 DWM，等待新进程及 CPU 复查…" });
-        Log.Info("DWM 守护：已请求重启当前桌面会话的 DWM；等待复查。");
+        Log.Info("已请求重启当前桌面会话的 DWM，等待复查。");
         return OperationResult.Ok(Status.Message);
     }
 
     private void Fail(string message)
     {
-        _pending = null; _replacement = null; _sample = null; _highSamples = 0; _failures++;
+        _pending = null; _replacement = null; _sample = null;
         _review = message;
         Publish(Status with { CheckingAfterRestart = false, HasError = true, Message = message });
         Log.Warn(message);

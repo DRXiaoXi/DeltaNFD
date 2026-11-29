@@ -119,12 +119,12 @@ internal static class FrameStatusPresentation
     internal static string Dwm(bool selected, bool active, CpuFrameStatusSnapshot? snapshot, DateTimeOffset now, string error)
     {
         if (!selected) return "未启用";
-        if (!active) return "已选择 · 开启一键帧格模式后持续监测";
+        if (!active) return "已选择 · 开启一键帧格模式后将在游戏启动时尝试重启";
         if (!GameObservationState.Fresh(snapshot, now) || !snapshot!.MonitorRunning || error.Length > 0)
-            return "DWM 后端状态待确认，未确认守护生效";
+            return "DWM 后端状态待确认";
         var dwm = snapshot.Dwm;
         if (dwm.UpdatedUtc == default || dwm.UpdatedUtc > now.AddSeconds(2) || now - dwm.UpdatedUtc > TimeSpan.FromSeconds(10))
-            return "DWM 采样状态待确认，等待后端更新";
+            return "DWM 自动重启状态待确认，等待后端更新";
         return dwm.Message + (dwm.CpuCorePercent is { } cpu ? $" · CPU {cpu:F1}%（单核口径）" : "")
             + (dwm.WorkingSetMiB is { } memory ? $" · 工作集 {memory:F0} MiB" : "");
     }

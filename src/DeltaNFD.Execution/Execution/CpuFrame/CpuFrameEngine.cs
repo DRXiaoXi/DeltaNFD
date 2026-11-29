@@ -114,7 +114,7 @@ public sealed class CpuFrameEngine : IDisposable
             if (loop is not null) { try { await loop; } catch (OperationCanceledException) { } }
             cts.Dispose();
         }
-        _dwm.Pause("游戏监控已停止，DWM 自动守护已停止");
+        _dwm.Pause("游戏监控已停止，DWM 自动重启已停用", endSession: true);
         var restored = _gamePower.Sync([]);
         _gamePowerIdentityError = "";
         SetAction("游戏监控已停止。");
@@ -180,7 +180,7 @@ public sealed class CpuFrameEngine : IDisposable
 
         if (OfflineModeGuard.BlocksNormalAutomation)
         {
-            _dwm.Pause("恢复流程中，DWM 自动守护已暂停");
+            _dwm.Pause("恢复流程中，DWM 自动重启已暂停", endSession: !_gameRunning);
             _gamePower.Sync([]);
             if (_monitorRunning) SetAction("脱机模式或恢复流程中：普通帧格自动化已暂停。");
             return;
@@ -203,13 +203,13 @@ public sealed class CpuFrameEngine : IDisposable
         // ④ 游戏执行速度节能仍随目标游戏启停；计时器已按帧格意图独立维护。
         UpdateGamePower(settings, identities);
 
-        // ⑤ 复用两秒 tick 持续采样 DWM；不在游戏启动时无条件结束进程。
+        // ⑤ 游戏初始化后，每轮游戏只自动尝试一次。
         var dwmPolicy = EmergencyPolicies.BlockReason(DeltaNFD.Backends.BackendCommands.CpuFrameDwmRestart);
         var dwmReady = frameActive && settings.DwmRestartOnGameStart && gameRunning && dwmPolicy is null
             && GetGameUptime(identities) >= TimeSpan.FromSeconds(EmergencyPolicies.DwmDelaySeconds);
-        _dwm.Tick(dwmReady, $"{generation}:{_gamePid}:{_gameStartTicks}",
-            dwmPolicy ?? (!frameActive ? "帧格未开启，DWM 自动守护已停止" : !settings.DwmRestartOnGameStart ? "未启用 DWM 自动守护"
-                : !gameRunning ? "等待目标游戏启动，DWM 自动守护已暂停" : "等待游戏初始化后开始 DWM 监测"),
+        _dwm.Tick(dwmReady, gameRunning,
+            dwmPolicy ?? (!frameActive ? "帧格未开启，DWM 自动重启已停用" : !settings.DwmRestartOnGameStart ? "未启用 DWM 自动重启"
+                : !gameRunning ? "等待目标游戏启动" : "等待游戏初始化后自动重启 DWM"),
             () => DwmAutomaticAllowed(generation, identities));
 
         // ⑥ 帧格电源锁定与内容守护

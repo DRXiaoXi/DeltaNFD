@@ -18,6 +18,12 @@ internal static class ProcmanCommands
     private static readonly Lazy<ProcmanEngine> EngineLazy = new(() => new ProcmanEngine());
     private static ProcmanEngine Engine => EngineLazy.Value;
     private static readonly Lazy<ProcmanCcdScheduler> CcdLazy = new(() => new ProcmanCcdScheduler());
+    private static readonly Lazy<RtssFrameLimiterService> RtssLazy = new(() => new RtssFrameLimiterService());
+    private static readonly RtssBackgroundMaintenance RtssBackground = new(() => Rtss);
+    private static readonly Lazy<RtssInstallerService> RtssInstallerLazy = new(() => new RtssInstallerService(RtssInstallerService.DefaultRoot));
+
+    private static RtssFrameLimiterService Rtss => RtssLazy.Value;
+    private static RtssInstallerService RtssInstaller => RtssInstallerLazy.Value;
     private static ProcmanCcdScheduler Ccd => CcdLazy.Value;
     private static bool _sessionModified;
 
@@ -31,7 +37,8 @@ internal static class ProcmanCommands
             handlers[command] = async context =>
             {
                 // Recover 是按记录的恢复核对流程，不产生新的未知操作标记。
-                if (context.Command is not (BackendCommands.ProcmanRecover or BackendCommands.ProcmanMemoryTrim)) _sessionModified = true;
+                if (context.Command is not (BackendCommands.ProcmanRecover or BackendCommands.ProcmanMemoryTrim
+                    or BackendCommands.ProcmanCcdApply or BackendCommands.ProcmanSingleCcdApply)) _sessionModified = true;
                 var result = await handler(context);
                 if (context.Command == BackendCommands.ProcmanRestoreAll && result.Status == BackendResultStatuses.Ok)
                     _sessionModified = false;
@@ -43,13 +50,20 @@ internal static class ProcmanCommands
     public static readonly BackendHostOptions Options = new()
     {
         ClockValueVersion = 1,
+        RtssInstallerVersion = 2,
         Module = BackendModules.Require(BackendModules.Procman),
         InitialPriorityClass = System.Diagnostics.ProcessPriorityClass.BelowNormal,
         OnStopping = StopAsync,
         StatusSource = BuildStatus,
+        IdleWork = RtssBackground.CheckWhenDueAsync,
         Handlers = new Dictionary<string, Func<BackendCommandContext, Task<BackendResult>>>(StringComparer.Ordinal)
         {
             [BackendCommands.ProcmanStatus] = StatusAsync,
+            [BackendCommands.ProcmanRtssStatus] = RtssStatusAsync,
+            [BackendCommands.ProcmanRtssChange] = RtssChangeAsync,
+            [BackendCommands.ProcmanRtssMaintain] = context => Task.FromResult(Rtss.Maintain(context.CancellationToken)),
+            [BackendCommands.ProcmanRtssDownload] = context => RtssInstaller.DownloadAsync(context),
+            [BackendCommands.ProcmanRtssInstall] = context => RtssInstaller.InstallAsync(context),
             [BackendCommands.ProcmanActivate] = ActivateAsync,
             [BackendCommands.ProcmanList] = ListAsync,
             [BackendCommands.ProcmanDetail] = DetailAsync,
@@ -78,9 +92,10 @@ internal static class ProcmanCommands
                 return Task.FromResult(result.Success ? BackendResult.Ok(context.Command, result.Message, result) : BackendResult.Failed(context.Command, result.Message));
             },
             [BackendCommands.ProcmanNativeProbe] = NativeProbeAsync,
-            [BackendCommands.ProcmanCcdApply] = CcdApplyAsync,
+            [BackendCommands.ProcmanFrameCcdSync] = SyncFrameCcdAsync,
+            [BackendCommands.ProcmanCcdApply] = RejectStandaloneCcdAsync,
             [BackendCommands.ProcmanCcdRevert] = async context => Wrap(context.Command, await Ccd.RevertDualAsync()),
-            [BackendCommands.ProcmanSingleCcdApply] = async context => Wrap(context.Command, await Ccd.ApplySingleAsync()),
+            [BackendCommands.ProcmanSingleCcdApply] = RejectStandaloneCcdAsync,
             [BackendCommands.ProcmanSingleCcdRevert] = async context => Wrap(context.Command, await Ccd.RevertSingleAsync()),
             [BackendCommands.ProcmanClockApply] = context =>
             {
@@ -142,12 +157,15 @@ internal static class ProcmanCommands
             : OperationResult.Fail(string.Join("；", new[] { ccd, generic }.Where(r => !r.Success).Select(r => r.Message)));
     }
 
-    private static async Task<BackendResult> CcdApplyAsync(BackendCommandContext context)
+    private static Task<BackendResult> RejectStandaloneCcdAsync(BackendCommandContext context) =>
+        Task.FromResult(BackendResult.Failed(context.Command, "CCD 调度仅随帧格启动。请在调度改善中登记后开启帧格。"));
+
+    private static async Task<BackendResult> SyncFrameCcdAsync(BackendCommandContext context)
     {
-        var args = context.ArgsAs<ProcmanCcdArgs>();
-        if (args.GameCcdIndex is < 0 or > 1)
-            return BackendResult.Failed(context.Command, "gameCcdIndex 必须是 0 或 1。");
-        return Wrap(context.Command, await Ccd.ApplyDualAsync(args.GameCcdIndex));
+        var result = await Ccd.SyncFrameAsync(context.ArgsAs<ProcmanFrameCcdArgs>().Active);
+        return Ccd.HasRestorePending
+            ? BackendResult.PartialResult(context.Command, result.Message, [], result, pendingRestore: true)
+            : Wrap(context.Command, result);
     }
 
     private static BackendResult Wrap(string command, OperationResult result) =>
@@ -159,7 +177,7 @@ internal static class ProcmanCommands
     {
         try
         {
-            var snapshot = Engine.Snapshot();
+            var snapshot = Engine.Snapshot(RtssBackground.Status);
             return new BackendStatus(BackendMessages.StateIdle, null,
                 JsonSerializer.SerializeToElement(snapshot, BackendJson.SerializerOptions));
         }
@@ -169,8 +187,19 @@ internal static class ProcmanCommands
         }
     }
 
+    private static Task<BackendResult> RtssStatusAsync(BackendCommandContext context) =>
+        Task.FromResult(BackendResult.Ok(context.Command, "RTSS 三角洲专用锁帧配置只读状态。", ReadRtssStatus()));
+
+    private static RtssFrameLimiterStatus ReadRtssStatus()
+    {
+        var profile = Rtss.ReadStatus(includeManagement: true);
+        return profile with { Installer = RtssInstaller.ReadStatus() };
+    }
+    private static Task<BackendResult> RtssChangeAsync(BackendCommandContext context) =>
+        Task.FromResult(Rtss.Apply(context.ArgsAs<RtssFrameLimiterChange>(), context.CancellationToken));
+
     private static Task<BackendResult> StatusAsync(BackendCommandContext context)
-        => Task.FromResult(BackendResult.Ok(context.Command, "进程管理后端就绪。", Engine.Snapshot()));
+        => Task.FromResult(BackendResult.Ok(context.Command, "进程管理后端就绪。", Engine.Snapshot(RtssBackground.Status)));
 
     private static async Task<BackendResult> MemoryPreviewAsync(BackendCommandContext context)
     {
@@ -192,7 +221,6 @@ internal static class ProcmanCommands
         var recovered = await Engine.RestoreAllAsync();
         if (!recovered.Success) return BackendResult.Failed(context.Command, "上轮恢复未完成，未启动规则：" + recovered.Message);
         var result = Engine.ActivateBackground();
-        Ccd.ResumeIfWanted();
         _sessionModified = Engine.Snapshot().RulesEngineRunning || ProcmanCcdScheduler.Active;
         return result.Success ? BackendResult.Ok(context.Command, result.Message) : BackendResult.Failed(context.Command, result.Message);
     }
@@ -230,6 +258,8 @@ internal static class ProcmanCommands
         { snapshot.Entries, snapshot.Summary, generic.Module, generic.Complete, generic.Items, generic.RecoveryScopes }));
     }
 
+    private static bool HasCcdRecovery => ProcmanCcdScheduler.Active || (CcdLazy.IsValueCreated && Ccd.HasRestorePending);
+
     private static ReconcileSnapshot BuildRecoverySnapshot(ProcmanReconcileResult snapshot) => new()
     {
         Module = BackendModules.Procman, Summary = snapshot.Summary,
@@ -239,8 +269,8 @@ internal static class ProcmanCommands
             .Append(new ReconcileItem { Id = "frame-priority", Kind = "procman", State = Engine.Snapshot().FramePriority.Message,
                 HasBackup = Engine.Snapshot().FramePriority.BackupCount > 0 }).ToArray(),
         RecoveryScopes = [new() { Id = "all", Description = "停止规则、撤销 CCD 调度并按日志恢复设置。已被改动的 CPU 优先级会保留并归档。",
-            Available = Engine.Snapshot().HeldChangeCount > 0 || ProcmanCcdScheduler.Active || Engine.DpcCleanupPending,
-            AffectedCount = Engine.Snapshot().HeldChangeCount + (ProcmanCcdScheduler.Active ? 1 : 0) + (Engine.DpcCleanupPending ? 1 : 0) }],
+            Available = Engine.Snapshot().HeldChangeCount > 0 || HasCcdRecovery || Engine.DpcCleanupPending,
+            AffectedCount = Engine.Snapshot().HeldChangeCount + (HasCcdRecovery ? 1 : 0) + (Engine.DpcCleanupPending ? 1 : 0) }],
     };
 
     private static Task<BackendResult> SetAsync(BackendCommandContext context)
@@ -307,7 +337,7 @@ internal static class ProcmanCommands
             : OperationResult.Fail(string.Join("；", new[] { ccd, generic }.Where(r => !r.Success).Select(r => r.Message)));
         var snapshot = BuildRecoverySnapshot(Engine.Reconcile());
         var result = new RecoverOutcome { Scope = string.IsNullOrEmpty(args.Scope) ? "all" : args.Scope,
-            Success = outcome.Success, Verified = outcome.Success && snapshot.Complete && Engine.Snapshot().HeldChangeCount == 0 && !ProcmanCcdScheduler.Active && !Engine.DpcCleanupPending,
+            Success = outcome.Success, Verified = outcome.Success && snapshot.Complete && Engine.Snapshot().HeldChangeCount == 0 && !HasCcdRecovery && !Engine.DpcCleanupPending,
             Message = outcome.Message, VerifiedSnapshot = snapshot };
         return outcome.Success ? BackendResult.Ok(context.Command, outcome.Message, result)
             : BackendResult.PartialResult(context.Command, outcome.Message, [], result);

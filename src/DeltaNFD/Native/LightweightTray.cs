@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using DeltaNFD.Services;
+using DeltaNFD.Services.Backends;
 
 namespace DeltaNFD.Native;
 
@@ -55,12 +56,29 @@ internal static class LightweightTray
             // The previous frontend owns both single-instance locks until its actual termination.
             // If setup or another GUI won the race, this candidate must not survive or activate it.
             if (SingleInstanceGuard.DeploymentInProgress() || !SingleInstanceGuard.TryBecomePrimary(activateExisting: false)) return false;
-            Log.Info("轻量托盘：已接管托盘，未启动 WinUI 或维护后端。");
-            while (!SingleInstanceGuard.DeploymentInProgress())
+            Log.Info("轻量托盘：已接管托盘，WinUI 未加载。");
+            var launchUi = false;
+            try
             {
-                var action = SingleInstanceGuard.WaitForTrayActivation(exit, open, 1000);
-                if (action == 0) break;
-                if (action != WaitHandle.WaitTimeout) return !SingleInstanceGuard.DeploymentInProgress();
+                RtssBackendSession.StartIfEnabled();
+                while (!SingleInstanceGuard.DeploymentInProgress())
+                {
+                    var action = SingleInstanceGuard.WaitForTrayActivation(exit, open, 1000);
+                    if (action == 0) break;
+                    if (action == WaitHandle.WaitTimeout) continue;
+                    launchUi = !SingleInstanceGuard.DeploymentInProgress();
+                    break;
+                }
+                return launchUi;
+            }
+            finally
+            {
+                if (!launchUi)
+                {
+                    RtssBackendSession.StopAsync().GetAwaiter().GetResult();
+                    var failed = BackendSessions.DrainAllAsync(perBackendTimeout: null).GetAwaiter().GetResult();
+                    if (failed.Count > 0) Log.Warn("轻量托盘退出：后端收尾未确认，已保留记录：" + string.Join("、", failed));
+                }
             }
         }
         catch (Exception ex) { Log.Warn("轻量托盘接管未完成：" + ex.Message); }

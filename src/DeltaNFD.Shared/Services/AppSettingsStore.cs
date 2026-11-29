@@ -14,7 +14,7 @@ public sealed class AppSettings
 {
     internal AppSettings Copy() => (AppSettings)MemberwiseClone();
     // ---- 帧格 ----
-    /// <summary>游戏期间 DWM 高占用持续守护；保留旧字段名以兼容保存的选择，默认关闭。</summary>
+    /// <summary>目标游戏启动后自动尝试重启一次 DWM，默认关闭。</summary>
     public bool DwmRestartOnGameStart { get; set; }
     public bool GpuSpoofEnabled { get; set; }
     public string GpuSpoofApplyMode { get; set; } = "Reboot";
@@ -116,8 +116,6 @@ public sealed class AppSettings
     public FrameMemoryPriority FrameGameMemoryPriority { get; set; } = FrameMemoryPriority.Normal;
     public bool FrameGameGpuPriorityEnabled { get; set; }
     public FrameGpuPriority FrameGameGpuPriority { get; set; } = FrameGpuPriority.High;
-    public bool FrameNvidiaGpuShareEnabled { get; set; }
-    public int FrameNvidiaGpuBackgroundPercent { get; set; } = 10;
 
     // ---- 帧格：内存清理（实验性；清空待备内存列表） ----
     /// <summary>帧格功能：内存清理（standby list 清空），帧格激活时自动触发 + 手动执行；实验性功能默认关。</summary>
@@ -164,16 +162,18 @@ public sealed class AppSettings
 
     // ---- 双CCD 专属调度（实验室页；帧格生效模式随帧格开关自动启停） ----
     public int DualCcdGameCcdIndex { get; set; }
-    public int DualCcdApplyModeIndex { get; set; }
+    public int DualCcdApplyModeIndex { get; set; } // Legacy format, retained for older configuration readers.
 
-    /// <summary>双CCD「立即生效」是否已启用；应用重启后按所选 CCD 重新应用。</summary>
+    /// <summary>旧版双 CCD 立即规则。当前版本仅在启动帧格时按登记处理。</summary>
     public bool DualCcdImmediateEnabled { get; set; }
 
-    /// <summary>单CCD 排除 CPU0 规则是否已启用；应用重启后重新登记并持续应用。</summary>
+    /// <summary>单 CCD 排除 CPU0 是否登记为随帧格生效。</summary>
     public bool SingleCcdExcludeCpu0Enabled { get; set; }
 
     /// <summary>双CCD调度已登记为「帧格生效」：帧格模式开启时自动应用、退出时自动撤销。</summary>
     public bool DualCcdArmed { get; set; }
+
+    public RtssManagementSettings RtssManagement { get; set; } = new();
 
     // ---- 拓展插件：脱机自主运行例外（规范第 8 节）----
     /// <summary>总开关：允许已单独授权的插件在脱机模式自主驻留（默认 false；开启时脱机为“非零进程”）。</summary>
@@ -263,8 +263,10 @@ public sealed class AppSettings
 
     /// <summary>默认保留旧版接收 Alpha 的行为；公测仅接收 Beta / Release。</summary>
     public UpdateChannel UpdateChannel { get; set; } = UpdateChannel.Internal;
-    /// <summary>更新来源；未配置时使用自建服务器，已有选择保持。</summary>
-    public UpdateServer UpdateServer { get; set; } = UpdateServer.SelfHosted;
+    /// <summary>更新服务器，默认在下载前比较两条来源。</summary>
+    public UpdateServer UpdateServer { get; set; } = UpdateServer.Automatic;
+    /// <summary>已应用新默认值，或用户已在支持测速的版本中选择服务器。</summary>
+    public bool UpdateServerDefaultApplied { get; set; }
     /// <summary>仅替换变化文件为默认，也可从所选服务器下载完整安装包。</summary>
     public UpdateMode UpdateMode { get; set; } = UpdateMode.ChangedFiles;
     /// <summary>已处理的安装批次，防止每次启动覆盖用户后来选择的通道。</summary>

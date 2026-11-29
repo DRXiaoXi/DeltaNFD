@@ -18,16 +18,12 @@ internal sealed class BackendCpuTopologyService : ICpuTopologyService
         return status.GameRunning;
     }
 
-    public Task<OperationResult> ApplyDualCcdSchedulingAsync(int gameCcdIndex) => Procman.ApplyDualCcdAsync(gameCcdIndex);
-
     public Task<OperationResult> RevertDualCcdSchedulingAsync() => Procman.RevertDualCcdAsync();
 
     public Task<(bool Detected, int RemovedMb, string RawOutput)> DetectMemoryLimitAsync()
         => Backend.DetectMemoryLimitAsync();
 
     public Task<OperationResult> RemoveMemoryLimitAsync() => Backend.RemoveMemoryLimitAsync();
-
-    public Task<OperationResult> ExcludeCpu0FromGameAsync() => Procman.ApplySingleCcdAsync();
 
     public Task<OperationResult> RestoreGameFullCoresAsync() => Procman.RevertSingleCcdAsync();
 }

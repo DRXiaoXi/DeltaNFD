@@ -48,7 +48,7 @@
             </Border>
             <Border Style="{StaticResource CardBorderStyle}">
                 <StackPanel Spacing="10">
-                    <TextBlock Text="{x:Bind SelectionTitle, Mode=OneWay}" TextWrapping="Wrap" Style="{StaticResource SectionTitleStyle}" ui:HelpTip.Text="{x:Bind SelectionHelp, Mode=OneWay}"/>
+                    <TextBlock Text="{x:Bind SelectionTitle, Mode=OneWay}" TextWrapping="Wrap" Style="{StaticResource SectionTitleStyle}" ui:HelpTip.Text="{Binding SelectionHelp}"/>
                     <TextBlock Text="{x:Bind ScanPrerequisiteText, Mode=OneWay}" TextWrapping="Wrap" Style="{StaticResource CardDescStyle}"/>
                     <TextBlock Text="扫描 0.5000～0.5500 ms，共 51 档。扫描期间会临时忽略符合条件的更细请求。" TextWrapping="Wrap" Style="{StaticResource CardDescStyle}"/>
                     <TextBlock Text="{x:Bind SamplingCpuStatus, Mode=OneWay}" TextWrapping="Wrap" Style="{StaticResource CardDescStyle}"/>

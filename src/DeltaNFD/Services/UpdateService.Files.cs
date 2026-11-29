@@ -39,7 +39,7 @@ public sealed partial class UpdateService
             {
                 if (manifest.FileUpdate is not null)
                 {
-                    var result = await DownloadFilesAsync(manifest, progress, cancellationToken).ConfigureAwait(false);
+                    var result = await DownloadFilesAsync(manifest, initialSettings, progress, cancellationToken).ConfigureAwait(false);
                     if (result is not null) return result;
                 }
             }
@@ -56,8 +56,7 @@ public sealed partial class UpdateService
                 return UpdateDownloadResult.Fail("更新方式、通道或服务器已变化，已停止自动回退。");
             return await DownloadFullFallbackAsync(manifest, progress, cancellationToken).ConfigureAwait(false);
         }
-        return await DownloadFullAsync(manifest, new ForwardProgress(p => progress?.Report(new()
-        { Stage = "完整安装包", BytesReceived = p.BytesReceived, TotalBytes = p.TotalBytes, BytesPerSecond = p.BytesPerSecond })), cancellationToken).ConfigureAwait(false);
+        return await DownloadFullAsync(manifest, progress, cancellationToken).ConfigureAwait(false);
     }
 
     private string? WorkerDirectory()
@@ -71,11 +70,11 @@ public sealed partial class UpdateService
         return null;
     }
 
-    private async Task<UpdateDownloadResult?> DownloadFilesAsync(UpdateManifest release, IProgress<UpdateProgressInfo>? progress, CancellationToken token)
+    private async Task<UpdateDownloadResult?> DownloadFilesAsync(UpdateManifest release, AppSettings settings,
+        IProgress<UpdateProgressInfo>? progress, CancellationToken token)
     {
         if (WorkerDirectory() is null) return null; // Older installations use the complete installer.
         var reference = release.FileUpdate!;
-        var settings = AppSettingsStore.Read();
         var server = UpdateServerPolicy.Normalize(settings.UpdateServer);
         if (reference.SizeBytes is <= 0 or > FileUpdateRules.MaximumManifestBytes || !FileUpdateRules.IsHash(reference.Sha256)
             || !IsAllowedUrl(reference.Url, _config, out _) || !UpdateServerPolicy.Allows(server, reference.Url)) return null;
@@ -104,23 +103,37 @@ public sealed partial class UpdateService
         var total = contents.Sum(f => f.DownloadSize);
         var payload = Path.Combine(cache, "payload");
         Directory.CreateDirectory(payload);
+        var preferred = UpdateServer.Automatic;
+        if (server == UpdateServer.Automatic)
+        {
+            var samples = contents.Where(f => f.DownloadSize >= MinimumSpeedSampleBytes)
+                .OrderByDescending(f => f.DownloadSize)
+                .Select(f => (File: f, Sample: FindSpeedSample(f.Urls, f.DownloadSize)));
+            var sample = samples.FirstOrDefault(s => s.Sample is not null
+                && !FileUpdateRules.Matches(Path.Combine(payload, s.File.Sha256.ToLowerInvariant()), s.File.SizeBytes, s.File.Sha256)).Sample;
+            preferred = await ChooseFasterSourceAsync(sample, progress, token).ConfigureAwait(false);
+        }
         long completed = 0;
         foreach (var file in contents)
         {
             token.ThrowIfCancellationRequested();
+            if (!UpdateModePolicy.SameSelection(settings, AppSettingsStore.Read()))
+                throw new InvalidOperationException("更新方式、通道或服务器已变化，请重新检查。");
             var raw = Path.Combine(payload, file.Sha256.ToLowerInvariant());
             if (FileUpdateRules.Matches(raw, file.SizeBytes, file.Sha256)) { completed += file.DownloadSize; continue; }
             var errors = new List<string>();
             var downloaded = false;
             foreach (var url in file.Urls.Where(u => IsAllowedUrl(u, _config, out _) && UpdateServerPolicy.Allows(server, u))
-                .OrderBy(u => UpdateUrlRewriter.IsGitHubUrl(u) ? 0 : UpdateUrlRewriter.IsSelfHostedUrl(u) ? 1 : 2))
+                .OrderBy(u => DownloadSourceRank(u, preferred)))
             {
                 var packed = raw + ".packed";
                 var temporary = raw + ".part";
                 try
                 {
+                    var stage = $"仅更新 {changes.Count} 个文件 · " + DownloadSourceName(url);
+                    progress?.Report(new() { Stage = stage, BytesReceived = completed, TotalBytes = total });
                     await DownloadOneAsync(new() { Url = url, SizeBytes = file.DownloadSize, Sha256 = file.DownloadSha256 }, packed,
-                        new ForwardProgress(p => progress?.Report(new() { Stage = $"仅更新 {changes.Count} 个文件", BytesReceived = completed + p.BytesReceived,
+                        new ForwardProgress(p => progress?.Report(new() { Stage = stage, BytesReceived = completed + p.BytesReceived,
                             TotalBytes = total, BytesPerSecond = p.BytesPerSecond })), server, token).ConfigureAwait(false);
                     if (!FileUpdateRules.Matches(packed, file.DownloadSize, file.DownloadSha256)) throw new InvalidDataException("增量传输文件哈希不符。");
                     await InflateAsync(packed, temporary, file, token).ConfigureAwait(false);

@@ -67,6 +67,8 @@ public sealed class BackendHostOptions
     public int ClockEnvironmentVersion { get; init; }
     public int NvSettingsSaveVersion { get; init; }
     public int NvDisplayContainerVersion { get; init; }
+    public int RtssInstallerVersion { get; init; }
+
     public required BackendModuleSpec Module { get; init; }
 
     /// <summary>命令 → 处理器。键必须全部位于 <see cref="BackendModuleSpec.Commands"/> 白名单内。</summary>
@@ -85,6 +87,8 @@ public sealed class BackendHostOptions
     /// 仅在无在途请求、未收到停止请求时调用，绝不与 result 帧的写入竞争；返回 null 表示本次无状态。
     /// </summary>
     public Func<BackendStatus?>? StatusSource { get; init; }
+    /// <summary>Optional work serialized with commands. An arriving host frame requests cancellation before the next command starts.</summary>
+    public Func<Guid, CancellationToken, Task>? IdleWork { get; init; }
 
     /// <summary>状态帧推送间隔（仅空闲时）。</summary>
     public TimeSpan StatusInterval { get; init; } = TimeSpan.FromSeconds(1);
@@ -254,7 +258,7 @@ public static class BackendHost
             Environment.ProcessId,
             ProcessStartTicks(),
             Environment.ProcessPath ?? "",
-            SelfSha256(), options.GameInstallationScopeVersion, options.ClockValueVersion, options.ManualAsdVersion, options.ClockEnvironmentVersion, options.NvSettingsSaveVersion, options.NvDisplayContainerVersion);
+            SelfSha256(), options.GameInstallationScopeVersion, options.ClockValueVersion, options.ManualAsdVersion, options.ClockEnvironmentVersion, options.NvSettingsSaveVersion, options.NvDisplayContainerVersion, options.RtssInstallerVersion);
         await writer.WriteAsync(BackendMessages.EncodeReady(options.Module.Id, sessionId, hello.RequestId, ready));
         Log.Info($"官方后端就绪：pid={ready.Pid}, version={ready.ModuleVersion}, session={sessionId:D}");
 
@@ -272,6 +276,15 @@ public static class BackendHost
         var exitAfterCurrent = false;
         var stopRequested = false;
         Task? busyPulse = null;
+
+        async Task RunIdleWorkAsync(Task<BackendFrame?> read)
+        {
+            if (options.IdleWork is not { } idleWork || read.IsCompleted) return;
+            using var idleCts = CancellationTokenSource.CreateLinkedTokenSource(sessionCts.Token);
+            var work = idleWork(sessionId, idleCts.Token);
+            if (await Task.WhenAny(read, work) == read) idleCts.Cancel();
+            await work;
+        }
 
         // 在途请求完成即回写结果；返回 true 表示该命令属于「完成即退出」的按需任务。
         async Task<bool> TrySendCompletedInFlightAsync()
@@ -292,6 +305,7 @@ public static class BackendHost
         {
             pendingRead ??= BackendFrameStream.ReadFrameAsync(pipe, sessionCts.Token);
             BackendFrame? frame = null;
+            if (inFlight is null) await RunIdleWorkAsync(pendingRead);
 
             if (inFlight is not null)
             {
@@ -330,6 +344,8 @@ public static class BackendHost
                 {
                     try
                     {
+                        await RunIdleWorkAsync(pendingRead);
+                        if (options.IdleWork is not null && pendingRead.IsCompleted) continue;
                         var status = options.StatusSource();
                         if (status is not null)
                             await writer.SafeWriteAsync(BackendMessages.EncodeStatus(

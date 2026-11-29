@@ -319,7 +319,7 @@
                             <TextBlock Text="{x:Bind Update.UpdateServerDescription, Mode=OneWay}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
                         </StackPanel>
                         <ComboBox Grid.Column="1" SelectedIndex="{x:Bind Update.UpdateServerIndex, Mode=TwoWay}" IsEnabled="{x:Bind Update.ServerEnabled, Mode=OneWay}" AutomationProperties.Name="更新服务器" VerticalAlignment="Center" MinWidth="210">
-                            <ComboBoxItem Content="自动（GitHub 优先）"/>
+                            <ComboBoxItem Content="自动（测速择优）"/>
                             <ComboBoxItem Content="仅 GitHub"/>
                             <ComboBoxItem Content="仅自建服务器"/>
                         </ComboBox>

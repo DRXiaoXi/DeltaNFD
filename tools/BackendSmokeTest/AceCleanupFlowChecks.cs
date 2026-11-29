@@ -21,12 +21,17 @@ internal static class AceCleanupFlowChecks
 
         var path = BackendUnconfirmedStore.RecordPathForTests(BackendModules.Ace);
         var trace = Path.Combine(AppDataPaths.Root, "ace-fixture-clean.log");
-        Environment.SetEnvironmentVariable("DELTANFD_TEST_ACE_RESULT", "partial");
+        Environment.SetEnvironmentVariable("DELTANFD_TEST_ACE_RESULT", "preserved");
         BackendUnconfirmedStore.DescendantsForTests = _ => ([], true);
         try
         {
             var service = new BackendAceService();
             check((await service.ScanAsync()).AnythingFound, "ACE 服务正常扫描隔离组件");
+            var preserved = await service.CleanAsync();
+            check(preserved is { Success: false, IsPartial: true } && !AceCleanupReadiness.RequiresReview && !File.Exists(path),
+                "已明确保留的项目通过真实 IPC 返回部分完成，无需另行处理未知执行记录");
+            await service.StopBackendIfIdleAsync();
+            Environment.SetEnvironmentVariable("DELTANFD_TEST_ACE_RESULT", "partial");
             var result = await service.CleanAsync();
             check(!result.Success && result.IsPartial && result.RequiresReboot, "真实 IPC 前端将部分清理如实返回");
             check(AceCleanupReadiness.RequiresReview && File.Exists(path), "部分结果保留 ACE 原记录并显示核对入口");

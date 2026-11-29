@@ -31,14 +31,10 @@ public interface IFrameService : INotifyPropertyChanged
     bool GameGpuPriorityEnabled { get => false; set { } }
     FrameGpuPriority GameGpuPriority { get => FrameGpuPriority.High; set { } }
     string GameGpuPriorityStatusText => "等待后端核对 GPU 调度优先级";
-    bool NvidiaGpuShareEnabled { get => false; set { } }
-    int NvidiaGpuBackgroundPercent { get => 10; set { } }
-    string NvidiaGpuShareStatusText => "等待后端核对 NVIDIA 前后台比例";
-    NvidiaGpuShareInfo? NvidiaGpuShareInfo => null;
 
-    /// <summary>帧格功能：游戏期间持续监测 DWM，高 CPU 持续满足阈值时重启并复查；保留旧设置字段名。</summary>
+    /// <summary>帧格功能：目标游戏启动后自动尝试重启一次 DWM。</summary>
     bool DwmRestartOnGameStart { get; set; }
-    string DwmStatusText => "等待后端确认 DWM 持续监测状态";
+    string DwmStatusText => "等待后端确认 DWM 自动重启状态";
 
     /// <summary>帧格功能：开启一键帧格模式时锁定电源计划（游戏期间防止被其他程序修改），退出时解除。</summary>
     bool PowerPlanLockEnabled { get; set; }

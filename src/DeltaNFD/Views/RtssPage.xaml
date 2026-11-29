@@ -1,0 +1,86 @@
+﻿<Page xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:ui="using:DeltaNFD.Controls" x:Class="DeltaNFD.Views.RtssPage">
+    <ScrollViewer HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+        <Grid HorizontalAlignment="Stretch">
+            <StackPanel MaxWidth="1440" Padding="28,20,28,32" Spacing="12">
+                <ui:PageHeader Title="RTSS 锁帧"/>
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel Spacing="12">
+                        <Grid ColumnSpacing="12">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Spacing="4" VerticalAlignment="Center">
+                                <TextBlock Text="三角洲专用配置" Style="{StaticResource H2Style}" TextWrapping="Wrap"
+                                           ui:HelpTip.Text="设置在 RTSS 运行且全局限帧开启时生效。NVIDIA Reflex 需要 NVIDIA 显卡和 DX11 或 DX12，不支持时会回退到 Async。可在游戏内检查实际帧率。"/>
+                                <TextBlock Text="管理三角洲的帧率上限和锁帧模式。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
+                            </StackPanel>
+                            <Button Grid.Column="1" x:Name="RefreshButton" Content="刷新状态" Click="Refresh_Click"
+                                    Style="{StaticResource SecondaryButtonStyle}" IsEnabled="False"/>
+                        </Grid>
+                        <Grid ColumnSpacing="12" Style="{StaticResource FeatureTileGridStyle}">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <StackPanel Spacing="4">
+                                <TextBlock Text="RTSS 后台托管" FontWeight="SemiBold" TextWrapping="Wrap"
+                                           ui:HelpTip.Text="进程管理后端核对 RTSS，必要时最小化启动，并维护这里保存的三角洲配置。关闭托管后停止检查，RTSS 进程和已保存的锁帧配置会保留。可用「关闭 RTSS 锁帧」取消限帧。"/>
+                                <TextBlock Text="由后端保持 RTSS 运行并应用保存的配置，关闭到轻量托盘后仍有效。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="ManagementStatusText" Text="后台托管已关闭。" Style="{StaticResource NoteStyle}"
+                                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                            </StackPanel>
+                            <ToggleSwitch Grid.Column="1" x:Name="ManagementToggle" Toggled="Management_Toggled" IsEnabled="False"
+                                          VerticalAlignment="Center" OnContent="" OffContent="" MinWidth="0" AutomationProperties.Name="RTSS 后台托管"/>
+                        </Grid>
+                        <TextBlock x:Name="ProfileStatusText" Text="正在读取 RTSS 状态…" Style="{StaticResource NoteStyle}"
+                                   TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
+                        <Grid ColumnSpacing="12" MaxWidth="620" HorizontalAlignment="Left">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="160"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <NumberBox x:Name="FpsBox" Header="帧率上限（1～1000 FPS）" Minimum="1" Maximum="1000" Value="120"
+                                       SpinButtonPlacementMode="Inline" IsEnabled="False" AutomationProperties.Name="RTSS 帧率上限"/>
+                            <ComboBox Grid.Column="1" x:Name="ModeCombo" Header="锁帧模式" HorizontalAlignment="Stretch"
+                                      SelectedIndex="0" IsEnabled="False" AutomationProperties.Name="RTSS 锁帧模式">
+                                <ComboBoxItem Content="Async（严格上限，低输入延迟）"/>
+                                <ComboBoxItem Content="Front edge sync（同步呈现节奏）"/>
+                                <ComboBoxItem Content="Back edge sync（同步起始节奏）"/>
+                                <ComboBoxItem Content="NVIDIA Reflex（仅 NVIDIA / DX11 / DX12）"/>
+                            </ComboBox>
+                        </Grid>
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <Button x:Name="ApplyButton" Content="应用 FPS 与模式" Click="Apply_Click"
+                                    Style="{StaticResource PrimaryButtonStyle}" IsEnabled="False"/>
+                            <Button x:Name="OffButton" Content="关闭 RTSS 锁帧" Click="Off_Click"
+                                    Style="{StaticResource SecondaryButtonStyle}" IsEnabled="False"/>
+                        </StackPanel>
+                        <InfoBar x:Name="OperationBar" IsOpen="False" IsClosable="True" AutomationProperties.LiveSetting="Polite"/>
+                    </StackPanel>
+                </Border>
+                <Border Style="{StaticResource CardBorderStyle}">
+                    <StackPanel Spacing="12">
+                        <StackPanel Spacing="4">
+                            <TextBlock Text="RTSS 安装" Style="{StaticResource H2Style}" TextWrapping="Wrap"/>
+                            <TextBlock Text="点击「静默安装 RTSS」后，软件会下载、校验并在后台完成安装。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"
+                                       ui:HelpTip.Text="检测到现有 RTSS 时停止，保护原有设置。下载源为 NLUUG 托管的 Guru3D 镜像，并非 RTSS 厂商直连。下载包和内部安装器均按固定 SHA-256 校验；启动前还会验证 MICRO-STAR INTERNATIONAL CO., LTD. 的有效签名。"/>
+                            <TextBlock Text="下载源为 NLUUG 托管的 Guru3D 镜像，并非 RTSS 厂商直连。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="InstallerStatusText" Text="正在检查 RTSS 安装状态…" Style="{StaticResource NoteStyle}"
+                                       TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
+                        </StackPanel>
+                        <ProgressBar x:Name="InstallerProgress" Minimum="0" Maximum="100" Value="0" Visibility="Collapsed"
+                                     AutomationProperties.Name="RTSS 下载与安装进度"/>
+                        <StackPanel Orientation="Horizontal" Spacing="10">
+                            <Button x:Name="DownloadInstallerButton" Content="下载 RTSS 安装包" Click="DownloadInstaller_Click"
+                                    Style="{StaticResource SecondaryButtonStyle}" IsEnabled="False"/>
+                            <Button x:Name="InstallInstallerButton" Content="静默安装 RTSS" Click="InstallInstaller_Click"
+                                    Style="{StaticResource PrimaryButtonStyle}" IsEnabled="False"/>
+                            <Button x:Name="CancelInstallerButton" Content="取消下载" Click="CancelInstaller_Click"
+                                    Style="{StaticResource SecondaryButtonStyle}" IsEnabled="False" Visibility="Collapsed"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </StackPanel>
+        </Grid>
+    </ScrollViewer>
+</Page>

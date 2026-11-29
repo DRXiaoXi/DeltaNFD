@@ -32,10 +32,10 @@ internal static class FileUpdateChecks
         Check(FileWorkerStatus.Failure(FileWorkerStatus.Read(workerStatus), 1, "stderr fallback") == "真实交接错误", "失败状态优先显示已持久化原因");
         Check(FileWorkerStatus.Failure(readyStatus, 1, "").Contains("handover.txt"), "缺少标准错误时显示退出码与交接报告位置");
         var defaults = new AppSettings();
-        Check(defaults.UpdateServer == UpdateServer.SelfHosted && defaults.UpdateMode == UpdateMode.ChangedFiles, "默认自建服务器和仅替换");
+        Check(defaults.UpdateServer == UpdateServer.Automatic && defaults.UpdateMode == UpdateMode.ChangedFiles, "默认自动服务器和仅替换");
         var settingsPath = Path.Combine(root, "preferences.json");
         File.WriteAllText(settingsPath, "{}");
-        Check(AppSettings.Load(settingsPath).UpdateServer == UpdateServer.SelfHosted && AppSettings.Load(settingsPath).UpdateMode == UpdateMode.ChangedFiles,
+        Check(AppSettings.Load(settingsPath).UpdateServer == UpdateServer.Automatic && AppSettings.Load(settingsPath).UpdateMode == UpdateMode.ChangedFiles,
             "旧设置缺少字段时采用新默认值");
         foreach (var mode in new[] { UpdateMode.ChangedFiles, UpdateMode.FullInstaller })
         {
@@ -210,12 +210,13 @@ internal static class FileUpdateChecks
             }
             const string metaUrl = "https://deltaxiaoxi.xin/files.json";
             const string objectUrl = "https://deltaxiaoxi.xin/new.gz";
+            const string githubObject = "https://github.com/DRXiaoXi/DeltaNFD/releases/download/v9.0/new.gz";
             const string fullUrl = "https://github.com/DRXiaoXi/DeltaNFD/releases/download/v9.0/setup.exe";
             var fileOnly = new UpdateManifest { Version = "9.0", DisplayVersion = "Beta9.0", Channel = "beta", Installers = [],
                 FileUpdate = new() { Url = metaUrl, SizeBytes = 123, Sha256 = new string('a', 64) } };
             var fileOnlyService = new UpdateService(UpdateService.LoadConfig(null));
             var fileOnlyCheck = await fileOnlyService.CheckSourcesAsync(UpdateService.LoadConfig(null),
-                new AppSettings { UpdateChannel = UpdateChannel.Public }, new Version(1, 0), true,
+                new AppSettings { UpdateChannel = UpdateChannel.Public, UpdateServer = UpdateServer.SelfHosted }, new Version(1, 0), true,
                 (_, _) => Task.FromResult(JsonSerializer.Serialize(fileOnly)));
             Check(fileOnlyCheck.HasUpdate && fileOnlyCheck.Manifest!.Installers!.Count == 0, "自建仅文件清单不依赖整包地址也可发现更新");
             var fullBytes = new byte[65536]; new Random(1).NextBytes(fullBytes);
@@ -223,7 +224,7 @@ internal static class FileUpdateChecks
             {
                 var folder = Fresh("download"); var install = Path.Combine(folder, "install"); Directory.CreateDirectory(install);
                 var raw = Encoding.UTF8.GetBytes(new string('n', 512));
-                if (scenario == "oversized") { raw = new byte[100000]; new Random(42).NextBytes(raw); }
+                if (scenario is "oversized" or "speed") { raw = new byte[100000]; new Random(42).NextBytes(raw); }
                 var packed = Gzip(raw);
                 if (scenario == "bomb") packed = Gzip(new byte[1048576]);
                 var files = required.Select(n => Entry(n, oldBytes)).ToList();
@@ -237,6 +238,7 @@ internal static class FileUpdateChecks
                 var change = files.Single(f => f.Path == "DeltaNFD.dll");
                 change.SizeBytes = raw.Length; change.Sha256 = Hash(raw); change.Compression = "gzip";
                 change.DownloadSize = packed.Length; change.DownloadSha256 = Hash(packed); change.Urls = [objectUrl];
+                if (scenario == "speed") change.Urls.Add(githubObject);
                 var inventory = new FileUpdateManifest { Version = "9.0", DisplayVersion = "Beta9.0", Channel = "beta", Files = files };
                 if (scenario == "wrong-version") inventory.Version = "10.0";
                 var body = JsonSerializer.SerializeToUtf8Bytes(inventory, FileUpdateRules.Json);
@@ -251,7 +253,20 @@ internal static class FileUpdateChecks
                 using var cancellation = new CancellationTokenSource();
                 using var client = new HttpClient(new Handler((request, token) =>
                 {
-                    var url = request.RequestUri!.AbsoluteUri; seen.Add(url);
+                    var url = request.RequestUri!.AbsoluteUri;
+                    if (scenario == "speed" && request.Headers.Range?.Ranges.Single() is { } range)
+                    {
+                        seen.Add("sample:" + url);
+                        if (url == githubObject) Thread.Sleep(100);
+                        return new HttpResponseMessage(HttpStatusCode.PartialContent)
+                        {
+                            Content = new ByteArrayContent(packed)
+                            {
+                                Headers = { ContentRange = new System.Net.Http.Headers.ContentRangeHeaderValue(0, packed.Length - 1, packed.Length) },
+                            },
+                        };
+                    }
+                    seen.Add(url);
                     if (url == metaUrl && scenario == "selection-changed")
                         AppSettingsStore.Update(s => s.UpdateServer = UpdateServer.GitHub);
                     if (url == metaUrl && scenario == "mode-changed") AppSettingsStore.Update(s => s.UpdateMode = UpdateMode.FullInstaller);
@@ -294,6 +309,10 @@ internal static class FileUpdateChecks
             }
             var result = await Run("normal");
             Check(result.Result.Success && result.Result.IsIncremental && result.Seen.SequenceEqual([metaUrl, objectUrl]), "只下载变化文件，不下载未变化运行时和完整包");
+            var fastest = await Run("speed");
+            Check(fastest.Result.Success && fastest.Result.IsIncremental
+                && fastest.Seen.SequenceEqual([metaUrl, "sample:" + githubObject, "sample:" + objectUrl, objectUrl]),
+                "增量测速使用同一个已需下载的对象，按实测速度优先自建服务器");
             Check(File.ReadAllBytes(Path.Combine(result.Install, "DeltaNFD.dll")).SequenceEqual(oldBytes), "下载阶段不替换正在使用的文件");
             var cache = await Run("cache");
             Check(cache.Result.Success && cache.Result.IsIncremental && cache.Seen.Count == 0, "重试复用已核验文件缓存");
@@ -308,7 +327,8 @@ internal static class FileUpdateChecks
             var own = await Run("normal", UpdateServer.SelfHosted);
             Check(own.Result.Success && own.Result.IsIncremental && own.Seen.SequenceEqual([metaUrl, objectUrl]), "仅自建服务器增量正常");
             var full = await Run("bad-metadata", mode: UpdateMode.FullInstaller);
-            Check(full.Result.Success && !full.Result.IsIncremental && full.Seen.SequenceEqual([fullUrl]), "全量更新跳过文件清单和对象下载");
+            Check(full.Result.Success && !full.Result.IsIncremental && full.Seen.SequenceEqual([UpdateService.OfficialManifestUrl, fullUrl]),
+                "全量更新仅核对镜像并下载安装包，跳过文件清单和对象下载");
             var fullOwn = await Run("full-self", UpdateServer.SelfHosted, UpdateMode.FullInstaller);
             Check(fullOwn.Result.Success && !fullOwn.Result.IsIncremental && fullOwn.Seen.SequenceEqual(["https://deltaxiaoxi.xin/updates/packages/9.0/setup.exe"]), "自建服务器允许全量更新");
             var fallbackOwn = await Run("full-self", UpdateServer.SelfHosted);

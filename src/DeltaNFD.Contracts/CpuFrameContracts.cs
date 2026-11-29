@@ -99,7 +99,7 @@ public sealed class CpuFrameStatusSnapshot
     public DateTimeOffset UpdatedUtc { get; init; }
 }
 
-/// <summary>DWM 持续守护的实际状态；CPU 是一个逻辑处理器满载等于 100% 的口径。</summary>
+/// <summary>DWM 重启及复查状态。CPU 以一个逻辑处理器满载为 100%。</summary>
 public sealed record DwmMonitorSnapshot
 {
     public bool Monitoring { get; init; }

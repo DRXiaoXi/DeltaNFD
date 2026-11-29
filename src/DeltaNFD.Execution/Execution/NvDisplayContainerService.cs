@@ -5,7 +5,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using DeltaNFD.Backends;
-using DeltaNFD.Execution.Procman;
+using DeltaNFD.Services;
 
 namespace DeltaNFD.Services;
 
@@ -98,7 +98,7 @@ public static class NvDisplayContainerService
         var pin = new FileStream(image, FileMode.Open, FileAccess.Read, FileShare.Read);
         try
         {
-            if (!NativeNvidiaGpuShareApi.TrustedNvidia(image))
+            if (!NvidiaAuthenticodeVerifier.IsTrusted(image))
                 throw new InvalidOperationException("服务映像未通过 NVIDIA Authenticode 签名核验。");
             return pin;
         }

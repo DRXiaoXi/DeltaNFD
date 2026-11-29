@@ -517,6 +517,9 @@ public sealed class CpuTopologyService : ICpuTopologyService
         (string Message, bool IsPartial) game;
         lock (DualCcdLock)
         {
+            var settings = AppSettingsStore.ReadRequired();
+            if (!FrameCcdScheduling.Wanted(settings).Dual || settings.DualCcdGameCcdIndex != gameCcdIndex)
+                return OperationResult.Fail("帧格或双 CCD 选择已变化，未应用调度。");
             _dualCcdGameMask = gameMask;
             _dualCcdOtherMask = otherMask;
             DualCcdCoveredPids.Clear();
@@ -558,7 +561,7 @@ public sealed class CpuTopologyService : ICpuTopologyService
         }
 
         var backgroundMs = elapsed.Elapsed.TotalMilliseconds - topologyMs - gameMs;
-        // 双CCD调度优先于单CCD排除 CPU0；撤销双CCD时由上层恢复保存的单CCD规则。
+        // 双 CCD 优先于单 CCD。同一帧格会话中由后端串行切换。
         SingleCcdExcludeActive = false;
         DualCcdSchedulingActive = true;
 
@@ -688,9 +691,10 @@ public sealed class CpuTopologyService : ICpuTopologyService
         }
 
         // 单CCD/双CCD 都已不在生效：还原异类策略原值
-        await RestoreHeteroPolicyIfIdleAsync();
+        var policyRestored = await RestoreHeteroPolicyIfIdleAsync();
 
         GameTargetService.Default.SetRestoreFailure("双CCD游戏锁核", targetRestoreFailed);
+        if (!policyRestored) return OperationResult.Fail("双 CCD 异类调度策略仍待恢复。");
         return targetRestoreFailed ? OperationResult.Fail("目标游戏亲和性还原失败，请重试恢复后再切换目标。")
             : OperationResult.Ok($"已撤销双CCD调度：{reverted} 个进程恢复全核调度，目标游戏硬锁核已还原，异类策略已还原。");
     });
@@ -701,6 +705,8 @@ public sealed class CpuTopologyService : ICpuTopologyService
     {
         if (OfflineModeGuard.BlocksNormalAutomation)
             return OperationResult.Fail("脱机模式或恢复流程中，普通单 CCD 调度已暂停。");
+        if (!FrameCcdScheduling.Wanted(AppSettingsStore.ReadRequired()).Single)
+            return OperationResult.Fail("帧格未启动或本次未选择单 CCD 调度。");
         using var targetOperation = GameTargetService.Default.BeginOperation();
         Log.Info("单CCD优化：排除 CPU0");
         var excludeCpu0Mask = RuleAvailableMask.Value & ~1UL;
@@ -759,9 +765,10 @@ public sealed class CpuTopologyService : ICpuTopologyService
             }
         }
 
-        await RestoreHeteroPolicyIfIdleAsync();
+        var policyRestored = await RestoreHeteroPolicyIfIdleAsync();
 
         GameTargetService.Default.SetRestoreFailure("单CCD游戏锁核", gameRunning && applied == 0);
+        if (!policyRestored) return OperationResult.Fail("单 CCD 异类调度策略仍待恢复。");
         return gameRunning
             ? (applied > 0
                 ? OperationResult.Ok("已恢复目标游戏到全部核心的默认调度。")
@@ -843,14 +850,14 @@ public sealed class CpuTopologyService : ICpuTopologyService
     }
 
     /// <summary>解除调度后还原异类策略原值（仅当单CCD与双CCD都已不在生效时执行一次）。</summary>
-    private async Task RestoreHeteroPolicyIfIdleAsync()
+    private async Task<bool> RestoreHeteroPolicyIfIdleAsync()
     {
         List<HeteroValueBackup>? backup;
         lock (HeteroOverrideLock)
         {
             if (_heteroOverrideBackup is null || DualCcdSchedulingActive || SingleCcdExcludeActive)
             {
-                return;
+                return true;
             }
 
             backup = _heteroOverrideBackup;
@@ -860,7 +867,7 @@ public sealed class CpuTopologyService : ICpuTopologyService
         if (power is null)
         {
             lock (HeteroOverrideLock) _heteroOverrideBackup = null;
-            return;
+            return true;
         }
 
         try
@@ -874,11 +881,13 @@ public sealed class CpuTopologyService : ICpuTopologyService
             if (!failed) lock (HeteroOverrideLock) _heteroOverrideBackup = null;
             GameTargetService.Default.SetRestoreFailure("CPU异类策略", failed);
             Log.Info(failed ? "异类策略：还原未完成，保留备份供重试" : "异类策略：已还原为调度启用前的原值");
+            return !failed;
         }
         catch (Exception ex)
         {
             Log.Error("异类策略：还原原值失败（可在异类策略卡手动设置）", ex);
             GameTargetService.Default.SetRestoreFailure("CPU异类策略", true);
+            return false;
         }
     }
 

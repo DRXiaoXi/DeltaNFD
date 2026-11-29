@@ -100,6 +100,7 @@ public partial class App : Application
 
         Log.Startup();
         UpdateChannelInstallation.ApplyCurrentInstallation();
+        if (PendingFileFallback is null) UpdateServerPolicy.ApplyCurrentDefault();
         Log.Info("主窗口启动");
         // No worker may consume an orphaned active bit as permission to reapply changes.
         if (PendingFileFallback is null)

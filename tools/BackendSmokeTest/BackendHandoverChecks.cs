@@ -18,7 +18,7 @@ internal static class BackendHandoverChecks
 {
     private static int _passed;
 
-    public static async Task RunAsync(bool deploymentOnly = false, bool displayContainerOnly = false)
+    public static async Task RunAsync(bool deploymentOnly = false, bool displayContainerOnly = false, bool aceOnly = false)
     {
         _passed = 0;
         var testId = Guid.NewGuid();
@@ -35,6 +35,12 @@ internal static class BackendHandoverChecks
         {
             var fixture = new FixtureBackendRoot(backendsRoot);
             fixture.Install(BackendModules.Ace);
+            if (aceOnly)
+            {
+                await AceCleanupFlowChecks.RunAsync(Check);
+                Console.WriteLine($"ACE IPC cleanup flow: {_passed} assertions passed. Only isolated test backends were used.");
+                return;
+            }
             fixture.Install(BackendModules.Runtime);
             fixture.Install(BackendModules.Gpu);
             fixture.Install(BackendModules.CpuFrame);

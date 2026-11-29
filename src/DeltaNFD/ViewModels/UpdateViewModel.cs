@@ -661,7 +661,11 @@ public partial class UpdateViewModel : ObservableObject
     {
         if (value is < 0 or > 2) return;
         var server = (UpdateServer)value;
-        AppSettingsStore.Update(s => s.UpdateServer = server);
+        AppSettingsStore.Update(s =>
+        {
+            s.UpdateServer = server;
+            s.UpdateServerDefaultApplied = true;
+        });
         _update.ResetCheckResult();
         RenderLastResult();
         StatusText = "更新服务器已切换为" + UpdateServerPolicy.Name(server) + "，请重新检查更新。";

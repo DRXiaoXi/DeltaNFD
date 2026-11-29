@@ -33,7 +33,7 @@ public sealed partial class MainWindow
             && !BackendProcmanService.Instance.IsConfirmedIdleForTray) return false;
 
         var settings = AppSettingsStore.ReadRequired();
-        return settings.CloseToTrayEnabled && !HasBackgroundWorkToPreserve(settings)
+        return settings.CloseToTrayEnabled && !HasBackgroundWorkRequiringWinUi(settings)
             && !settings.GamePriorityEnabled && !settings.RuntimeGuardEnabled && !settings.OptimalClockEnabled
             && !settings.FramePowerRestorePending && !settings.FrameStartupRecoveryPending && !settings.TempSpoofRestorePending
             && string.IsNullOrWhiteSpace(settings.PendingUpdateVersion)

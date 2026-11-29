@@ -51,17 +51,28 @@
                     </ItemsControl>
                 </StackPanel>
             </Border>
-            <TextBlock Text="CCD 调度" Style="{StaticResource H3Style}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="4,8,0,0"/>
+            <StackPanel Spacing="3" Margin="4,8,0,0">
+                <TextBlock Text="CCD 调度" Style="{StaticResource H3Style}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                <TextBlock Text="开启一项会自动关闭另一项。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
+            </StackPanel>
             <!-- 双CCD 专属调度 -->
             <Border x:Name="DualCcdCard" x:Load="{x:Bind ViewModel.ShowDualCcd, Mode=OneWay}" Style="{StaticResource CardBorderStyle}" ui:HoverLift.Enabled="False">
                 <StackPanel Spacing="10">
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <TextBlock Text="双CCD 专属调度" Style="{StaticResource H2Style}" VerticalAlignment="Center" ui:HelpTip.Text="游戏独占一个 CCD，所有其他进程推到另一个 CCD，让游戏获得最大的 CPU 资源。CPU0 留给系统中断和内核进程以保障系统流畅度下限。"/>
-                        <Border Style="{StaticResource ChipBorderStyle}" Background="{ThemeResource SystemFillColorCriticalBackgroundBrush}" VerticalAlignment="Center">
-                            <TextBlock Text="会导致 CPU 发热和功耗上升" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Style="{StaticResource BadgeTextStyle}"/>
-                        </Border>
-                    </StackPanel>
-                    <TextBlock Style="{StaticResource NoteStyle}" TextWrapping="Wrap" Text="游戏独占一个 CCD，其余进程推到另一个 CCD。"/>
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <StackPanel Spacing="5">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <TextBlock Text="双CCD 专属调度" Style="{StaticResource H2Style}" VerticalAlignment="Center" ui:HelpTip.Text="双 CCD 调度随帧格启停。请停用帧格后修改开关或游戏 CCD。"/>
+                                <Border Style="{StaticResource ChipBorderStyle}" Background="{ThemeResource SystemFillColorCriticalBackgroundBrush}" VerticalAlignment="Center">
+                                    <TextBlock Text="会导致 CPU 发热和功耗上升" Foreground="{ThemeResource SystemFillColorCriticalBrush}" Style="{StaticResource BadgeTextStyle}"/>
+                                </Border>
+                            </StackPanel>
+                            <TextBlock Style="{StaticResource NoteStyle}" TextWrapping="Wrap" Text="帧格启动时，游戏使用所选 CCD，其余可调度进程使用另一 CCD。"/>
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="1" x:Name="DualCcdToggle" Tag="dual" VerticalAlignment="Center" MinWidth="0"
+                                      OnContent="" OffContent="" AutomationProperties.Name="双 CCD 专属调度" Toggled="CcdToggle_Toggled"
+                                      IsOn="{x:Bind ViewModel.DualCcdEnabled, Mode=OneWay}" IsEnabled="{x:Bind ViewModel.CanToggleDualCcd, Mode=OneWay}"/>
+                    </Grid>
                     <Grid ColumnSpacing="16" Style="{StaticResource FeatureTileGridStyle}" Margin="0,4" ui:HoverLift.Enabled="True">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -71,41 +82,26 @@
                             <TextBlock Text="游戏 CCD" TextWrapping="Wrap" Style="{StaticResource H3Style}"/>
                             <TextBlock Text="选择哪个 CCD 运行游戏（另一个 CCD 给其他进程）" Style="{StaticResource NoteStyle}"/>
                         </StackPanel>
-                        <ComboBox Grid.Column="1" MinWidth="180" VerticalAlignment="Center" ItemsSource="{x:Bind ViewModel.DualCcdChoices}" SelectedIndex="{x:Bind ViewModel.DualCcdGameCcdIndex, Mode=TwoWay}"/>
+                        <ComboBox Grid.Column="1" MinWidth="180" VerticalAlignment="Center" ItemsSource="{x:Bind ViewModel.DualCcdChoices, Mode=OneWay}" SelectedIndex="{x:Bind ViewModel.DualCcdGameCcdIndex, Mode=OneWay}" IsEnabled="{x:Bind ViewModel.CanEditDualCcdChoices, Mode=OneWay}" SelectionChanged="DualCcdChoice_Changed" AutomationProperties.Name="游戏 CCD"/>
                     </Grid>
-                    <Grid ColumnSpacing="16" Style="{StaticResource FeatureTileGridStyle}" Margin="0,4" ui:HoverLift.Enabled="True">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <StackPanel Spacing="3">
-                            <TextBlock Text="生效方式" TextWrapping="Wrap" Style="{StaticResource H3Style}"/>
-                            <TextBlock Text="立即生效：马上调整所有进程亲和性；帧格生效：加入帧格模式随开关自动启停" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
-                        </StackPanel>
-                        <ComboBox Grid.Column="1" MinWidth="180" VerticalAlignment="Center" SelectedIndex="{x:Bind ViewModel.DualCcdApplyModeIndex, Mode=TwoWay}">
-                            <ComboBoxItem Content="立即生效"/>
-                            <ComboBoxItem Content="帧格生效"/>
-                        </ComboBox>
-                    </Grid>
-                    <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Right">
-                        <Button Content="撤销调度" IsEnabled="{x:Bind ViewModel.DualCcdRevertEnabled, Mode=OneWay}" Click="RevertDualCcdButton_Click" Style="{StaticResource DangerButtonStyle}"/>
-                        <Button Style="{StaticResource PrimaryButtonStyle}" Content="应用双CCD调度" IsEnabled="{x:Bind ViewModel.DualCcdApplyEnabled, Mode=OneWay}" Click="ApplyDualCcdButton_Click"/>
-                        <ProgressRing Width="24" Height="24" IsActive="{x:Bind ViewModel.IsApplying, Mode=OneWay}" Foreground="{StaticResource AppAccentBrush}" VerticalAlignment="Center"/>
-                    </StackPanel>
-                    <TextBlock Text="{x:Bind ViewModel.DualCcdStatusText, Mode=OneWay}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
+                    <TextBlock Text="{x:Bind ViewModel.DualCcdStatusText, Mode=OneWay}" Visibility="{x:Bind ViewModel.ShowDualCcdStatus, Mode=OneWay}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                 </StackPanel>
             </Border>
             <!-- 单CCD 优化调度 -->
             <Border x:Name="SingleCcdCard" x:Load="{x:Bind ViewModel.ShowSingleCcd, Mode=OneWay}" Style="{StaticResource CardBorderStyle}">
                 <StackPanel Spacing="10">
-                    <TextBlock Text="单CCD 优化调度" Style="{StaticResource H2Style}" ui:HelpTip.Text="把目标游戏进程的 CPU0 让出来：系统中断和内核进程集中在 CPU0，游戏在其余核心运行，减少调度抖动。对全部 AMD 机型可用（双CCD 机型不做 CCD 隔离、只想把 CPU0 留给系统时同样适用）。规则持久化：游戏未运行时点击即登记，游戏启动后由轮询自动应用并持续保持，恢复全部核心即解除。"/>
-                    <TextBlock Style="{StaticResource NoteStyle}" TextWrapping="Wrap" Text="让游戏避开 CPU0，系统中断和内核进程留在 CPU0。"/>
-                    <TextBlock Text="{x:Bind ViewModel.GameStatusText, Mode=OneWay}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
-                    <StackPanel Orientation="Horizontal" Spacing="12" HorizontalAlignment="Right">
-                        <Button Content="恢复全部核心" IsEnabled="{x:Bind ViewModel.SingleCcdRestoreEnabled, Mode=OneWay}" Click="RestoreCpu0Button_Click" Style="{StaticResource DangerButtonStyle}"/>
-                        <Button Style="{StaticResource PrimaryButtonStyle}" Content="排除 CPU0" IsEnabled="{x:Bind ViewModel.SingleCcdApplyEnabled, Mode=OneWay}" Click="ExcludeCpu0Button_Click"/>
-                    </StackPanel>
-                    <TextBlock Text="{x:Bind ViewModel.SingleCcdStatusText, Mode=OneWay}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
+                    <Grid ColumnSpacing="16">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <StackPanel Spacing="5">
+                            <TextBlock Text="单CCD 优化调度" Style="{StaticResource H2Style}" ui:HelpTip.Text="单 CCD 调度随帧格启停。请停用帧格后修改开关。"/>
+                            <TextBlock Style="{StaticResource NoteStyle}" TextWrapping="Wrap" Text="帧格启动时让目标游戏避开逻辑处理器 CPU0，关闭帧格时恢复。"/>
+                            <TextBlock Text="{x:Bind ViewModel.GameStatusText, Mode=OneWay}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
+                        </StackPanel>
+                        <ToggleSwitch Grid.Column="1" x:Name="SingleCcdToggle" VerticalAlignment="Center" MinWidth="0"
+                                      OnContent="" OffContent="" AutomationProperties.Name="单 CCD 优化调度" Toggled="CcdToggle_Toggled"
+                                      IsOn="{x:Bind ViewModel.SingleCcdEnabled, Mode=OneWay}" IsEnabled="{x:Bind ViewModel.CanEditSingleCcdSettings, Mode=OneWay}"/>
+                    </Grid>
+                    <TextBlock Text="{x:Bind ViewModel.SingleCcdStatusText, Mode=OneWay}" Visibility="{x:Bind ViewModel.ShowSingleCcdStatus, Mode=OneWay}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
                 </StackPanel>
             </Border>
             <TextBlock Text="系统调度" Style="{StaticResource H3Style}" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Margin="4,8,0,0"/>

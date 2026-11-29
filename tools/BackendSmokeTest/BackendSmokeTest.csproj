@@ -8,8 +8,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>BackendSmokeTest</RootNamespace>
     <!-- 与产品同版本：官方后端客户端（已链接进本测试）按 AppVersion 校验后端版本。 -->
-    <Version>0.9500</Version>
-    <InformationalVersion>Beta0.95</InformationalVersion>
+    <Version>0.9502</Version>
+    <InformationalVersion>Beta0.95-RC2</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -131,7 +131,6 @@
     <Compile Include="..\..\src\DeltaNFD\Services\CpuFrameStatusState.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\GameObservationState.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\FrameStatusPresentation.cs" />
-    <Compile Include="..\..\src\DeltaNFD\Services\FrameGpuPresentation.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\ClockValuePresentation.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\FrameFailureGuidance.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\TimerHealthPresentation.cs" />
@@ -153,6 +152,7 @@
     <!-- 着色器卡顿检测前端服务合同：Backends/*.cs 已通配包含其实现，接口需显式纳入。 -->
     <Compile Include="..\..\src\DeltaNFD\Services\UpdateService.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\UpdateService.Files.cs" />
+    <Compile Include="..\..\src\DeltaNFD\Services\UpdateService.Speed.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\UpdateService.Fallback.cs" />
     <Compile Include="..\DotNetLayoutCheck\DotNetEnvironmentProbe.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\EmergencyPolicyUpdateService.cs" />

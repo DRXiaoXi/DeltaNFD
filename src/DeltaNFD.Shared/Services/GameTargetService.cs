@@ -86,8 +86,9 @@ public sealed class GameTargetService
         if (s.DwmRestartOnGameStart) result.Add("游戏启动重启 DWM");
         if (s.GamePriorityEnabled) result.Add("自动优先级");
         if (s.GameAffinityRuleEnabled) result.Add("CPU 亲和性规则");
-        if (s.SingleCcdExcludeCpu0Enabled) result.Add("单 CCD 锁核");
-        if (s.DualCcdImmediateEnabled || s.DualCcdArmed) result.Add("双 CCD 调度/登记");
+        var (dual, single) = FrameCcdScheduling.Selected(s);
+        if (single) result.Add("单 CCD 锁核");
+        if (dual) result.Add("双 CCD 调度");
         return result;
     }
     public string GetSwitchBlocker()

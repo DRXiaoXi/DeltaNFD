@@ -1,4 +1,4 @@
-using System.Buffers;
+﻿using System.Buffers;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -154,6 +154,14 @@ internal static class BackendContractChecks
         Check(BackendModules.IsAllowed(BackendModules.Procman, BackendCommands.ProcmanSet), "procman.process.set 在白名单内");
         Check(BackendModules.IsReadOnly(BackendModules.Procman, BackendCommands.ProcmanList), "procman.process.list 为只读");
         Check(BackendModules.IsMutating(BackendModules.Procman, BackendCommands.ProcmanSet), "procman.process.set 视为写入");
+        Check(BackendModules.IsAllowed(BackendModules.Procman, BackendCommands.ProcmanRtssDownload)
+            && BackendModules.IsAllowed(BackendModules.Procman, BackendCommands.ProcmanRtssInstall)
+            && BackendModules.IsReadOnly(BackendModules.Procman, BackendCommands.ProcmanRtssDownload)
+            && !BackendModules.IsReadOnly(BackendModules.Procman, BackendCommands.ProcmanRtssInstall)
+            && !BackendModules.RequiresWriteIntent(BackendModules.Procman, BackendCommands.ProcmanRtssDownload)
+            && BackendModules.RequiresWriteIntent(BackendModules.Procman, BackendCommands.ProcmanRtssInstall),
+            "RTSS download and interactive launch are exposed with correct read/write intent semantics");
+
         Check(!BackendModules.RequiresWriteIntent(BackendModules.Procman, BackendCommands.ProcmanRecover),
             "procman.recover 属于恢复核对，不写新的执行意图");
         Check(BackendModules.ReconcileCommand(BackendModules.Procman) == BackendCommands.ProcmanReconcile, "procman 核对命令已登记");

@@ -2,21 +2,42 @@ namespace DeltaNFD.Services;
 
 internal static class UpdateServerPolicy
 {
-    internal static UpdateServer Normalize(UpdateServer server) => Enum.IsDefined(server) ? server : UpdateServer.SelfHosted;
+    internal static UpdateServer Normalize(UpdateServer server) => Enum.IsDefined(server) ? server : UpdateServer.Automatic;
     internal static UpdateServer EffectiveServer(AppSettings settings) => Normalize(settings.UpdateServer);
+
+    internal static void ApplyCurrentDefault()
+    {
+        try { ApplyDefault(AppSettingsStore.DefaultPath); }
+        catch (Exception ex) { Log.Warn("更新服务器：默认值迁移未完成，下次启动会重试：" + ex.Message); }
+    }
+
+    internal static void ApplyDefault(string path)
+    {
+        // Older settings persisted the default and a manual SelfHosted selection identically.
+        static bool UsesOldDefault(AppSettings settings) =>
+            settings.UpdateServer == UpdateServer.SelfHosted && !settings.UpdateServerDefaultApplied;
+
+        if (!UsesOldDefault(AppSettingsStore.ReadRequired(path))) return;
+        AppSettingsStore.UpdateRequired(path, settings =>
+        {
+            if (!UsesOldDefault(settings)) return;
+            settings.UpdateServer = UpdateServer.Automatic;
+            settings.UpdateServerDefaultApplied = true;
+        });
+    }
 
     internal static string Name(UpdateServer server) => Normalize(server) switch
     {
         UpdateServer.GitHub => "仅 GitHub",
         UpdateServer.SelfHosted => "仅自建服务器",
-        _ => "自动（GitHub 优先）",
+        _ => "自动（测速择优）",
     };
 
     internal static string Description(UpdateServer server) => Normalize(server) switch
     {
         UpdateServer.GitHub => "从 GitHub 检查并下载更新，连接失败时可手动切换服务器。",
-        UpdateServer.SelfHosted => "默认服务器：从国内自建服务器检查并下载，支持文件替换和全量更新。",
-        _ => "优先从 GitHub 检查并下载，失败后尝试自建服务器。",
+        UpdateServer.SelfHosted => "从国内自建服务器检查并下载，支持文件替换和全量更新。",
+        _ => "默认在下载前比较 GitHub 与自建服务器的速度，优先使用较快的来源。下载失败时会尝试另一来源。",
     };
 
     internal static IEnumerable<string> ManifestSources(UpdateConfig config, AppSettings settings) => EffectiveServer(settings) switch

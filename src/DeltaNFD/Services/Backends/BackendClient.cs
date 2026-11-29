@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO.Pipes;
 using System.Security.Cryptography;
 using System.Threading.Channels;
@@ -39,6 +39,8 @@ internal sealed class BackendClient : IAsyncDisposable, IPageBackendProcess
     private int _clockEnvironmentVersion;
     private int _nvSettingsSaveVersion;
     private int _nvDisplayContainerVersion;
+    private int _rtssInstallerVersion;
+
     private string? _lastCommand;
     private DateTimeOffset? _lastStatusUtc;
     /// <summary>最近一次带写前意图的写入命令；收尾失败时用它建立正确的恢复证据（而不是被只读轮询覆盖）。</summary>
@@ -55,6 +57,8 @@ internal sealed class BackendClient : IAsyncDisposable, IPageBackendProcess
     private readonly List<Channel<BackendStatus>> _statusSubscribers = [];
 
     private Task? _reader;
+    internal Task WaitForDisconnectAsync(CancellationToken token) =>
+        (_reader ?? Task.CompletedTask).WaitAsync(token);
 
     private sealed class PendingRequest(Guid requestId, string command, IProgress<string>? progress)
     {
@@ -507,6 +511,8 @@ internal sealed class BackendClient : IAsyncDisposable, IPageBackendProcess
         _clockEnvironmentVersion = ready.ClockEnvironmentVersion;
         _nvSettingsSaveVersion = ready.NvSettingsSaveVersion;
         _nvDisplayContainerVersion = ready.NvDisplayContainerVersion;
+        _rtssInstallerVersion = ready.RtssInstallerVersion;
+
     }
 
     /// <summary>
@@ -562,8 +568,12 @@ internal sealed class BackendClient : IAsyncDisposable, IPageBackendProcess
             var argsElement = System.Text.Json.JsonSerializer.SerializeToElement(args, BackendJson.SerializerOptions);
             if (!GameInstallationProtocol.IsSupported(argsElement, _gameInstallationScopeVersion))
                 return BackendResult.Failed("backend.installation-scope-unsupported", "此后端不支持安装目录范围，未发送操作。请使用完整新版安装包并重新打开工具，勿混用旧版后端。");
+            if (!SupportsRtssInstaller(command, _rtssInstallerVersion))
+                return BackendResult.Failed("backend.rtss-installer-unsupported", "此进程管理后端不支持经过固定校验的 RTSS 安装流程，未下载或启动任何程序。请更新为完整匹配版本。");
+
             if (command == BackendCommands.ProcmanClockValue && _clockValueVersion != 1)
                 return BackendResult.Failed("backend.clock-value-unsupported", "此后端不支持自定义分辨率和 Sleep 测试，未发送操作。请使用完整新版程序。");
+
             if (command == BackendCommands.SystemManualAsdStart && _manualAsdVersion != ManualAsdPolicy.Version)
                 return BackendResult.Failed("backend.manual-asd-unsupported", "此后端不支持手动 ASD 判定，未清理缓存。请使用完整新版程序。");
             if ((command is BackendCommands.SystemClockEnvironmentRead or BackendCommands.SystemClockEnvironmentChange
@@ -628,6 +638,23 @@ internal sealed class BackendClient : IAsyncDisposable, IPageBackendProcess
                         return FailureResult("backend.timeout", command, $"执行超时（上限 {timeout.TotalSeconds:0} 秒）");
                     result = await pending.Completion.Task;
                 }
+
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested && command == BackendCommands.ProcmanRtssDownload)
+                {
+                    var cancelledDownload = await CancelReadOnlyDownloadAsync(requestId, pending);
+                    if (cancelledDownload is not null)
+                    {
+                        result = cancelledDownload;
+                    }
+                    else if (await MarkDeadAsync(requestId, command, "cancel-unconfirmed"))
+                    {
+                        return FailureResult("backend.cancel-unconfirmed", command, "下载取消未能确认");
+                    }
+                    else
+                    {
+                        result = await pending.Completion.Task;
+                    }
+                }
                 catch (OperationCanceledException)
                 {
                     if (await MarkDeadAsync(requestId, command, "cancel-unconfirmed"))
@@ -639,7 +666,8 @@ internal sealed class BackendClient : IAsyncDisposable, IPageBackendProcess
                 {
                     var detail = (command is BackendCommands.GpuDriverApply or BackendCommands.GpuDriverRestore or BackendCommands.GpuDriverProfileReset
                         or BackendCommands.GpuNvDisplayContainerChange or BackendCommands.SystemNvDisplayContainerChange
-                        or BackendCommands.SystemNvTelemetryChange or BackendCommands.SystemNvLocalSystemChange) && result.RequiresReview
+                        or BackendCommands.SystemNvTelemetryChange or BackendCommands.SystemNvLocalSystemChange
+                        or BackendCommands.AceClean or BackendCommands.AceCoreClean) && result.RequiresReview
                         ? BugFeedbackService.Redact(result.Message) : null;
                     BackendUnconfirmedStore.ResolveIntent(_spec.Id, requestId, result.Status, result.PendingRestore,
                         result.Items.Select(i => $"{i.Id}:{i.Status}").ToArray(), result.RequiresReview, detail);
@@ -815,6 +843,27 @@ internal sealed class BackendClient : IAsyncDisposable, IPageBackendProcess
         }
     }
 
+    private async Task<BackendResult?> CancelReadOnlyDownloadAsync(Guid requestId, PendingRequest pending)
+    {
+        using var sendTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+        try
+        {
+            await WriteFrameAsync(BackendMessages.EncodeCancel(_spec.Id, _sessionId, Guid.NewGuid(), requestId), sendTimeout.Token);
+        }
+        catch (Exception ex) when (ex is IOException or ObjectDisposedException or OperationCanceledException)
+        {
+            Log.Warn("RTSS 安全下载取消帧未能发送；等待有限时间确认后再决定是否关闭会话：" + ex.Message);
+            return null;
+        }
+
+        try { return await pending.Completion.Task.WaitAsync(TimeSpan.FromSeconds(15)); }
+        catch (Exception ex) when (ex is TimeoutException or IOException or ObjectDisposedException)
+        {
+            Log.Warn("RTSS 下载取消结果未在期限内确认：" + ex.Message);
+            return null;
+        }
+    }
+
     private async Task<bool> MarkDeadAsync(Guid requestId, string command, string reason)
     {
         lock (_pendingLock)
@@ -861,6 +910,13 @@ internal sealed class BackendClient : IAsyncDisposable, IPageBackendProcess
             return Task.CompletedTask;
         }
     }
+
+    internal static bool SupportsRtssInstaller(string command, int version) => command switch
+    {
+        BackendCommands.ProcmanRtssDownload => version is 1 or 2,
+        BackendCommands.ProcmanRtssInstall => version == 2,
+        _ => true,
+    };
 
     internal static bool SupportsNvSettingsSave(string command, int version) => command is not
         (BackendCommands.GpuDriverApply or BackendCommands.GpuDriverRestore or BackendCommands.GpuDlssIndicatorSet)
