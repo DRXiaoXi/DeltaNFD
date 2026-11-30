@@ -935,7 +935,7 @@
   "tools/BackendSmokeTest/MemoryEfficiencyBenchmark.cs": "362d12869dc1254ecbc07f66072e5251a37583a480a3918787e2719f4956f8e6",
   "tools/BackendSmokeTest/MemoryImprovementChecks.cs": "ac49f86739796ea7ef1386749e0b2375edabd82546b591d5f8e55337a6d8ff40",
   "tools/BackendSmokeTest/ModuleBoundaryChecks.cs": "4d3c05bf6585bb55e3dcaf85088602b25427c0acfbc76d56fb6b5236833b4ece",
-  "tools/BackendSmokeTest/NonCppRuntimeChecks.cs": "eae6fbc1915dc0bfa6777f9509491fc7f130ad9856e48db1d023caf1115ae6a3",
+  "tools/BackendSmokeTest/NonCppRuntimeChecks.cs": "2498b0178f4896056bd5bdf22d415f33c8a10a325ecb90f9af165b30b5130a06",
   "tools/BackendSmokeTest/NvProfileResetBackendChecks.cs": "04a3b9355eacdeddb6151ade0aa19c9e681e48dea34e5a9f8dbce82adb8fb379",
   "tools/BackendSmokeTest/NvShaderCacheChecks.cs": "46fc86de6b6403c7444095374036bd44642bbf828f3c02b8fca4ae839bd51804",
   "tools/BackendSmokeTest/NvidiaDriverSeriesChecks.cs": "6036f1cbf72109db7af5a5054876bf90301487988aeb1f5a66887daf39e2cc7a",

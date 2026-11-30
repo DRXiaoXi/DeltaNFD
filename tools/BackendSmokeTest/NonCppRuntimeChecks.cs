@@ -1,6 +1,7 @@
 using DeltaNFD.Backends;
 using DeltaNFD.Services;
 using System.Reflection.PortableExecutable;
+using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Text.Json;
 
@@ -57,7 +58,25 @@ internal static class NonCppRuntimeChecks
             File.WriteAllText(e.Target(f), "corrupt old bytes");
             scan = await NonCppRuntimeMaintenance.PreviewAsync(e, [f], default);
             Check(scan.CanRepair && scan.Files.Single().NeedsRepair, "invalid PE classified repairable");
+            var beforeAcl = SampleFakeTarget(e, f);
             var corruptRepair = await NonCppRuntimeMaintenance.RepairAsync(e, [f], scan.Fingerprint, null, default);
+            var afterAcl = SampleFakeTarget(e, f);
+            if (!corruptRepair.Success)
+            {
+                // The same private Fake root as the original test. Read-only observations; never adjust a target ACL.
+                var recordedAcl = SampleFakeJournal(e, f);
+                try
+                {
+                    ReportAclPair("before.path/before.handle", beforeAcl.Path, beforeAcl.Handle);
+                    ReportAclPair("after.path/after.handle", afterAcl.Path, afterAcl.Handle);
+                    ReportAclPair("before.path/after.path", beforeAcl.Path, afterAcl.Path);
+                    ReportAclPair("before.handle/after.path", beforeAcl.Handle, afterAcl.Path);
+                    ReportAclPair("journal/before.handle", recordedAcl, beforeAcl.Handle);
+                    ReportAclPair("journal/before.path", recordedAcl, beforeAcl.Path);
+                    ReportAclPair("journal/after.path", recordedAcl, afterAcl.Path);
+                }
+                catch (Exception) { Console.WriteLine("ACL-FIXTURE comparisonAvailable=False"); }
+            }
             Check(corruptRepair.Success, $"corrupt repair: {corruptRepair.Message}; partial={corruptRepair.IsPartial}; unknown={corruptRepair.OutcomeUnknown}");
             var originalRestore = await NonCppRuntimeMaintenance.RestoreAsync(e, [f], null, default);
             Check(originalRestore.Success, $"existing bytes ACL restore: {originalRestore.Message}; partial={originalRestore.IsPartial}; unknown={originalRestore.OutcomeUnknown}");
@@ -97,6 +116,77 @@ internal static class NonCppRuntimeChecks
         }
         finally { Directory.Delete(root, true); }
         Console.WriteLine($"NonCppRuntimeChecks: {count} passed (fake environment; no Windows/DLL execution)");
+    }
+    // Fixture-only readback. Descriptors stay in memory: emit only fixed labels, booleans, flags and counts.
+    private const AccessControlSections AclParts = AccessControlSections.Owner | AccessControlSections.Group | AccessControlSections.Access;
+    private const ControlFlags DaclBits = ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclDefaulted |
+        ControlFlags.DiscretionaryAclAutoInheritRequired | ControlFlags.DiscretionaryAclAutoInherited | ControlFlags.DiscretionaryAclProtected;
+    private sealed class AclSample(string text, RawSecurityDescriptor raw)
+    {
+        internal readonly string Text = text;
+        internal readonly RawSecurityDescriptor Raw = raw;
+    }
+    private static AclSample? Observe(Func<AclSample> read)
+    {
+        try { return read(); }
+        catch (Exception) { return null; } // An unavailable observation must never mask the original repair assertion.
+    }
+    private static AclSample FileSample(FileSecurity value) => new(value.GetSecurityDescriptorSddlForm(AclParts),
+        new RawSecurityDescriptor(value.GetSecurityDescriptorBinaryForm(), 0));
+    private static (AclSample? Path, AclSample? Handle) SampleFakeTarget(Fake e, NonCppSource f)
+    {
+        var path = e.Target(f);
+        var byPath = Observe(() => FileSample(new FileInfo(path).GetAccessControl(AclParts)));
+        var byHandle = Observe(() =>
+        {
+            using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            return FileSample(stream.GetAccessControl());
+        }); // Always close the reader before RepairAsync or any restore is called.
+        return (byPath, byHandle);
+    }
+    private static AclSample? SampleFakeJournal(Fake e, NonCppSource f) => Observe(() =>
+    {
+        var path = Path.Combine(e.State, "journal.json");
+        NonCppRuntimeMaintenance.NoLinks(path);
+        if (new FileInfo(path).Length > 1024 * 1024) throw new InvalidDataException();
+        var journal = JsonSerializer.Deserialize<NonCppJournal>(File.ReadAllText(path))!;
+        var text = journal.Files.Single(x => x.Name == f.Name && x.Architecture == f.Architecture).Acl;
+        // The journal stores SDDL, not native ACL bytes. Its RawAcl is decoded from that stored text.
+        return new AclSample(text, new RawSecurityDescriptor(text));
+    });
+    private static byte[]? DaclBytes(RawAcl? acl)
+    {
+        if (acl is null) return null;
+        var bytes = new byte[acl.BinaryLength];
+        acl.GetBinaryForm(bytes, 0);
+        return bytes;
+    }
+    private static bool SameAceSequence(RawAcl? a, RawAcl? b)
+    {
+        if (a is null || b is null) return a is null && b is null;
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; ++i)
+            if (!a[i].Equals(b[i])) return false; // GenericAce.Equals compares its binary form, never prints its contents.
+        return true;
+    }
+    private static void ReportAclPair(string pair, AclSample? left, AclSample? right)
+    {
+        if (left is null || right is null)
+        {
+            Console.WriteLine($"ACL-FIXTURE {pair} leftAvailable={left is not null} rightAvailable={right is not null}");
+            return;
+        }
+        var a = left.Raw; var b = right.Raw;
+        var da = a.DiscretionaryAcl; var db = b.DiscretionaryAcl;
+        var ba = DaclBytes(da); var bb = DaclBytes(db);
+        var rawEqual = ba is null || bb is null ? ba is null && bb is null : ba.AsSpan().SequenceEqual(bb);
+        Console.WriteLine($"ACL-FIXTURE {pair} textEqual={string.Equals(left.Text, right.Text, StringComparison.Ordinal)} " +
+            $"ownerEqual={Equals(a.Owner, b.Owner)} groupEqual={Equals(a.Group, b.Group)} " +
+            $"daclTextEqual={a.GetSddlForm(AccessControlSections.Access) == b.GetSddlForm(AccessControlSections.Access)} " +
+            $"daclBytesEqual={rawEqual} aceOrderEqual={SameAceSequence(da, db)} " +
+            $"controlFlags=0x{(ushort)a.ControlFlags:X4}/0x{(ushort)b.ControlFlags:X4} " +
+            $"daclFlags=0x{(ushort)(a.ControlFlags & DaclBits):X4}/0x{(ushort)(b.ControlFlags & DaclBits):X4} " +
+            $"aclRevision={da?.Revision ?? 0}/{db?.Revision ?? 0} aceCount={da?.Count ?? -1}/{db?.Count ?? -1}");
     }
     private sealed class SyncProgress(Action action) : IProgress<string>
     {
