@@ -148,6 +148,11 @@ public static class NonCppRuntimeMaintenance
                     (hash.Equals(f.Sha256, StringComparison.OrdinalIgnoreCase) ||
                     e.Trusted(target) && FileVersion(target) >= Version.Parse(f.Version));
                 var needs = !f.OsManaged && !healthy;
+                if (needs && exists)
+                {
+                    using var original = Pin(target);
+                    _ = InheritedPermissions.Read(original); // read-only; unknown/legacy ACL blocks the batch
+                }
                 rows.Add(new(f.Name, f.Architecture, healthy ? "正常" : f.OsManaged ? "系统组件待核对" : exists ? "需修复" : "缺失",
                     f.OsManaged ? "Windows 维护：本工具不覆盖；异常请用 Windows 系统修复。" : healthy ? "文件与架构符合要求；保留可信较新版本。" : "将使用固定清单中的微软载荷修复。", needs, f.OsManaged) { ObservedHash = hash });
                 states.Add(f.RelativePath + ":" + hash + ":" + f.Sha256);
@@ -185,15 +190,53 @@ public static class NonCppRuntimeMaintenance
         new FileInfo(path).SetAccessControl(security);
         if (ReadAcl(path) != expected) throw new IOException("权限/属主未恢复，记录保留。");
     }
-    private static void AtomicCopy(string source, string target, string expectedHash, string currentHash)
+    private const string PreserveAcl = "本工具不能确认保留原文件的所有者、主组及访问权限，已停止覆盖。请使用微软官方 DirectX 最终用户运行库维护方式。";
+    // Ordinary NTFS inheritance only. ReplaceFile can re-inherit an unprotected legacy DACL (3 ACEs -> 6).
+    // Neither equal effective access nor equal display text alone is a preservation argument.
+    private sealed record InheritedPermissions(string Text, byte[] OrderedDacl)
     {
-        var stage = target + ".DeltaNFD-" + Guid.NewGuid().ToString("N") + ".tmp";
-        NoLinks(stage, true);
+        public bool Same(InheritedPermissions other) => Text == other.Text && OrderedDacl.AsSpan().SequenceEqual(other.OrderedDacl);
+        public static InheritedPermissions Read(FileStream stream)
+        {
+            var security = stream.GetAccessControl();
+            var raw = new RawSecurityDescriptor(security.GetSecurityDescriptorBinaryForm(), 0);
+            var dacl = raw.DiscretionaryAcl;
+            const ControlFlags known = ControlFlags.SelfRelative | ControlFlags.DiscretionaryAclPresent | ControlFlags.DiscretionaryAclAutoInherited;
+            if (raw.Owner is null || raw.Group is null || raw.ControlFlags != known || dacl is null || dacl.Revision != 2 || dacl.Count == 0)
+                throw new IOException(PreserveAcl);
+            foreach (GenericAce ace in dacl)
+                if (ace is not CommonAce { IsCallback: false, AceQualifier: AceQualifier.AccessAllowed or AceQualifier.AccessDenied } || ace.AceFlags != AceFlags.Inherited)
+                    throw new IOException(PreserveAcl);
+            var bytes = new byte[dacl.BinaryLength]; dacl.GetBinaryForm(bytes,0);
+            return new(security.GetSecurityDescriptorSddlForm(AclSections),bytes);
+        }
+    }
+    private static FileStream Pin(string path) => File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+    private static string StageName(string target) => target + ".DeltaNFD-" + Guid.NewGuid().ToString("N") + ".tmp";
+    private static void PreflightExisting(string target)
+    {
+        NoLinks(target); using var original = Pin(target);
+        var old = InheritedPermissions.Read(original);
+        // Repair (never preview) probes the real sibling creation defaults before touching an existing journal or target.
+        var name = StageName(target); NoLinks(name,true);
+        using var probe = new FileStream(name,FileMode.CreateNew,FileAccess.ReadWrite,FileShare.None,4096,FileOptions.DeleteOnClose);
+        if (!old.Same(InheritedPermissions.Read(probe))) throw new IOException(PreserveAcl);
+    }
+    private static void AtomicCopy(string source, string target, string expectedHash, string currentHash, InheritedPermissions? backedUp = null)
+    {
+        var stage = StageName(target);
+        NoLinks(target, true); NoLinks(stage, true);
+        var madeStage = false;
         try
         {
+            using var original = currentHash == "missing" ? null : Pin(target);
+            var live = original is null ? null : InheritedPermissions.Read(original);
+            if (backedUp is not null && (live is null || !backedUp.Same(live))) throw new IOException(PreserveAcl);
             using (var input = File.OpenRead(source))
-            using (var output = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var output = new FileStream(stage, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
             {
+                madeStage = true;
+                if (live is not null && !live.Same(InheritedPermissions.Read(output))) throw new IOException(PreserveAcl);
                 input.CopyTo(output); output.Flush(true);
             }
             if (Hash(stage) != expectedHash) throw new IOException("暂存文件校验失败，未提交。");
@@ -203,11 +246,23 @@ public static class NonCppRuntimeMaintenance
             {
                 using var pinned = File.Open(target, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
                 if (Convert.ToHexString(SHA256.HashData(pinned)) != currentHash) throw new IOException("提交前目标已改变。");
-                // ReplaceFile preserves destination metadata and commits complete bytes atomically.
+                if (!live!.Same(InheritedPermissions.Read(pinned))) throw new IOException(PreserveAcl);
+                using (var ready = Pin(stage))
+                    if (!live.Same(InheritedPermissions.Read(ready)) || Convert.ToHexString(SHA256.HashData(ready)) != expectedHash)
+                        throw new IOException("暂存权限或内容变化，未提交。");
+                // Keep native metadata/alternate-stream merging, with no ignore-merge flags.
                 File.Replace(stage, target, null);
+                try
+                {
+                    using var committed = Pin(target);
+                    if (Convert.ToHexString(SHA256.HashData(committed)) != expectedHash || !live.Same(InheritedPermissions.Read(committed)))
+                        throw new IOException("目标与提交预期不一致。");
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+                { throw new IOException("已提交文件；替换后内容或权限未确认，保留恢复记录。",ex); }
             }
         }
-        finally { if (File.Exists(stage)) File.Delete(stage); }
+        finally { if (madeStage && File.Exists(stage)) { NoLinks(stage); File.Delete(stage); } }
     }
     internal static async Task<OperationResult> RepairAsync(INonCppRuntimeEnvironment e, NonCppSource[] sources,
         string fingerprint, IProgress<string>? progress, CancellationToken token)
@@ -222,6 +277,9 @@ public static class NonCppRuntimeMaintenance
             if (fingerprint.Length == 0 || fingerprint != preview.Fingerprint) return OperationResult.Fail("检测结果已变化，请重新检测并确认。");
             var repair = sources.Where(f => preview.Files.Any(r => r.Name == f.Name && r.Architecture == f.Architecture && r.NeedsRepair)).ToArray();
             if (repair.Length == 0) return new() { Success = true, Message = "非 C++ 文件检测完成，无需修复；系统组件提示请单独处理。" };
+            foreach (var f in repair)
+                if (preview.Files.Single(r => r.Name == f.Name && r.Architecture == f.Architecture).ObservedHash != "missing")
+                    PreflightExisting(e.Target(f));
             if (File.Exists(JournalPath(e)))
             {
                 NoLinks(e.State, true);
@@ -239,7 +297,8 @@ public static class NonCppRuntimeMaintenance
                 using var original = exists ? File.Open(target, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete) : null;
                 var before = original is null ? "missing" : Convert.ToHexString(SHA256.HashData(original));
                 if (before != row.ObservedHash || original?.Length > 64 * 1024 * 1024) throw new IOException("目标已变化，请重新检测。");
-                var acl = original is null ? "" : original.GetAccessControl().GetSecurityDescriptorSddlForm(AclSections);
+                var originalPermissions = original is null ? null : InheritedPermissions.Read(original);
+                var acl = originalPermissions?.Text ?? "";
                 var backupFile = Path.Combine(e.State, f.Architecture + "-" + f.Name + ".bak"); NoLinks(backupFile, true);
                 if (original is not null)
                 {
@@ -250,7 +309,7 @@ public static class NonCppRuntimeMaintenance
                 backups.Add(new(f.Name, f.Architecture, before, f.Sha256.ToUpperInvariant(), acl, false));
                 Save(e, new(false, backups.ToArray()));
                 progress?.Report("修复 DirectX：" + f.RelativePath);
-                AtomicCopy(Source(e, f), target, f.Sha256.ToUpperInvariant(), before);
+                AtomicCopy(Source(e, f), target, f.Sha256.ToUpperInvariant(), before, originalPermissions);
                 if (Hash(target) != f.Sha256.ToUpperInvariant()) throw new IOException("写后文件校验失败。");
                 if (acl.Length > 0 && ReadAcl(target) != acl) throw new IOException("替换后权限核验失败，保留恢复记录。");
             }

@@ -25,7 +25,14 @@ internal static class NonCppRuntimeChecks
         Check(catalog.Count(f => f.RegisterCom && !f.OsManaged) == 54, "54 explicit COM exports");
         foreach (var f in catalog) { NonCppRuntimeMaintenance.Validate(f); count++; }
         var root = Path.Combine(Path.GetTempPath(), "DeltaNFD-noncpp-checks-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(root);
+        var directory = Directory.CreateDirectory(root);
+        // Only this fresh, GUID-named Fake root. The former ambient TEMP had no inheritance contract.
+        using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+        var rootAcl = new DirectorySecurity(); rootAcl.SetAccessRuleProtection(true,false);
+        foreach (var sid in new[] { identity.User!, new System.Security.Principal.SecurityIdentifier("S-1-5-18"), new System.Security.Principal.SecurityIdentifier("S-1-5-32-544") }.Distinct())
+            rootAcl.AddAccessRule(new FileSystemAccessRule(sid, FileSystemRights.FullControl,
+                InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        directory.SetAccessControl(rootAcl);
         try
         {
             var bytes = File.ReadAllBytes(typeof(NonCppRuntimeChecks).Assembly.Location);
@@ -113,6 +120,7 @@ internal static class NonCppRuntimeChecks
             var restored = await NonCppRuntimeMaintenance.RestoreAsync(e, [com], null, default);
             Check(!restored.Success && restored.OutcomeUnknown, "COM not falsely rolled back");
             Check((await NonCppRuntimeMaintenance.PreviewAsync(e, [com], default)).RecoveryPending, "COM responsibility evidence retained");
+            await CheckConservativeBoundary(root,f,bytes,Check);
         }
         finally { Directory.Delete(root, true); }
         Console.WriteLine($"NonCppRuntimeChecks: {count} passed (fake environment; no Windows/DLL execution)");
@@ -187,6 +195,67 @@ internal static class NonCppRuntimeChecks
             $"controlFlags=0x{(ushort)a.ControlFlags:X4}/0x{(ushort)b.ControlFlags:X4} " +
             $"daclFlags=0x{(ushort)(a.ControlFlags & DaclBits):X4}/0x{(ushort)(b.ControlFlags & DaclBits):X4} " +
             $"aclRevision={da?.Revision ?? 0}/{db?.Revision ?? 0} aceCount={da?.Count ?? -1}/{db?.Count ?? -1}");
+    }
+    private static async Task CheckConservativeBoundary(string root,NonCppSource f,byte[] bytes,Action<bool,string> check)
+    {
+        Fake Fixture(string suffix)
+        {
+            var e = new Fake(Path.Combine(root,suffix)); Directory.CreateDirectory(Path.Combine(e.Assets,f.Architecture));
+            Directory.CreateDirectory(Path.GetDirectoryName(e.Target(f))!); File.WriteAllBytes(Path.Combine(e.Assets,f.RelativePath),bytes);
+            File.WriteAllText(e.Target(f),"private fixture original"); return e;
+        }
+        bool Equal(AclSample? a,AclSample? b) => a is not null && b is not null && a.Text==b.Text && a.Raw.ControlFlags==b.Raw.ControlFlags &&
+            Equals(a.Raw.Owner,b.Raw.Owner) && Equals(a.Raw.Group,b.Raw.Group) && SameAceSequence(a.Raw.DiscretionaryAcl,b.Raw.DiscretionaryAcl) &&
+            DaclBytes(a.Raw.DiscretionaryAcl)!.AsSpan().SequenceEqual(DaclBytes(b.Raw.DiscretionaryAcl)!);
+        var e = Fixture("inherited-and-stream"); var path=e.Target(f); var before=SampleFakeTarget(e,f).Handle;
+        File.WriteAllText(path+":repair-fixture","preserve named data");
+        var scan=await NonCppRuntimeMaintenance.PreviewAsync(e,[f],default);
+        var result=await NonCppRuntimeMaintenance.RepairAsync(e,[f],scan.Fingerprint,null,default);
+        check(result.Success && Equal(before,SampleFakeTarget(e,f).Handle) && File.ReadAllText(path+":repair-fixture")=="preserve named data", "supported inherited ACL and existing named stream preserved by repair: "+result.Message);
+        result=await NonCppRuntimeMaintenance.RestoreAsync(e,[f],null,default);
+        check(result.Success && Equal(before,SampleFakeTarget(e,f).Handle) && File.ReadAllText(path+":repair-fixture")=="preserve named data" && File.ReadAllText(path)=="private fixture original", "supported complete original bytes, ACL and named stream restored: "+result.Message);
+        // Keep a completed backup: all known preflight refusals must leave its bytes and active name unchanged.
+        scan=await NonCppRuntimeMaintenance.PreviewAsync(e,[f],default); result=await NonCppRuntimeMaintenance.RepairAsync(e,[f],scan.Fingerprint,null,default);
+        check(result.Success,"prepare untouched previous completed recovery record");
+        var jp=Path.Combine(e.State,"journal.json"); var bp=Path.Combine(e.State,f.Architecture+"-"+f.Name+".bak");
+        var saved=File.ReadAllBytes(jp); var bak=File.ReadAllBytes(bp); File.WriteAllText(path,"unsupported current bytes");
+        var storedGroup=SampleFakeTarget(e,f).Handle!.Raw.Group; var custom=new FileInfo(path).GetAccessControl(AclParts);
+        var group=new System.Security.Principal.SecurityIdentifier("S-1-5-32-545"); if(Equals(storedGroup,group))group=new("S-1-5-32-544");
+        custom.SetGroup(group); new FileInfo(path).SetAccessControl(custom); var withGroup=SampleFakeTarget(e,f).Handle;
+        scan=await NonCppRuntimeMaintenance.PreviewAsync(e,[f],default); result=await NonCppRuntimeMaintenance.RepairAsync(e,[f],scan.Fingerprint,null,default);
+        check(!result.Success && !result.IsPartial && result.Message.Contains("微软官方") && Equal(withGroup,SampleFakeTarget(e,f).Handle) && Equals(withGroup!.Raw.Group,group) && File.ReadAllText(path)=="unsupported current bytes", "different primary group refuses before target mutation");
+        check(saved.SequenceEqual(File.ReadAllBytes(jp)) && bak.SequenceEqual(File.ReadAllBytes(bp)) && !Directory.EnumerateFiles(Path.GetDirectoryName(path)!,"*.tmp").Any(),"stage preflight preserves prior completed backup and cleans its probe");
+        // Exact observed CI boundary: rev 2, three explicit ACEs, O/G known, no P or AI.
+        // Set security only on a new private parent and at its new leaf's creation. No system or existing target is adjusted.
+        var legacy=new Fake(Path.Combine(root,"legacy-three-aces")); var lp=legacy.Target(f);
+        Directory.CreateDirectory(Path.Combine(legacy.Assets,f.Architecture)); File.WriteAllBytes(Path.Combine(legacy.Assets,f.RelativePath),bytes);
+        var parent=Directory.CreateDirectory(Path.GetDirectoryName(lp)!); var parentSd=new DirectorySecurity(); parentSd.SetAccessRuleProtection(true,false);
+        using var self=System.Security.Principal.WindowsIdentity.GetCurrent();
+        foreach(var sid in new[]{self.User!,new System.Security.Principal.SecurityIdentifier("S-1-5-18"),new System.Security.Principal.SecurityIdentifier("S-1-5-32-544")}.Distinct())
+            parentSd.AddAccessRule(new FileSystemAccessRule(sid,FileSystemRights.FullControl,InheritanceFlags.None,PropagationFlags.None,AccessControlType.Allow));
+        parent.SetAccessControl(parentSd);
+        var leaf=new FileSecurity(); leaf.SetSecurityDescriptorSddlForm($"D:(A;;0x001701bf;;;{self.User!.Value})(A;;FR;;;SY)(A;;0x001200a9;;;BA)",AccessControlSections.Access);
+        using(var make=new FileInfo(lp).Create(FileMode.CreateNew,FileSystemRights.Read|FileSystemRights.Write,FileShare.None,4096,FileOptions.None,leaf))
+        {make.Write("legacy bytes"u8);make.Flush(true);}
+        var old=SampleFakeTarget(legacy,f); var raw=old.Handle!.Raw;
+        check(Equal(old.Handle,old.Path) && raw.ControlFlags==(ControlFlags.SelfRelative|ControlFlags.DiscretionaryAclPresent)
+            && raw.DiscretionaryAcl is {Revision:2,Count:3} && raw.DiscretionaryAcl.Cast<GenericAce>().All(a=>a.AceFlags==AceFlags.None), "observed legacy fixture: owner/group known, flags 0x8004, exactly three explicit ACEs");
+        var other=f with {Name="d3dx9_42.dll",RelativePath=f.Architecture+"/d3dx9_42.dll"}; File.WriteAllBytes(Path.Combine(legacy.Assets,other.RelativePath),bytes);
+        scan=await NonCppRuntimeMaintenance.PreviewAsync(legacy,[other,f],default);
+        check(!scan.CanRepair && scan.Blocker.Contains("微软官方") && !scan.RecoveryPending,"legacy topology blocks the batch in the read-only preview");
+        result=await NonCppRuntimeMaintenance.RepairAsync(legacy,[other,f],scan.Fingerprint,null,default);
+        check(!result.Success && !result.IsPartial && !result.OutcomeUnknown && Equal(old.Handle,SampleFakeTarget(legacy,f).Handle) && File.ReadAllText(lp)=="legacy bytes" && !File.Exists(legacy.Target(other)) && !Directory.Exists(legacy.State) && legacy.RegisterCount==0,"legacy ACL blocks before target bytes, metadata, backup or an earlier missing item is touched");
+        // Historical recovery for an existing unsupported file must retain responsibility even when user media is absent.
+        File.WriteAllBytes(lp,bytes); var historical="old backup bytes"u8.ToArray(); Directory.CreateDirectory(legacy.State);
+        var lback=Path.Combine(legacy.State,f.Architecture+"-"+f.Name+".bak"); File.WriteAllBytes(lback,historical);
+        var lj=Path.Combine(legacy.State,"journal.json"); File.WriteAllText(lj,JsonSerializer.Serialize(new NonCppJournal(true,[new(f.Name,f.Architecture,Convert.ToHexString(SHA256.HashData(historical)),f.Sha256,old.Handle.Text,false)])));
+        Directory.Move(legacy.Assets,legacy.Assets+"-offline"); result=await NonCppRuntimeMaintenance.RestoreAsync(legacy,[f],null,default);
+        check(!result.Success && result.OutcomeUnknown && Equal(old.Handle,SampleFakeTarget(legacy,f).Handle) && File.ReadAllBytes(lp).SequenceEqual(bytes) && File.Exists(lj) && File.ReadAllBytes(lback).SequenceEqual(historical),"legacy restore leaves applied bytes, exact original ACL and backup responsibility intact without media");
+        var changed=Fixture("external-descriptor"); scan=await NonCppRuntimeMaintenance.PreviewAsync(changed,[f],default); AclSample? latest=null;
+        result=await NonCppRuntimeMaintenance.RepairAsync(changed,[f],scan.Fingerprint,new SyncProgress(()=>{
+            var target=new FileInfo(changed.Target(f)); var d=target.GetAccessControl(AccessControlSections.Access); d.SetAccessRuleProtection(true,true); target.SetAccessControl(d); latest=SampleFakeTarget(changed,f).Handle;
+        }),default);
+        check(!result.Success && File.ReadAllText(changed.Target(f))=="private fixture original" && Equal(latest,SampleFakeTarget(changed,f).Handle) && File.Exists(Path.Combine(changed.State,"journal.json")),"live permission drift after backup retains original and recovery obligation");
     }
     private sealed class SyncProgress(Action action) : IProgress<string>
     {
