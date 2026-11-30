@@ -57,8 +57,10 @@ internal static class NonCppRuntimeChecks
             File.WriteAllText(e.Target(f), "corrupt old bytes");
             scan = await NonCppRuntimeMaintenance.PreviewAsync(e, [f], default);
             Check(scan.CanRepair && scan.Files.Single().NeedsRepair, "invalid PE classified repairable");
-            Check((await NonCppRuntimeMaintenance.RepairAsync(e, [f], scan.Fingerprint, null, default)).Success, "corrupt repair");
-            Check((await NonCppRuntimeMaintenance.RestoreAsync(e, [f], null, default)).Success, "existing bytes ACL restore");
+            var corruptRepair = await NonCppRuntimeMaintenance.RepairAsync(e, [f], scan.Fingerprint, null, default);
+            Check(corruptRepair.Success, $"corrupt repair: {corruptRepair.Message}; partial={corruptRepair.IsPartial}; unknown={corruptRepair.OutcomeUnknown}");
+            var originalRestore = await NonCppRuntimeMaintenance.RestoreAsync(e, [f], null, default);
+            Check(originalRestore.Success, $"existing bytes ACL restore: {originalRestore.Message}; partial={originalRestore.IsPartial}; unknown={originalRestore.OutcomeUnknown}");
             Check(File.ReadAllText(e.Target(f)) == "corrupt old bytes", "original bytes exactly restored");
             var os = f with { Name = "xinput9_1_0.dll", RelativePath = arch + "/xinput9_1_0.dll", OsManaged = true };
             scan = await NonCppRuntimeMaintenance.PreviewAsync(e, [os], default);
