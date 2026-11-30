@@ -1125,7 +1125,7 @@
   "tools/NvSettingsChecks/InfoBarSeverity.cs": "69be6b51bae7ba433c16e9fa44a7b912365475fe19c054960587a32e1fbdc1a0",
   "tools/NvSettingsChecks/NvApplicationSaveChecks.cs": "e8969fcf01deb2193f1a3dc5c8efc7677dd26d773ceb20debfcffba8f8325696",
   "tools/NvSettingsChecks/NvIndicatorAndSaveViewChecks.cs": "2512b8ebdbf9d49899df4b2aba8d236bd38c9327ff95c5c7102320f4b18c6bfc",
-  "tools/NvSettingsChecks/NvRebarHardwareChecks.cs": "f94423487b65bad9b2ff69e77cd5f3d8586daa964a7d62f236c991784a0ccf52",
+  "tools/NvSettingsChecks/NvRebarHardwareChecks.cs": "3d0241af5b56b7686c6f712678f2ef6b79f162d17c6257dc7aa810ee9b4c6b1f",
   "tools/NvSettingsChecks/NvSettingsChecks.csproj": "544e5fb3bae8d610f3ca2e5e0dcaf949e5697ca06c786161143db1275d400b32",
   "tools/NvSettingsChecks/ProfileResetChecks.cs": "381f5833c9020d585da86ffd7b3fb80c3912c19609115b50cd7af1566b232ead",
   "tools/NvSettingsChecks/Program.cs": "d18ad27c82b108c394f67602fe4012811507fa7a1719797d20aadc6ec245f736",

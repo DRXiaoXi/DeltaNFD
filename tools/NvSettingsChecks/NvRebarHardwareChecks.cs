@@ -160,9 +160,45 @@ internal static class NvRebarHardwareChecks
     private static void CheckCard(string root, Action<bool, string> check)
     {
         var page = XDocument.Load(Path.Combine(root, "src/DeltaNFD/Views/NvSettingsPage.xaml"));
-        var card = page.Descendants().Single(e => e.Name.LocalName == "NvRebarComplianceCard");
-        check(card.ElementsAfterSelf().Any(e => e.Descendants().Any(t => (string?)t.Attribute("Text") == "游戏驱动配置")),
-            "NVIDIA page places its single hardware card above game profile settings");
+        XNamespace ui = "using:DeltaNFD.Controls", x = "http://schemas.microsoft.com/winfx/2006/xaml";
+        XNamespace win = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XName owner = ui + "DeskSectionPicker.Owner", index = ui + "DeskSectionPicker.Index";
+        const string nvOwner = "{Binding ElementName=NvWorkspace}";
+        IEnumerable<XElement> Section(XDocument doc, string i) => doc.Descendants().Where(e =>
+            (string?)e.Attribute(owner) == nvOwner && (string?)e.Attribute(index) == i);
+        XElement? PaneOf(XElement e) => e.Ancestors().FirstOrDefault(a => a.Attribute(owner) != null || a.Attribute(index) != null);
+        IEnumerable<XElement> BoundRows(XDocument doc) => doc.Descendants(win + "ItemsControl")
+            .Where(e => (string?)e.Attribute("ItemsSource") == "{x:Bind ViewModel.Rows}");
+        bool Live(XElement e) => !e.AncestorsAndSelf().Any(a => (string?)a.Attribute("Visibility") == "Collapsed"
+            || a.Name.LocalName is "DataTemplate" or "ControlTemplate" or "ResourceDictionary"
+            || a.Name.LocalName.EndsWith(".Resources", StringComparison.Ordinal));
+        bool Heading(XElement pane, string text) => pane.Descendants(win + "TextBlock").Any(e => Live(e) && PaneOf(e) == pane
+            && (string?)e.Attribute("Text") == text && (string?)e.Attribute("AutomationProperties.HeadingLevel") == "Level2");
+        bool Layout(XDocument doc) =>
+            doc.Descendants().Where(e => (string?)e.Attribute(x + "Name") == "NvWorkspace").ToArray() is [var picker]
+            && Live(picker) && picker.Name == ui + "DeskSectionPicker" && ((string?)picker.Attribute("Labels"))?.Split('|') is ["游戏画面", "驱动环境", ..]
+            && doc.Descendants(win + "Grid").Where(e => (string?)e.Attribute(x + "Name") == "NvEditorCanvas").ToArray() is [var canvas]
+            && Section(doc, "0").ToArray() is [var game] && game.Ancestors().Contains(canvas) && PaneOf(game) == null
+            && Heading(game, "游戏驱动配置") && BoundRows(doc).ToArray() is [var rows] && Live(rows) && PaneOf(rows) == game
+            && Section(doc, "1").ToArray() is [var driver] && driver.Ancestors().Contains(canvas) && PaneOf(driver) == null
+            && Heading(driver, "驱动环境") && doc.Descendants(ui + "NvRebarComplianceCard").ToArray() is [var card]
+            && Live(card) && PaneOf(card) == driver;
+        check(Layout(page), "NvWorkspace owns game profile heading and bound rows in pane 0 and the sole ReBAR card in driver pane 1");
+
+        void RejectLayout(Action<XDocument> change, string label)
+        {
+            var broken = new XDocument(page);
+            change(broken);
+            check(!Layout(broken), label);
+        }
+        RejectLayout(d => { var c = d.Descendants(ui + "NvRebarComplianceCard").Single(); c.Remove(); Section(d, "0").Single().Add(c); },
+            "layout check rejects a ReBAR card moved into the game editor");
+        RejectLayout(d => { var c = d.Descendants(ui + "NvRebarComplianceCard").Single(); c.AddAfterSelf(new XElement(c)); },
+            "layout check rejects duplicate ReBAR cards");
+        RejectLayout(d => Section(d, "1").Single().SetAttributeValue(owner, "{Binding ElementName=OtherWorkspace}"),
+            "layout check rejects an unrelated picker with the same driver pane index");
+        RejectLayout(d => BoundRows(d).Single().Attribute("ItemsSource")!.Remove(),
+            "layout check rejects an unbound game editor even when both pane headings remain");
         var cardXaml = XDocument.Load(Path.Combine(root, "src/DeltaNFD/Controls/NvRebarComplianceCard.xaml"));
         check(cardXaml.Descendants().Any(e => (string?)e.Attribute("Text") == "ReBAR 硬件条件")
             && cardXaml.Descendants().Any(e => (string?)e.Attribute("AutomationProperties.LiveSetting") == "Polite")
