@@ -81,8 +81,13 @@ internal static class FrameDisplayChecks
 
         var changedBeforeConfirmation = session.Handle("apply 1440 1080");
         display.Current = display.Current with { Stretched = false };
-        Check(!session.Handle($"keep {changedBeforeConfirmation.Deadline}").Success && display.Current == Original,
-            "changes between preview and confirmation must be revalidated");
+        var external = display.Current;
+        var writes = display.Writes;
+        var conflict = session.Handle($"keep {changedBeforeConfirmation.Deadline}");
+        Check(!conflict.Success && conflict.State == FrameDisplayState.RestorePending && conflict.ReviewToken.Length != 0
+            && display.Current == external && display.Writes == writes, "foreign display changes must not be overwritten by a late confirmation");
+        display.Current = Original; // The operator restored the original display in Windows, not the worker.
+        Check(session.Handle("restore").Success && display.Writes == writes, "acknowledging an already-restored mode must not write");
         var cancelled = session.Handle("apply 1440 1080");
         Check(session.Handle($"cancel {cancelled.Deadline}").Success && display.Current == Original,
             "explicit rejection restores the original mode");

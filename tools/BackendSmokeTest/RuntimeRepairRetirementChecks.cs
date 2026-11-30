@@ -60,9 +60,9 @@ internal static class RuntimeRepairRetirementChecks
             }
             Check(File.Exists(Path.Combine(root, "Views", "RuntimePage.xbf")), "protection page missing from delivered layout");
             var directX = Path.Combine(root, "Assets", "DirectXRepair");
-            Check(Directory.Exists(directX) && Directory.GetFiles(directX, "*", SearchOption.AllDirectories).Length == 182
-                && Directory.GetFiles(directX, "*", SearchOption.AllDirectories).All(p => Path.GetExtension(p).Equals(".dll", StringComparison.OrdinalIgnoreCase)),
-                "new fixed-list non-C++ payload contains only 182 DLLs, no retired third-party executable");
+            Check(!Directory.Exists(directX) && !File.Exists(directX), "standalone Microsoft DirectX repair files are not distributed");
+            foreach (var name in new[] { "DirectXMediaImport.exe", "directx-payload-manifest.json", "DirectXMediaImport.md" })
+                Check(File.Exists(Path.Combine(root, "Tools", name)), "public layout is missing the offline import tool, catalog or guide: " + name);
         }
         Console.WriteLine($"Legacy runtime repair retirement: {count} checks passed. New VC14 workflow is separate; no system changes.");
     }

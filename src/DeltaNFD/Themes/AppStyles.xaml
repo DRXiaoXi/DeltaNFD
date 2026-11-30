@@ -32,26 +32,26 @@
     <!-- 说明文字（比正文弱一档，用于"为什么/会怎样"） -->
     <Style x:Key="NoteStyle" TargetType="TextBlock">
         <Setter Property="FontSize" Value="13"/>
-        <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}"/>
+        <Setter Property="Foreground" Value="{ThemeResource DeskP2MutedBrush}"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
         <Setter Property="LineHeight" Value="19"/>
     </Style>
     <!-- 脚注 / 状态读数（再弱一档） -->
     <Style x:Key="CaptionStyle" TargetType="TextBlock">
         <Setter Property="FontSize" Value="12"/>
-        <Setter Property="Foreground" Value="{ThemeResource TextFillColorTertiaryBrush}"/>
+        <Setter Property="Foreground" Value="{ThemeResource DeskP2MutedBrush}"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
         <Setter Property="LineHeight" Value="17"/>
     </Style>
     <!-- 一句话风险提示（仍直接可见） -->
     <Style x:Key="WarningTextStyle" TargetType="TextBlock">
         <Setter Property="FontSize" Value="13"/>
-        <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCautionBrush}"/>
+        <Setter Property="Foreground" Value="{ThemeResource DeskP2CautionBrush}"/>
         <Setter Property="TextWrapping" Value="Wrap"/>
         <Setter Property="LineHeight" Value="19"/>
     </Style>
     <Style x:Key="CriticalTextStyle" TargetType="TextBlock" BasedOn="{StaticResource WarningTextStyle}">
-        <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}"/>
+        <Setter Property="Foreground" Value="{ThemeResource DeskP2CriticalBrush}"/>
     </Style>
     <!-- 数值 / 读数（等宽数字，防止跳动） -->
     <Style x:Key="MetricStyle" TargetType="TextBlock">
@@ -78,7 +78,7 @@
         <Setter Property="VerticalAlignment" Value="Center"/>
     </Style>
     <Style x:Key="DangerButtonStyle" TargetType="Button" BasedOn="{StaticResource SecondaryButtonStyle}">
-        <Setter Property="Foreground" Value="{ThemeResource SystemFillColorCriticalBrush}"/>
+        <Setter Property="Foreground" Value="{ThemeResource DeskP2CriticalBrush}"/>
     </Style>
     <!-- 主操作按钮（强调色实心 + 已有指针态动画） -->
     <!-- 危险操作（恢复、卸载、强制） -->
@@ -96,7 +96,7 @@
     <Style x:Key="PageHeaderChevronStyle" TargetType="TextBlock">
         <Setter Property="FontSize" Value="18"/>
         <Setter Property="FontWeight" Value="SemiBold"/>
-        <Setter Property="Opacity" Value="0.72"/>
+        <Setter Property="Foreground" Value="{ThemeResource DeskP2MutedBrush}"/>
         <Setter Property="Margin" Value="0,0,2,0"/>
     </Style>
     <!-- ============================ 功能磁贴 ============================ -->
@@ -107,16 +107,16 @@
     <Style x:Key="FeatureTileGridStyle" TargetType="Grid">
         <Setter Property="Padding" Value="16,12"/>
         <Setter Property="CornerRadius" Value="8"/>
-        <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
-        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+        <Setter Property="Background" Value="{ThemeResource DeskP2CardBrush}"/>
+        <Setter Property="BorderBrush" Value="{ThemeResource DeskP2StrokeBrush}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="ColumnSpacing" Value="16"/>
     </Style>
     <Style x:Key="FeatureTilePanelStyle" TargetType="StackPanel">
         <Setter Property="Padding" Value="16,12"/>
         <Setter Property="CornerRadius" Value="8"/>
-        <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}"/>
-        <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}"/>
+        <Setter Property="Background" Value="{ThemeResource DeskP2CardBrush}"/>
+        <Setter Property="BorderBrush" Value="{ThemeResource DeskP2StrokeBrush}"/>
         <Setter Property="BorderThickness" Value="1"/>
         <Setter Property="Spacing" Value="4"/>
     </Style>
@@ -124,7 +124,7 @@
     <!-- 卡片内的小分隔线 -->
     <Style x:Key="DividerStyle" TargetType="Border">
         <Setter Property="Height" Value="1"/>
-        <Setter Property="Background" Value="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+        <Setter Property="Background" Value="{ThemeResource DeskP2StrokeBrush}"/>
         <Setter Property="Margin" Value="0,2"/>
     </Style>
 </ResourceDictionary>

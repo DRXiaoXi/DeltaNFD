@@ -1,0 +1,8 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings><LangVersion>latest</LangVersion></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/DeltaNFD/Services/ColorDisplay*.cs;../../src/DeltaNFD/Services/ColorFollowStore.cs;../../src/DeltaNFD/Services/DisplayOutputGate.cs;../../src/DeltaNFD/Services/Backends/BackendOperationGate.cs" />
+    <Compile Include="../../src/DeltaNFD/Services/FrameDisplayFollowSummary.cs;../../src/DeltaNFD/DisplayTools/ScreenPreferences.cs;../../src/DeltaNFD.Shared/Services/BackendEvidenceFiles.cs" />
+    <Compile Include="../../src/DeltaNFD/DisplayNative/SdrColorLease.cs;../../src/DeltaNFD/DisplayNative/SdrJournal.cs;../../src/DeltaNFD.Contracts/Operations.cs" />
+  </ItemGroup>
+</Project>

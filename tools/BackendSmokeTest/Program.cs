@@ -1,4 +1,7 @@
 using DeltaNFD.Services;
+if (args is ["--tool-studio-catalog-checks"]) { try { ToolStudioChecks.Catalog(); } catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; } return; }
+if (args is ["--player-desk-appearance-checks"]) { try { PlayerDeskPaletteChecks.Run(); PlayerDeskAppearanceWiringChecks.Run(); } catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; } return; }
+if (args is ["--player-desk-checks"]) { try { PlayerDeskChecks.Run(); } catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; } return; }
 if (args is ["--rtss-discovery-readonly"]) { try { RtssInstallerChecks.RunReadOnlyDiscovery(); } catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; } return; }
 if (args is ["--rtss-installer-checks"]) { try { RtssInstallerChecks.Run(); } catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; } return; }
 if (args is ["--rtss-background-checks"]) { try { await RtssBackgroundChecks.RunAsync(); } catch (Exception ex) { Console.Error.WriteLine(ex); Environment.ExitCode = 1; } return; }

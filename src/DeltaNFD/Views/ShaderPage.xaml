@@ -1,155 +1,141 @@
-<Page xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:ui="using:DeltaNFD.Controls" x:Class="DeltaNFD.Views.ShaderPage">
+<Page xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:ui="using:DeltaNFD.Controls"
+      x:Class="DeltaNFD.Views.ShaderPage" Background="Transparent" Foreground="{ThemeResource DeskP2TextBrush}">
+    <Page.Resources>
+        <DataTemplate x:Key="ShaderWrappingText"><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate>
+    </Page.Resources>
     <ScrollViewer HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
         <Grid HorizontalAlignment="Stretch">
-        <StackPanel MaxWidth="1440" Padding="28,20,28,32" Spacing="12">
-            <StackPanel Spacing="4">
-                <ui:PageHeader Title="着色器维护"/>
-                <TextBlock Text="检查驱动与缓存状态，按需清理缓存并重新预热。" Style="{StaticResource NoteStyle}"/>
-                <Button Content="查看游戏版本与更新维护指引" Click="OpenVersionGuide_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+            <StackPanel MaxWidth="1200" Padding="20,18,20,32" Spacing="14">
+                <ui:PageHeader Title="着色器维护" SectionLabel="游戏维护 · 缓存工作站"
+                               Summary="先看检测结果。只想学习预热时，切换指引即可，不必清理任何缓存。"/>
+                <ui:DeskSectionPicker x:Name="ShaderSections" Labels="状态诊断|预热指引|缓存维护" AutomationProperties.Name="着色器任务"/>
+                <ui:GpuShaderGuidanceBar MaintenanceMode="True"/>
+
+                <!-- No section owns a running operation, a driver/cache warning, or the ongoing ASD controls. -->
+                <Border x:Name="ShaderMonitor" Background="{ThemeResource DeskP2InsetBrush}" BorderBrush="{ThemeResource DeskP2AccentBrush}"
+                        BorderThickness="3,0,0,0" CornerRadius="5" Padding="12,9">
+                    <StackPanel Spacing="5">
+                        <Grid ColumnSpacing="8">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <TextBlock Text="状态监视" Style="{StaticResource H3Style}" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level2"/>
+                            <Button Grid.Column="1" Content="重新检测" IsEnabled="{x:Bind ViewModel.CanRefresh, Mode=OneWay}" Click="RefreshButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                        </Grid>
+                        <Grid RowSpacing="6" ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="710" ui:AdaptiveColumns.LeftWeight="1" ui:AdaptiveColumns.RightWeight="1">
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <InfoBar IsOpen="True" IsClosable="False" Title="N 卡驱动体检" Severity="{x:Bind ViewModel.DriverAdviceSeverity, Mode=OneWay}" Message="{x:Bind ViewModel.DriverAdvice, Mode=OneWay}"/>
+                            <InfoBar Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" Title="手动 ASD 判定" IsOpen="True" IsClosable="False" Severity="{x:Bind ViewModel.ManualAsdSeverity, Mode=OneWay}" Message="{x:Bind ViewModel.ManualAsdText, Mode=OneWay}" AutomationProperties.LiveSetting="Polite"/>
+                        </Grid>
+                        <InfoBar IsOpen="{x:Bind ViewModel.ShaderCacheNonDefault, Mode=OneWay}" Visibility="{x:Bind ViewModel.ShaderCacheNonDefault, Mode=OneWay}" Severity="Error" IsClosable="False" Title="着色器缓存大小非默认：请改回驱动默认，避免三角洲抽帧" Message="{x:Bind ViewModel.ShaderCacheAdvice, Mode=OneWay}" AutomationProperties.LiveSetting="Polite"/>
+                        <InfoBar IsOpen="{x:Bind ViewModel.ShaderCacheCheckFailed, Mode=OneWay}" Visibility="{x:Bind ViewModel.ShaderCacheCheckFailed, Mode=OneWay}" Severity="Warning" IsClosable="False" Title="着色器缓存大小无法确认" Message="{x:Bind ViewModel.ShaderCacheAdvice, Mode=OneWay}"/>
+                        <ui:DeskFlowPanel Spacing="8" RowSpacing="5">
+                            <Button Content="预热完成" Visibility="{x:Bind ViewModel.CanFinishManualAsd, Mode=OneWay}" IsEnabled="{x:Bind ViewModel.CanFinishManualAsd, Mode=OneWay}" Click="FinishManualAsd_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                            <Button Content="取消判定" Visibility="{x:Bind ViewModel.CanCancelManualAsd, Mode=OneWay}" IsEnabled="{x:Bind ViewModel.CanCancelManualAsd, Mode=OneWay}" Click="CancelManualAsd_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                            <ProgressRing Width="19" Height="19" VerticalAlignment="Center" Visibility="{x:Bind ViewModel.ManualAsdBusy, Mode=OneWay}" IsActive="{x:Bind ViewModel.ManualAsdBusy, Mode=OneWay}" AutomationProperties.Name="手动判定进度"/>
+                            <TextBlock Text="正在处理手动判定…" Visibility="{x:Bind ViewModel.ManualAsdBusy, Mode=OneWay}" Style="{StaticResource NoteStyle}"/>
+                            <ProgressRing Width="19" Height="19" VerticalAlignment="Center" Visibility="{x:Bind ViewModel.DiagBusy, Mode=OneWay}" IsActive="{x:Bind ViewModel.DiagBusy, Mode=OneWay}" Foreground="{ThemeResource DeskP2AccentBrush}" AutomationProperties.Name="健康检测进度"/>
+                            <TextBlock Text="正在检测缓存结构…" Visibility="{x:Bind ViewModel.DiagBusy, Mode=OneWay}" Style="{StaticResource NoteStyle}"/>
+                            <ProgressRing Width="19" Height="19" VerticalAlignment="Center" Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay}" IsActive="{x:Bind ViewModel.IsBusy, Mode=OneWay}" Foreground="{ThemeResource DeskP2AccentBrush}" AutomationProperties.Name="游戏缓存处理进度"/>
+                            <TextBlock Text="正在读取驱动与缓存状态…" Visibility="{x:Bind ViewModel.IsBusy, Mode=OneWay}" Style="{StaticResource NoteStyle}"/>
+                            <TextBlock Text="正在清理本次范围内的游戏缓存…" Visibility="{x:Bind ViewModel.IsClearing, Mode=OneWay}" Style="{StaticResource NoteStyle}"/>
+                            <ProgressRing Width="19" Height="19" VerticalAlignment="Center" Visibility="{x:Bind ViewModel.IsCleaningSystem, Mode=OneWay}" IsActive="{x:Bind ViewModel.IsCleaningSystem, Mode=OneWay}" Foreground="{ThemeResource DeskP2AccentBrush}" AutomationProperties.Name="系统缓存处理进度"/>
+                            <TextBlock Text="正在处理系统共享缓存…" Visibility="{x:Bind ViewModel.IsCleaningSystem, Mode=OneWay}" Style="{StaticResource NoteStyle}"/>
+                        </ui:DeskFlowPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- One work surface: choosing a task only switches visibility of its existing children. -->
+                <Border Padding="16" Background="{ThemeResource DeskP2CardBrush}" BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="1" CornerRadius="10">
+                    <Grid>
+                        <StackPanel x:Name="ShaderDiagnosisSection" ui:DeskSectionPicker.Index="0" ui:DeskSectionPicker.Owner="{Binding ElementName=ShaderSections}" Spacing="12">
+                            <StackPanel Spacing="3">
+                                <TextBlock Text="缓存诊断报告" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"/>
+                                <TextBlock Text="普通检测只读取缓存，不清理文件，也不判定 ASD。多个安装目录可分别选择。" Style="{StaticResource NoteStyle}"/>
+                            </StackPanel>
+                            <Grid RowSpacing="12" ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="700" ui:AdaptiveColumns.LeftWeight="3" ui:AdaptiveColumns.RightWeight="2">
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <StackPanel Spacing="7">
+                                    <TextBlock Text="着色器健康检测" Style="{StaticResource H3Style}" AutomationProperties.HeadingLevel="Level3" ui:HelpTip.Text="检查 PSOCache 版本残留。NVIDIA 621 及以上只需一个≥256MB NVPH和另一个非0KB NVPH即可合格，允许额外中间文件；普通检测不判断ASD。较早驱动保留原容量规则。ASD请使用「缓存维护」中的手动判定。"/>
+                                    <TextBlock Text="检测 PSOCache 版本残留；N 卡按驱动版本检查 NVPH 数量与大小。" Style="{StaticResource CardDescStyle}"/>
+                                    <Border Background="{ThemeResource DeskP2InsetBrush}" CornerRadius="6" Padding="12">
+                                        <TextBlock Text="{x:Bind ViewModel.DiagText, Mode=OneWay}" Foreground="{x:Bind DiagnosisBrush(ViewModel.DiagLevel), Mode=OneWay}" Style="{StaticResource BodyStyle}" TextWrapping="Wrap" FontFamily="Consolas" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
+                                    </Border>
+                                    <Button Content="{x:Bind ViewModel.DiagButtonText, Mode=OneWay}" IsEnabled="{x:Bind ViewModel.CanDiagnose, Mode=OneWay}" Click="DiagnoseButton_Click" Style="{StaticResource SecondaryButtonStyle}" ContentTemplate="{StaticResource ShaderWrappingText}" HorizontalAlignment="Left"/>
+                                </StackPanel>
+                                <StackPanel x:Name="ShaderRepairModule" Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" Spacing="7">
+                                    <TextBlock Text="着色器缓存大小" Style="{StaticResource H3Style}" AutomationProperties.HeadingLevel="Level3" ui:HelpTip.Text="先核对全局及三角洲的缓存大小状态，再按需进入修复与预热页。进入页面只读取状态；改大小、恢复默认和清理缓存仍需分别确认。"/>
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="全局设置" Style="{StaticResource CaptionStyle}"/>
+                                        <TextBlock Text="{x:Bind ViewModel.ShaderCacheGlobalText, Mode=OneWay}" Style="{StaticResource BodyStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
+                                    </StackPanel>
+                                    <Border Style="{StaticResource DividerStyle}"/>
+                                    <StackPanel Spacing="2">
+                                        <TextBlock Text="三角洲程序设置" Style="{StaticResource CaptionStyle}"/>
+                                        <TextBlock Text="{x:Bind ViewModel.ShaderCacheGameText, Mode=OneWay}" Style="{StaticResource BodyStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
+                                    </StackPanel>
+                                    <Button Content="打开缓存修复与预热" Click="OpenShaderRecovery_Click" Style="{StaticResource SecondaryButtonStyle}" HorizontalAlignment="Left"/>
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+
+                        <StackPanel x:Name="ShaderWarmupSection" ui:DeskSectionPicker.Index="1" ui:DeskSectionPicker.Owner="{Binding ElementName=ShaderSections}" Spacing="12">
+                            <TextBlock Text="完整预热启动指令" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"/>
+                            <TextBlock Text="将指令填入三角洲启动器的「启动命令行」，在重新预热着色器时要求完整预热。" Style="{StaticResource BodyStyle}"/>
+                            <Grid RowSpacing="12" ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="700" ui:AdaptiveColumns.LeftWeight="1" ui:AdaptiveColumns.RightWeight="1">
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="1. 复制指令；打开启动器设置，找到「启动命令行」（见图示）。" Style="{StaticResource BodyStyle}"/>
+                                    <TextBox Text="{x:Bind WarmupLaunchArgument}" IsReadOnly="True" FontFamily="Consolas" AutomationProperties.Name="完整预热启动指令，可选择复制"/>
+                                    <Button Content="复制启动指令" Click="CopyWarmupArgument_Click" Style="{StaticResource SecondaryButtonStyle}" HorizontalAlignment="Left"/>
+                                    <TextBlock x:Name="WarmupCopyStatus" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                                    <TextBlock Text="2. 粘贴后保存，再启动游戏；已有其他参数时用空格分隔并保留原参数。" Style="{StaticResource BodyStyle}"/>
+                                    <TextBlock Text="完整预热可能耗时更久，请等待进度完成。" Style="{StaticResource NoteStyle}"/>
+                                </StackPanel>
+                                <StackPanel Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" Spacing="8">
+                                    <TextBlock Text="按你的启动器查看图示" Style="{StaticResource H3Style}"/>
+                                    <Expander Header="操作图示一：助手设置 → 启动命令行" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                        <Image Source="ms-appx:///Assets/ShaderGuide/assistant-launch-options.png" Stretch="Uniform" MaxWidth="850" AutomationProperties.Name="助手设置示例：左侧点击启动命令行，在上方输入框粘贴完整预热指令"/>
+                                    </Expander>
+                                    <Expander Header="操作图示二：启动器设置 → 启动命令行" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                        <Image Source="ms-appx:///Assets/ShaderGuide/launcher-launch-options.png" Stretch="Uniform" MaxWidth="800" AutomationProperties.Name="启动器设置示例：左侧点击启动命令行，在上方输入框粘贴完整预热指令"/>
+                                    </Expander>
+                                    <Button Content="查看游戏版本与更新维护指引" Click="OpenVersionGuide_Click" Style="{StaticResource SecondaryButtonStyle}" HorizontalAlignment="Left" ContentTemplate="{StaticResource ShaderWrappingText}"/>
+                                </StackPanel>
+                            </Grid>
+                        </StackPanel>
+
+                        <StackPanel x:Name="ShaderMaintenanceSection" ui:DeskSectionPicker.Index="2" ui:DeskSectionPicker.Owner="{Binding ElementName=ShaderSections}" Spacing="12">
+                            <TextBlock Text="需要清理时，先核对范围" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2" ui:HelpTip.Text="PSOCache 是三角洲的着色器管线缓存。需完全退出游戏后再清理；清除后首次进入游戏会重新编译，可能暂时卡顿。缓存异常请按检测结果处理，不单凭驱动系列归因。低于 576.88 的驱动请先升级，再按需清理和预热。工具不能确认游戏内预热是否完成。"/>
+                            <TextBlock Text="需完全退出游戏后再清理；清除后首局会重新编译着色器，可能短暂卡顿。" Style="{StaticResource WarningTextStyle}"/>
+                            <Grid RowSpacing="12" ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="700" ui:AdaptiveColumns.LeftWeight="1" ui:AdaptiveColumns.RightWeight="1">
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <StackPanel Spacing="7">
+                                    <TextBlock Text="PSOCache 旧着色器文件" Style="{StaticResource H3Style}" AutomationProperties.HeadingLevel="Level3"/>
+                                    <TextBlock Text="单个目录只清游戏缓存；选全部时，请留意确认框列出的共享缓存。" Style="{StaticResource NoteStyle}"/>
+                                    <TextBlock Text="{x:Bind ViewModel.CacheText, Mode=OneWay}" Style="{StaticResource BodyStyle}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                                    <Button Style="{StaticResource DangerButtonStyle}" Content="{x:Bind ViewModel.ClearButtonText, Mode=OneWay}" IsEnabled="{x:Bind ViewModel.ClearEnabled, Mode=OneWay}" Click="ClearButton_Click" ContentTemplate="{StaticResource ShaderWrappingText}" HorizontalAlignment="Left"/>
+                                </StackPanel>
+                                <StackPanel Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" Spacing="7">
+                                    <TextBlock Text="系统级着色器缓存" Style="{StaticResource H3Style}" AutomationProperties.HeadingLevel="Level3" ui:HelpTip.Text="清理 Windows / 显卡驱动的系统着色器缓存（%LocalAppData% 下的 D3DSCache、NVIDIA DXCache+GLCache、AMD DxCache+DxcCache+GLCache、Intel ShaderCache，存在时清理），不含游戏目录内的 PSOCache。链接/重解析项会跳过并报告；清理后游戏首次启动会重新编译着色器。"/>
+                                    <TextBlock Text="这是 Windows 和显卡驱动的共享缓存；其他游戏也可能重新编译。" Style="{StaticResource NoteStyle}"/>
+                                    <TextBlock Text="{x:Bind ViewModel.SysCacheText, Mode=OneWay}" TextWrapping="Wrap" Style="{StaticResource BodyStyle}" AutomationProperties.LiveSetting="Polite"/>
+                                    <Button Style="{StaticResource DangerButtonStyle}" Content="{x:Bind ViewModel.CleanSystemButtonText, Mode=OneWay}" IsEnabled="{x:Bind ViewModel.CanCleanSystem, Mode=OneWay}" Click="CleanSystemButton_Click" ContentTemplate="{StaticResource ShaderWrappingText}" HorizontalAlignment="Left"/>
+                                </StackPanel>
+                            </Grid>
+                            <Border Style="{StaticResource DividerStyle}"/>
+                            <TextBlock Text="手动 ASD 判定 · NVIDIA 621 及以上" Style="{StaticResource H3Style}" AutomationProperties.HeadingLevel="Level3"/>
+                            <TextBlock Text="D3DSCache 为系统共享缓存；判定期间请关闭其他图形应用。" Style="{StaticResource NoteStyle}" ui:HelpTip.Text="按本次清理后出现大于100MB的文件判定，不限制扩展名；该容量规则不能单独证明文件归属，其他应用可能影响结果。"/>
+                            <Expander Header="开始一次新的手动判定" IsExpanded="False" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="1. 开始判定并清理缓存 → 2. 进入游戏完成预热 → 3. 返回点击“预热完成”。" Style="{StaticResource BodyStyle}"/>
+                                    <TextBlock Text="开始会清理游戏和系统共享缓存，删除无法撤销。" Style="{StaticResource WarningTextStyle}"/>
+                                    <Button Content="开始判定（清理缓存）" IsEnabled="{x:Bind ViewModel.CanStartManualAsd, Mode=OneWay}" Click="StartManualAsd_Click" Style="{StaticResource DangerButtonStyle}" HorizontalAlignment="Left"/>
+                                </StackPanel>
+                            </Expander>
+                        </StackPanel>
+                    </Grid>
+                </Border>
             </StackPanel>
-            <ui:GpuShaderGuidanceBar MaintenanceMode="True"/>
-            <Border Style="{StaticResource FeatureCardBorderStyle}">
-                <StackPanel Spacing="12">
-                    <TextBlock Text="完整预热启动指令" Style="{StaticResource H2Style}"/>
-                    <TextBlock Text="将指令填入三角洲启动器的「启动命令行」，在重新预热着色器时要求完整预热。" Style="{StaticResource BodyStyle}" TextWrapping="Wrap"/>
-                    <TextBlock Text="完整预热可能耗时更久，请等待进度完成。" Style="{StaticResource NoteStyle}"/>
-                    <TextBox Text="{x:Bind WarmupLaunchArgument}" IsReadOnly="True" FontFamily="Consolas" AutomationProperties.Name="完整预热启动指令，可选择复制"/>
-                    <Button Content="复制启动指令" Click="CopyWarmupArgument_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                    <TextBlock x:Name="WarmupCopyStatus" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-                    <TextBlock Text="1. 复制指令；打开启动器设置，找到「启动命令行」（见下方图示）。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
-                    <TextBlock Text="2. 粘贴后保存，再启动游戏；已有其他参数时用空格分隔并保留原参数。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
-                    <Expander Header="操作图示一：助手设置 → 启动命令行" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-                        <Image Source="ms-appx:///Assets/ShaderGuide/assistant-launch-options.png" Stretch="Uniform" MaxWidth="850" AutomationProperties.Name="助手设置示例：左侧点击启动命令行，在上方输入框粘贴完整预热指令"/>
-                    </Expander>
-                    <Expander Header="操作图示二：启动器设置 → 启动命令行" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-                        <Image Source="ms-appx:///Assets/ShaderGuide/launcher-launch-options.png" Stretch="Uniform" MaxWidth="800" AutomationProperties.Name="启动器设置示例：左侧点击启动命令行，在上方输入框粘贴完整预热指令"/>
-                    </Expander>
-                </StackPanel>
-            </Border>
-            <!-- N 卡驱动体检 -->
-            <Grid RowSpacing="12" ColumnSpacing="12" ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="900" ui:AdaptiveColumns.LeftWeight="1" ui:AdaptiveColumns.RightWeight="1">
-                <Border Style="{StaticResource FeatureCardBorderStyle}" ui:AdaptiveColumns.WideRow="0" ui:AdaptiveColumns.WideColumn="0" ui:AdaptiveColumns.WideSpan="1">
-                    <Grid ColumnSpacing="16" RowSpacing="10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="Auto"/>
-                        </Grid.RowDefinitions>
-                        <StackPanel Spacing="4" Grid.Row="0">
-                            <TextBlock Text="N 卡驱动体检" Style="{StaticResource H2Style}"/>
-                            <InfoBar IsOpen="True" IsClosable="False" Severity="{x:Bind ViewModel.DriverAdviceSeverity, Mode=OneWay}" Message="{x:Bind ViewModel.DriverAdvice, Mode=OneWay}"/>
-                        </StackPanel>
-                        <Button Content="重新检测" VerticalAlignment="Center" IsEnabled="{x:Bind ViewModel.CanRefresh, Mode=OneWay}" Click="RefreshButton_Click" Style="{StaticResource SecondaryButtonStyle}" Grid.Row="1"/>
-                    </Grid>
-                </Border>
-                <Border Style="{StaticResource FeatureCardBorderStyle}" ui:AdaptiveColumns.WideRow="1" ui:AdaptiveColumns.WideColumn="0" ui:AdaptiveColumns.WideSpan="2">
-                    <StackPanel Spacing="10">
-                        <Grid ColumnSpacing="16">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Spacing="4">
-                                <TextBlock Text="PSOCache 旧着色器文件" Style="{StaticResource SectionTitleStyle}"/>
-                                <TextBlock Text="{x:Bind ViewModel.CacheText, Mode=OneWay}" Style="{StaticResource BodyStyle}" TextWrapping="Wrap"/>
-                            </StackPanel>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                                <ProgressRing Width="24" Height="24" IsActive="{x:Bind ViewModel.IsBusy, Mode=OneWay}" Foreground="{StaticResource AppAccentBrush}"/>
-                                <Button Style="{StaticResource DangerButtonStyle}" Content="{x:Bind ViewModel.ClearButtonText, Mode=OneWay}" IsEnabled="{x:Bind ViewModel.ClearEnabled, Mode=OneWay}" Click="ClearButton_Click"/>
-                            </StackPanel>
-                        </Grid>
-                    </StackPanel>
-                </Border>
-                <Border Style="{StaticResource FeatureCardBorderStyle}" ui:AdaptiveColumns.WideRow="0" ui:AdaptiveColumns.WideColumn="1" ui:AdaptiveColumns.WideSpan="1">
-                    <Grid ColumnSpacing="16" RowSpacing="10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="Auto"/>
-                        </Grid.RowDefinitions>
-                        <StackPanel Spacing="4" Grid.Row="0">
-                            <TextBlock Text="系统级着色器缓存" Style="{StaticResource H2Style}" ui:HelpTip.Text="清理 Windows / 显卡驱动的系统着色器缓存（%LocalAppData% 下的 D3DSCache、NVIDIA DXCache+GLCache、AMD DxCache+DxcCache+GLCache、Intel ShaderCache，存在时清理），不含游戏目录内的 PSOCache。链接/重解析项会跳过并报告；清理后游戏首次启动会重新编译着色器。"/>
-                            <TextBlock Style="{StaticResource CardDescStyle}" TextWrapping="Wrap" Text="清理 Windows 与显卡驱动的系统着色器缓存。"/>
-                            <TextBlock Text="{x:Bind ViewModel.SysCacheText, Mode=OneWay}" TextWrapping="Wrap" Style="{StaticResource CaptionStyle}"/>
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center" Grid.Row="1">
-                            <ProgressRing Width="24" Height="24" IsActive="{x:Bind ViewModel.IsCleaningSystem, Mode=OneWay}" Foreground="{StaticResource AppAccentBrush}"/>
-                            <Button Style="{StaticResource DangerButtonStyle}" Content="{x:Bind ViewModel.CleanSystemButtonText, Mode=OneWay}" IsEnabled="{x:Bind ViewModel.CanCleanSystem, Mode=OneWay}" Click="CleanSystemButton_Click"/>
-                        </StackPanel>
-                    </Grid>
-                </Border>
-                <Border Style="{StaticResource FeatureCardBorderStyle}" ui:AdaptiveColumns.WideRow="2" ui:AdaptiveColumns.WideColumn="0" ui:AdaptiveColumns.WideSpan="2">
-                    <StackPanel Spacing="10">
-                        <Grid ColumnSpacing="16">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Spacing="4">
-                            <TextBlock Text="着色器健康检测" Style="{StaticResource H2Style}" ui:HelpTip.Text="检查 PSOCache 版本残留。NVIDIA 621 及以上只需一个≥256MB NVPH和另一个非0KB NVPH即可合格，允许额外中间文件；普通检测不判断ASD。较早驱动保留原容量规则。ASD请使用下方手动判定。"/>
-                                <TextBlock Style="{StaticResource CardDescStyle}" TextWrapping="Wrap" Text="检测 PSOCache 版本残留；N 卡按驱动版本检查 NVPH 数量与大小。"/>
-                            </StackPanel>
-                            <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
-                                <ProgressRing Width="24" Height="24" IsActive="{x:Bind ViewModel.DiagBusy, Mode=OneWay}" Foreground="{StaticResource AppAccentBrush}"/>
-                                <Button Content="{x:Bind ViewModel.DiagButtonText, Mode=OneWay}" IsEnabled="{x:Bind ViewModel.CanDiagnose, Mode=OneWay}" Click="DiagnoseButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                            </StackPanel>
-                        </Grid>
-                        <TextBlock Text="{x:Bind ViewModel.DiagText, Mode=OneWay}" Foreground="{x:Bind DiagnosisBrush(ViewModel.DiagLevel), Mode=OneWay}" Style="{StaticResource BodyStyle}" TextWrapping="Wrap" FontFamily="Consolas" AutomationProperties.LiveSetting="Polite"/>
-                    </StackPanel>
-                </Border>
-            </Grid>
-            <Border Style="{StaticResource FeatureCardBorderStyle}">
-                <StackPanel Spacing="10">
-                    <TextBlock Text="手动 ASD 判定 · NVIDIA 621 及以上" Style="{StaticResource H2Style}"/>
-                    <TextBlock Text="1. 开始判定并清理缓存 → 2. 进入游戏完成预热 → 3. 返回点击“预热完成”。" Style="{StaticResource BodyStyle}" TextWrapping="Wrap"/>
-                    <TextBlock Text="D3DSCache 为系统共享缓存；判定期间请关闭其他图形应用。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap" ui:HelpTip.Text="按本次清理后出现大于100MB的文件判定，不限制扩展名；该容量规则不能单独证明文件归属，其他应用可能影响结果。"/>
-                    <InfoBar IsOpen="True" IsClosable="False" Severity="{x:Bind ViewModel.ManualAsdSeverity, Mode=OneWay}" Message="{x:Bind ViewModel.ManualAsdText, Mode=OneWay}" AutomationProperties.LiveSetting="Polite"/>
-                    <ProgressRing Width="24" Height="24" HorizontalAlignment="Left" IsActive="{x:Bind ViewModel.ManualAsdBusy, Mode=OneWay}"/>
-                    <Button Content="开始判定（清理缓存）" IsEnabled="{x:Bind ViewModel.CanStartManualAsd, Mode=OneWay}" Click="StartManualAsd_Click" Style="{StaticResource DangerButtonStyle}"/>
-                    <Button Content="预热完成" IsEnabled="{x:Bind ViewModel.CanFinishManualAsd, Mode=OneWay}" Click="FinishManualAsd_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                    <Button Content="取消判定" IsEnabled="{x:Bind ViewModel.CanCancelManualAsd, Mode=OneWay}" Click="CancelManualAsd_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                </StackPanel>
-            </Border>
-            <!-- 着色器缓存状态与修复入口集中展示；本卡仅查询，不写入驱动。 -->
-            <Border x:Name="ShaderRepairModule" Style="{StaticResource FeatureCardBorderStyle}">
-                <StackPanel Spacing="12">
-                    <TextBlock Text="着色器修复" Style="{StaticResource H2Style}" ui:HelpTip.Text="先核对全局及三角洲的缓存大小状态，再按需进入修复与预热页。进入页面只读取状态；改大小、恢复默认和清理缓存仍需分别确认。"/>
-                    <TextBlock Text="着色器缓存大小" Style="{StaticResource H3Style}"/>
-                    <Grid RowSpacing="12" ColumnSpacing="12" ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="900" ui:AdaptiveColumns.LeftWeight="1" ui:AdaptiveColumns.RightWeight="1">
-                        <Border Style="{StaticResource FeatureCardBorderStyle}" ui:AdaptiveColumns.WideRow="0" ui:AdaptiveColumns.WideColumn="0" ui:AdaptiveColumns.WideSpan="1">
-                            <StackPanel Spacing="6">
-                                <TextBlock Text="全局设置" Style="{StaticResource H3Style}"/>
-                                <TextBlock Text="{x:Bind ViewModel.ShaderCacheGlobalText, Mode=OneWay}" Style="{StaticResource BodyStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
-                            </StackPanel>
-                        </Border>
-                        <Border Style="{StaticResource FeatureCardBorderStyle}" ui:AdaptiveColumns.WideRow="0" ui:AdaptiveColumns.WideColumn="1" ui:AdaptiveColumns.WideSpan="1">
-                            <StackPanel Spacing="6">
-                                <TextBlock Text="三角洲程序设置" Style="{StaticResource H3Style}"/>
-                                <TextBlock Text="{x:Bind ViewModel.ShaderCacheGameText, Mode=OneWay}" Style="{StaticResource BodyStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
-                            </StackPanel>
-                        </Border>
-                    </Grid>
-                    <InfoBar IsOpen="{x:Bind ViewModel.ShaderCacheNonDefault, Mode=OneWay}" Severity="Error" IsClosable="False" Title="着色器缓存大小非默认：请改回驱动默认，避免三角洲抽帧" Message="{x:Bind ViewModel.ShaderCacheAdvice, Mode=OneWay}" AutomationProperties.LiveSetting="Polite">
-                    </InfoBar>
-                    <InfoBar IsOpen="{x:Bind ViewModel.ShaderCacheCheckFailed, Mode=OneWay}" Severity="Warning" IsClosable="False" Title="着色器缓存大小无法确认" Message="{x:Bind ViewModel.ShaderCacheAdvice, Mode=OneWay}">
-                    </InfoBar>
-                    <Button Content="打开缓存修复与预热" Click="OpenShaderRecovery_Click" Style="{StaticResource SecondaryButtonStyle}" HorizontalAlignment="Left"/>
-                </StackPanel>
-            </Border>
-            <!-- 系统级着色器缓存 -->
-            <!-- 着色器健康检测 -->
-            <!-- 说明 -->
-            <Border Style="{StaticResource CardBorderStyle}" Padding="20,14">
-                <StackPanel Spacing="6">
-                    <TextBlock Text="使用说明" FontWeight="SemiBold" TextWrapping="Wrap" ui:HelpTip.Text="PSOCache 是三角洲的着色器管线缓存。需完全退出游戏后再清理；清除后首次进入游戏会重新编译，可能暂时卡顿。缓存异常请按检测结果处理，不单凭驱动系列归因。低于 576.88 的驱动请先升级，再按需清理和预热。工具不能确认游戏内预热是否完成。"/>
-                    <TextBlock Style="{StaticResource WarningTextStyle}" Text="需完全退出游戏后再清理；清除后首局会重新编译着色器，可能短暂卡顿。"/>
-                </StackPanel>
-            </Border>
-        </StackPanel>
         </Grid>
     </ScrollViewer>
 </Page>

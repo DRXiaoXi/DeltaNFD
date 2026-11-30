@@ -27,9 +27,9 @@
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
 
     <DefaultLanguage>zh-CN</DefaultLanguage>
-    <Version>0.9502</Version>
+    <Version>0.9600</Version>
     <!-- 日志头/程序集读取的显示版本（与关于卡 VersionText 保持一致） -->
-    <InformationalVersion>Beta0.95-RC2</InformationalVersion>
+    <InformationalVersion>Alpha0.96</InformationalVersion>
     <RuntimeUiEnabled Condition="'$(RuntimeUiEnabled)' == ''">true</RuntimeUiEnabled>
     <!-- 应用图标（exe / 任务栏 / 托盘共用；托盘经 ExtractIconExW 从 exe 提取） -->
     <ApplicationIcon>Assets\DeltaNFD.ico</ApplicationIcon>
@@ -42,6 +42,8 @@
     <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
     <!-- 磁盘介质检测（MSFT_PhysicalDisk，虚拟内存盘符的机械盘/固态判定） -->
     <PackageReference Include="System.Management" Version="8.0.0" />
+    <!-- Unmodified, independently replaceable LGPLv3 display-control wrapper; never ship NVIDIA's driver DLL. -->
+    <PackageReference Include="NvAPIWrapper.Net" Version="0.8.1.101" />
   </ItemGroup>
 
   <ItemGroup>
@@ -49,6 +51,7 @@
     <Content Include="..\..\COPYRIGHT" Link="COPYRIGHT" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\..\THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\..\licenses\GPL-3.0.txt" Link="licenses\GPL-3.0.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\licenses\NvAPIWrapper-LGPL-3.0.txt;..\..\licenses\NvAPIWrapper-readme.txt" Link="licenses\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="..\..\licenses\MCP-SDK-Apache-2.0.txt" Link="licenses\MCP-SDK-Apache-2.0.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
@@ -85,6 +88,7 @@
 
   <!-- 应用图标（exe/任务栏/托盘）+ 应用内 logo（标题栏 / 关于卡） -->
   <ItemGroup>
+  <Content Include="Assets\ColorStudio\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   <Content Include="Assets\DeltaNFD.png" CopyToOutputDirectory="PreserveNewest" />
   <Content Include="Assets\FeedbackGroupQr.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
@@ -106,7 +110,11 @@
     <!-- Retired install baseline stays in source only for historical identity evidence. -->
     <Content Remove="Assets\Vc14Baseline14.42\**\*;Assets\Vc14FileRepair14.42\**\*;Assets\Vc14Baseline14.51\**\*;Assets\Vc14FileRepair14.51\**\*" />
     <None Remove="Assets\Vc14Baseline14.42\**\*;Assets\Vc14FileRepair14.42\**\*;Assets\Vc14Baseline14.51\**\*;Assets\Vc14FileRepair14.51\**\*" />
-    <Content Include="Assets\DirectXRepair\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- Public builds contain the local importer and text metadata, never Microsoft DirectX media. -->
+    <Content Remove="Assets\DirectXRepair\**\*" />
+    <None Remove="Assets\DirectXRepair\**\*" />
+    <Content Include="..\..\installer\directx-payload-manifest.json" Link="Tools\directx-payload-manifest.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\docs\DirectXMediaImport.md" Link="Tools\DirectXMediaImport.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets\Vc14Baseline14.44\*.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets\Vc14Baseline14.52\*.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets\Vc14OwnershipOriginals\*.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
@@ -261,4 +269,5 @@
   </Target>
 
   <ItemGroup><ProjectReference Include="../DeltaNFD.Inspection/DeltaNFD.Inspection.csproj" /></ItemGroup>
+  <Import Project="..\..\tools\DirectXMediaImport\Build.targets" />
 </Project>

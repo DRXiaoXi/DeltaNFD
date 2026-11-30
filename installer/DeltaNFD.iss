@@ -1,8 +1,8 @@
 ﻿; 三角帧不掉洲（Delta No FPS Drops / Delta NFD）安装脚本 · Inno Setup 6
 ; 编译：ISCC.exe DeltaNFD.iss
-; 产物：三角帧不掉洲_DeltaNFD_安装包_0.9502_x64.exe（自包含 .NET 运行时，目标机免装任何依赖）
+; 产物：三角帧不掉洲_DeltaNFD_安装包_0.9600_x64.exe（自包含 .NET 运行时，目标机免装任何依赖）
 ;
-; 当前源码版本：0.9502 / Beta0.95-RC2。内部更新数值保持递增；显示为 Beta0.95-RC2。
+; 当前源码版本：0.9600 / Alpha0.96。内部更新数值保持递增；显示为 Alpha0.96。
 ;
 ; 安装/卸载先封锁新启动，通知主程序排空执行者并退出，再逐项核对。
 ; 卸载保留已应用的持久设置和原数据目录，可另存校验副本；无需先完整恢复系统设置。
@@ -14,8 +14,8 @@
 #define MyAppShortName "Delta NFD"
 #define MyAppEnglishName "Delta No FPS Drops"
 #define MyAppDisplayName "三角帧不掉洲（Delta NFD）"
-#define MyAppVersion "0.9502"
-#define MyAppDisplayVersion "Beta0.95-RC2"
+#define MyAppVersion "0.9600"
+#define MyAppDisplayVersion "Alpha0.96"
 #define MyAppExeName "DeltaNFD.exe"
 ; 登录任务名（与 AppControlService / FrameService 创建的一致）
 #define AutoStartTaskName "DeltaNFD_AutoStart"
@@ -89,7 +89,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{
 
 [Files]
 Source: "DeploymentControl.ps1"; Flags: dontcopy
-Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "Assets\DotNetRepair\*,Assets\VCRedistRepair\*,Assets\VCRedistRepair_unpacked\*,Assets\Vc14Baseline14.42\*,Assets\Vc14FileRepair14.42\*,Assets\VCRedist2015-2022-*.exe,Assets\VCRedistRepair.exe"; Flags: recursesubdirs createallsubdirs ignoreversion
+Source: "{#PublishDir}\*"; DestDir: "{app}"; Excludes: "Assets\DirectXRepair\*,Assets\DotNetRepair\*,Assets\VCRedistRepair\*,Assets\VCRedistRepair_unpacked\*,Assets\Vc14Baseline14.42\*,Assets\Vc14FileRepair14.42\*,Assets\VCRedist2015-2022-*.exe,Assets\VCRedistRepair.exe"; Flags: recursesubdirs createallsubdirs ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppShortcutName}"; Filename: "{app}\{#MyAppExeName}"

@@ -1,6 +1,10 @@
 # 第三方内容与历史授权
 
+- **Wildfire Games /《0 A.D.》截图**：《颜色与显示》随附未修改的 “0 A.D. – a rare sight”（Alpine Valleys），采用 CC BY-SA 3.0 Unported。图片、逐项出处及许可全文位于 `Assets/ColorStudio/`；[来源](https://commons.wikimedia.org/w/index.php?oldid=740095166)。 [作者许可说明](https://play0ad.com/press/)。
+
 - **Thesycon / DPC Latency Checker 1.4.0（原件不随产品分发）**：本项目仅提供原创接入代码和公开文件身份，Win10 玩家自行准备原版 EXE，确认后由工具运行和正常关闭该程序；原程序会自行加载其驱动。原程序内嵌条款要求再分发取得书面许可，未取得授权；其驱动另有 CVE-2025-51619。GitHub 源码及安装包排除其 SYS、EXE 和压缩副本。目录与工具不授予 Thesycon 内容的 GPL 权利，也不构成内核加载或反作弊兼容性承诺。厂商 https://www.thesycon.de/deu/latency_check.shtml ，漏洞记录 https://nvd.nist.gov/vuln/detail/CVE-2025-51619 。
+
+- **NvAPIWrapper.Net 0.8.1.101 / Soroush Falahati（上游标注 2017–2020）**：NVIDIA 桌面输出颜色桥使用未修改、独立可替换的 `NvAPIWrapper.dll`。该库及其使用适用 LGPLv3，允许更换兼容的修改版并调试修改；厂商显示驱动由 Windows / NVIDIA 安装，本项目不分发。随包提供 `licenses/NvAPIWrapper-LGPL-3.0.txt`、`licenses/NvAPIWrapper-readme.txt` 与 `licenses/GPL-3.0.txt`。[对应上游源码 v0.8.1.101](https://github.com/falahati/NvAPIWrapper/tree/2a41eb4d6b1bceff5dbb33a3b5ea70bd582214a7)，[原始 NuGet 发行](https://www.nuget.org/packages/NvAPIWrapper.Net/0.8.1.101)。这是社区桥，不是 NVIDIA 对这些桌面滑块公开承诺的 SDK。
 
 - **ZstdSharp.Port 0.8.8**：NVPH 小缓存的只读、有界 Zstandard 解压使用该托管库，适用 MIT；许可证见 `licenses/ZstdSharp-MIT.txt`。上游 https://github.com/oleg-st/ZstdSharp ，对应提交 `2cd0c019693bc786a5fe5c3be94e107b24e7267e`。不加载或执行着色器载荷。
 - **MCP C# SDK 2.4.0（ModelContextProtocol / ModelContextProtocol.Core）**：本地 Agent 接入辅助程序使用官方 SDK，适用 Apache-2.0；许可证见 `licenses/MCP-SDK-Apache-2.0.txt`。上游为 modelcontextprotocol/csharp-sdk。Microsoft.Extensions.* 等 .NET 组件继续适用各自的 MIT 许可。
@@ -12,7 +16,8 @@
 - **历史 Delta NFD 发布版**：历史版本已授予的 GPL 或其他授权继续适用，不追溯收回既有权利。当前 GPLv3 全文见 `LICENSE` 与 `licenses/GPL-3.0.txt`。
 - **AtlasOS 电源计划**：`Assets/NoPowerSave-Scheme.pow` 基于 AtlasOS 导出的电源计划，使用时改名。该独立资源保留上游授权与署名。上游：https://github.com/Atlas-OS/Atlas 。相关 GPL-3.0 全文随附，感谢 AtlasOS 及其贡献者。
 - **abbodi1406 / VisualCppRedist AIO（历史兼容材料）**：旧版全量修复曾调用筛选后的 `Installer.cmd`。当前“完整重装 C++ 运行库”只使用微软官方 C++ 原包，不再执行 AIO、VSTO 或旧 VB 辅助安装。历史材料保留上游声明；感谢 abbodi1406、@ricktendo64、@burfadel 及贡献者。上游仓库声明 Unlicense；本项目不重新授权第三方内容。
-- **Microsoft Visual C++ / DirectX**：当前 C++ 安装基线仅 14.44.35211 x64/x86，并保留官方 2005–2013 原包。安装包、MSI、CAB、DLL 与相关材料沿用微软原始条款，不改为 GPLv3 授权。2026-11-02 本地非 C++ 原型静态参考用户提供的 DirectX Repair 附件清单，仅复制 182 个签名有效的微软 DLL，不复制或调用第三方 EXE、代码、设置与日志。4 个 Windows 维护组件仅诊断；C++、UCRT/APISet 不由该模式覆盖。附件缺少可核实的完整再分发许可，正式打包或公开发布前必须另外核对微软原始分发条款；本地核验记录不构成公开分发授权。
+- **Microsoft Visual C++**：保留既有的微软 2005–2013 原包及 14.44 / 14.52 双架构基线。微软二进制及随附资料沿用微软原始条款，不适用本项目 GPL。
+- **Microsoft DirectX（可选修复介质，未随 Alpha0.96 分发）**：此发行版不携带 DirectX 第三方修复包、微软的离线安装器、CAB 或 182 个散装运行库 DLL。需要本工具的逐文件修复时，用户可自行从[微软官方页面](https://www.microsoft.com/en-us/download/details.aspx?id=8109)取得 June 2010 离线原件，按需导入；署名与权利归 Microsoft Corporation。导入仅准备本工具的本机修复源，不是安装 DirectX，不运行原件、DXSETUP 或被解包的文件。正常安装和启动本工具都不需要这份介质。现有可验证的介质与修复备份仍可使用；Windows 自带的四项组件只诊断。需要安装整个 DirectX 运行库时请使用微软的官方安装流程，见 [DirectX 安装文档](https://learn.microsoft.com/en-us/windows/win32/dxtecharts/directx-setup-for-game-developers)。
 - **.NET、Windows App SDK、Windows SDK、CommunityToolkit.Mvvm**：保留各自上游许可证及自包含运行时附带的声明。为避免覆盖运行时文件，项目许可证在安装目录命名为 `DELTA-NFD-LICENSE.txt`。
 - **Microsoft .NET 8 x64 离线修复安装器（历史版本）**：历史版本曾携带微软原版 Runtime 8.0.31 安装器，其内容沿用微软原始条款。当前已移除离线修复安装器，自包含 .NET 运行时及其声明继续保留。
 - **Intel / PresentMon 2.6.0（本地稳帧研究工具）**：可选的只读帧事件采集器来自 https://github.com/GameTechDev/PresentMon ，按 MIT 许可证使用，声明保留于 `tools/FramePacingResearch/PresentMon-LICENSE.txt`。当前仅下载到忽略的本地研究目录，不纳入主程序或安装包；保留其 MIT 授权。

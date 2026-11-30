@@ -15,7 +15,7 @@ public sealed partial class MainWindow
     private DispatcherQueueTimer? _trayWorkingSetTimer;
 
     private bool HasInFlightWinUiWork() => _gameVersionChecking || UpdateViewModel.HasCurrentWork || _mcpOperations?.HasActive == true
-        || BackendOperationGate.HasStartingBackends || BackendSessions.Snapshot().Any(c => c.HasInvocationInFlight || c.RequiresAttention)
+        || ColorDisplaySession.RequiresResident || BackendOperationGate.HasStartingBackends || BackendSessions.Snapshot().Any(c => c.HasInvocationInFlight || c.RequiresAttention)
         || BackendUnconfirmedStore.PendingModules().Count > 0
         || ServiceLocator.PluginRuntime.HasInFlightOperations || ServiceLocator.PluginRuntime.RunningPluginIds.Count > 0;
 

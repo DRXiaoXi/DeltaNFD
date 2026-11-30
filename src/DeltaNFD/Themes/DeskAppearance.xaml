@@ -1,0 +1,301 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <!-- Page and material paints use the real theme dictionaries. Native control templates can retain the
+         application-start variant when Window.Content changes theme. Their active mirrors below keep object identity
+         but follow this window's actual variant, including the system's own contrast colors. -->
+    <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Default">
+            <SolidColorBrush x:Key="DeskP2CanvasBrush" Color="#FF121E29"/>
+            <SolidColorBrush x:Key="DeskP2CardBrush" Color="#FF21303B"/>
+            <SolidColorBrush x:Key="DeskP2InsetBrush" Color="#FF2C3C47"/>
+            <SolidColorBrush x:Key="DeskP2RailBrush" Color="#FF192C3B"/>
+            <SolidColorBrush x:Key="DeskP4EditorBrush" Color="#FF1C2833"/>
+            <SolidColorBrush x:Key="DeskP4SelectionHoverBrush" Color="#FF30485D"/>
+            <SolidColorBrush x:Key="DeskP4SelectionPressedBrush" Color="#FF344F65"/>
+            <SolidColorBrush x:Key="DeskP2StrokeBrush" Color="#FF4A5D6B"/>
+            <SolidColorBrush x:Key="DeskP2ControlStrokeBrush" Color="#FF899BA6"/>
+            <SolidColorBrush x:Key="DeskP2TextBrush" Color="#FFF2F6F8"/>
+            <SolidColorBrush x:Key="DeskP2MutedBrush" Color="#FFB2C1CA"/>
+            <SolidColorBrush x:Key="DeskP2AccentBrush" Color="#FF73BAFF"/>
+            <SolidColorBrush x:Key="DeskP2AccentFillBrush" Color="#FF59A6F1"/>
+            <SolidColorBrush x:Key="DeskP2OnAccentBrush" Color="#FF0A1620"/>
+            <SolidColorBrush x:Key="DeskP2AccentSoftBrush" Color="#FF2C455A"/>
+            <SolidColorBrush x:Key="DeskP2AccentHoverBrush" Color="#FF529ADF"/>
+            <SolidColorBrush x:Key="DeskP2AccentPressedBrush" Color="#FF4B8DCC"/>
+            <SolidColorBrush x:Key="DeskP2HeroBrush" Color="#FF294965"/>
+            <SolidColorBrush x:Key="DeskP2HeroInkBrush" Color="#FFF6FAFB"/>
+            <SolidColorBrush x:Key="DeskP2HeroDetailBrush" Color="#FF8DC3F4"/>
+            <SolidColorBrush x:Key="DeskP2WallpaperShadeBrush" Color="#FF0E1720"/>
+            <SolidColorBrush x:Key="DeskP2SuccessBrush" Color="#FFEDFAF4"/>
+            <SolidColorBrush x:Key="DeskP2InfoBrush" Color="#FFF2F8FF"/>
+            <SolidColorBrush x:Key="DeskP2CautionBrush" Color="#FFFFF6E6"/>
+            <SolidColorBrush x:Key="DeskP2CriticalBrush" Color="#FFFFF5F5"/>
+            <x:Double x:Key="DeskP2WallpaperOpacity">0.18</x:Double>
+            <SolidColorBrush x:Key="DeskCanvasBrush" Color="Transparent"/>
+            <Color x:Key="SystemAccentColor">#FF59A6F1</Color>
+            <Color x:Key="SystemAccentColorDark1">#FF59A6F1</Color>
+            <Color x:Key="SystemAccentColorDark2">#FF73BAFF</Color>
+            <Color x:Key="SystemAccentColorDark3">#FF73BAFF</Color>
+            <Color x:Key="SystemAccentColorLight1">#FF73BAFF</Color>
+            <Color x:Key="SystemAccentColorLight2">#FF59A6F1</Color>
+            <Color x:Key="SystemAccentColorLight3">#FF73BAFF</Color>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+            <SolidColorBrush x:Key="DeskP2CanvasBrush" Color="#FFE9F0F4"/>
+            <SolidColorBrush x:Key="DeskP2CardBrush" Color="#FFF9FBFD"/>
+            <SolidColorBrush x:Key="DeskP2InsetBrush" Color="#FFE1EAF0"/>
+            <SolidColorBrush x:Key="DeskP2RailBrush" Color="#FFDFEAF2"/>
+            <SolidColorBrush x:Key="DeskP4EditorBrush" Color="#FFFAFCFD"/>
+            <SolidColorBrush x:Key="DeskP4SelectionHoverBrush" Color="#FFD5E5F5"/>
+            <SolidColorBrush x:Key="DeskP4SelectionPressedBrush" Color="#FFCFDFF0"/>
+            <SolidColorBrush x:Key="DeskP2StrokeBrush" Color="#FFAFC0CA"/>
+            <SolidColorBrush x:Key="DeskP2ControlStrokeBrush" Color="#FF5D6D75"/>
+            <SolidColorBrush x:Key="DeskP2TextBrush" Color="#FF15242D"/>
+            <SolidColorBrush x:Key="DeskP2MutedBrush" Color="#FF43525C"/>
+            <SolidColorBrush x:Key="DeskP2AccentBrush" Color="#FF2C5378"/>
+            <SolidColorBrush x:Key="DeskP2AccentFillBrush" Color="#FF355C83"/>
+            <SolidColorBrush x:Key="DeskP2OnAccentBrush" Color="#FFFFFFFF"/>
+            <SolidColorBrush x:Key="DeskP2AccentSoftBrush" Color="#FFDAE9F5"/>
+            <SolidColorBrush x:Key="DeskP2AccentHoverBrush" Color="#FF466A8E"/>
+            <SolidColorBrush x:Key="DeskP2AccentPressedBrush" Color="#FF577797"/>
+            <SolidColorBrush x:Key="DeskP2HeroBrush" Color="#FFC4DEF1"/>
+            <SolidColorBrush x:Key="DeskP2HeroInkBrush" Color="#FF142730"/>
+            <SolidColorBrush x:Key="DeskP2HeroDetailBrush" Color="#FF376085"/>
+            <SolidColorBrush x:Key="DeskP2WallpaperShadeBrush" Color="#FFF7FAFB"/>
+            <SolidColorBrush x:Key="DeskP2SuccessBrush" Color="#FF0B3728"/>
+            <SolidColorBrush x:Key="DeskP2InfoBrush" Color="#FF15314F"/>
+            <SolidColorBrush x:Key="DeskP2CautionBrush" Color="#FF462A07"/>
+            <SolidColorBrush x:Key="DeskP2CriticalBrush" Color="#FF5B1820"/>
+            <x:Double x:Key="DeskP2WallpaperOpacity">0.18</x:Double>
+            <SolidColorBrush x:Key="DeskCanvasBrush" Color="Transparent"/>
+            <Color x:Key="SystemAccentColor">#FF355C83</Color>
+            <Color x:Key="SystemAccentColorDark1">#FF355C83</Color>
+            <Color x:Key="SystemAccentColorDark2">#FF2C5378</Color>
+            <Color x:Key="SystemAccentColorDark3">#FF2C5378</Color>
+            <Color x:Key="SystemAccentColorLight1">#FF2C5378</Color>
+            <Color x:Key="SystemAccentColorLight2">#FF355C83</Color>
+            <Color x:Key="SystemAccentColorLight3">#FF2C5378</Color>
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="HighContrast">
+            <SolidColorBrush x:Key="DeskP2CanvasBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+            <SolidColorBrush x:Key="DeskP2CardBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+            <SolidColorBrush x:Key="DeskP2InsetBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+            <SolidColorBrush x:Key="DeskP2RailBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+            <SolidColorBrush x:Key="DeskP4EditorBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+            <SolidColorBrush x:Key="DeskP4SelectionHoverBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
+            <SolidColorBrush x:Key="DeskP4SelectionPressedBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
+            <SolidColorBrush x:Key="DeskP2StrokeBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+            <SolidColorBrush x:Key="DeskP2ControlStrokeBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+            <SolidColorBrush x:Key="DeskP2TextBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+            <SolidColorBrush x:Key="DeskP2MutedBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+            <SolidColorBrush x:Key="DeskP2AccentBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+            <SolidColorBrush x:Key="DeskP2AccentFillBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
+            <SolidColorBrush x:Key="DeskP2OnAccentBrush" Color="{ThemeResource SystemColorHighlightTextColor}"/>
+            <SolidColorBrush x:Key="DeskP2AccentSoftBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+            <SolidColorBrush x:Key="DeskP2AccentHoverBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
+            <SolidColorBrush x:Key="DeskP2AccentPressedBrush" Color="{ThemeResource SystemColorHighlightColor}"/>
+            <SolidColorBrush x:Key="DeskP2HeroBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+            <SolidColorBrush x:Key="DeskP2HeroInkBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+            <SolidColorBrush x:Key="DeskP2HeroDetailBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+            <SolidColorBrush x:Key="DeskP2WallpaperShadeBrush" Color="{ThemeResource SystemColorWindowColor}"/>
+            <SolidColorBrush x:Key="DeskP2SuccessBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+            <SolidColorBrush x:Key="DeskP2InfoBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+            <SolidColorBrush x:Key="DeskP2CautionBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+            <SolidColorBrush x:Key="DeskP2CriticalBrush" Color="{ThemeResource SystemColorWindowTextColor}"/>
+            <x:Double x:Key="DeskP2WallpaperOpacity">0</x:Double>
+            <SolidColorBrush x:Key="DeskCanvasBrush" Color="Transparent"/>
+            <StaticResource x:Key="SystemAccentColor" ResourceKey="SystemColorHighlightColor"/>
+            <StaticResource x:Key="SystemAccentColorDark1" ResourceKey="SystemColorHighlightColor"/>
+            <StaticResource x:Key="SystemAccentColorDark2" ResourceKey="SystemColorHighlightColor"/>
+            <StaticResource x:Key="SystemAccentColorDark3" ResourceKey="SystemColorHighlightColor"/>
+            <StaticResource x:Key="SystemAccentColorLight1" ResourceKey="SystemColorHighlightColor"/>
+            <StaticResource x:Key="SystemAccentColorLight2" ResourceKey="SystemColorHighlightColor"/>
+            <StaticResource x:Key="SystemAccentColorLight3" ResourceKey="SystemColorHighlightColor"/>
+            <SolidColorBrush x:Key="DeskP2SystemDisabledTextBrush" Color="{ThemeResource SystemColorGrayTextColor}"/>
+        </ResourceDictionary>
+    </ResourceDictionary.ThemeDictionaries>
+    <x:String x:Key="DeskP2TokenSet">PlayerDesk.P2</x:String>
+    <!-- Stable, window-active brushes for WinUI 1.8 native templates and older StaticResource clients. -->
+    <!-- A real native backdrop needs a clear root. Paint one readable plate in each native area,
+         not a whole-window tint followed by a second tint in the NavigationView template. -->
+    <SolidColorBrush x:Key="DeskWindowGroundBrush" Color="#FF121E29"/>
+    <SolidColorBrush x:Key="DeskContentCoatBrush" Color="Transparent"/>
+    <SolidColorBrush x:Key="DeskTitleCoatBrush" Color="#FF21303B"/>
+    <SolidColorBrush x:Key="DeskP2LiveAccentBrush" Color="#FF73BAFF"/>
+    <SolidColorBrush x:Key="DeskP2LiveAccentFillBrush" Color="#FF59A6F1"/>
+    <SolidColorBrush x:Key="DeskP2LiveAccentHoverBrush" Color="#FF529ADF"/>
+    <SolidColorBrush x:Key="DeskP2LiveAccentPressedBrush" Color="#FF4B8DCC"/>
+    <SolidColorBrush x:Key="DeskP2LiveAccentSoftBrush" Color="#FF2C455A"/>
+    <SolidColorBrush x:Key="DeskP2LiveCardBrush" Color="#FF21303B"/>
+    <SolidColorBrush x:Key="DeskP2LiveControlStrokeBrush" Color="#FF899BA6"/>
+    <SolidColorBrush x:Key="DeskP2LiveHeroBrush" Color="#FF294965"/>
+    <SolidColorBrush x:Key="DeskP2LiveInsetBrush" Color="#FF2C3C47"/>
+    <SolidColorBrush x:Key="DeskP2LiveMutedBrush" Color="#FFB2C1CA"/>
+    <SolidColorBrush x:Key="DeskP2LiveOnAccentBrush" Color="#FF0A1620"/>
+    <SolidColorBrush x:Key="DeskP2LiveRailBrush" Color="#FF192C3B"/>
+    <SolidColorBrush x:Key="DeskP2LiveStrokeBrush" Color="#FF4A5D6B"/>
+    <SolidColorBrush x:Key="DeskP2LiveTextBrush" Color="#FFF2F6F8"/>
+    <SolidColorBrush x:Key="DeskP2LiveHoverTextBrush" Color="#FFF2F6F8"/>
+    <SolidColorBrush x:Key="DeskP2LiveHoverFillBrush" Color="#FF2C455A"/>
+    <SolidColorBrush x:Key="DeskP2LivePressCardBrush" Color="#FF21303B"/>
+    <SolidColorBrush x:Key="DeskP2LivePressInsetBrush" Color="#FF2C3C47"/>
+    <SolidColorBrush x:Key="DeskP2LiveDisabledItemBrush" Color="#FFB2C1CA"/>
+    <StaticResource x:Key="CardBackgroundFillColorDefaultBrush" ResourceKey="DeskP2LiveCardBrush"/>
+    <StaticResource x:Key="DeskCardBrush" ResourceKey="DeskP2LiveCardBrush"/>
+    <!-- Only the window gets a backdrop. Editing fields and popup roots need a solid plate, even
+         outside the window canvas. Navigation/primary actions keep their original opaque selected pair. -->
+    <SolidColorBrush x:Key="DeskP4LiveEditorBrush" Color="#FF1C2833"/>
+    <SolidColorBrush x:Key="DeskP4LiveSelectionHoverBrush" Color="#FF30485D"/>
+    <SolidColorBrush x:Key="DeskP4LiveSelectionPressedBrush" Color="#FF344F65"/>
+    <SolidColorBrush x:Key="DeskP4LiveSelectionMarkBrush" Color="#FF73BAFF"/>
+    <StaticResource x:Key="FlyoutPresenterBackground" ResourceKey="DeskP4LiveEditorBrush"/>
+    <StaticResource x:Key="MenuFlyoutPresenterBackground" ResourceKey="DeskP4LiveEditorBrush"/>
+    <StaticResource x:Key="ComboBoxDropDownBackground" ResourceKey="DeskP4LiveEditorBrush"/>
+    <StaticResource x:Key="AutoSuggestBoxSuggestionsListBackground" ResourceKey="DeskP4LiveEditorBrush"/>
+    <StaticResource x:Key="NumberBoxPopupBackground" ResourceKey="DeskP4LiveEditorBrush"/>
+    <StaticResource x:Key="ToolTipBackgroundBrush" ResourceKey="DeskP4LiveEditorBrush"/>
+    <StaticResource x:Key="ContentDialogBackground" ResourceKey="DeskP4LiveEditorBrush"/>
+    <StaticResource x:Key="TextControlBackground" ResourceKey="DeskP4LiveEditorBrush"/>
+    <StaticResource x:Key="TextControlBackgroundPointerOver" ResourceKey="DeskP2LiveHoverFillBrush"/>
+    <StaticResource x:Key="TextControlBackgroundFocused" ResourceKey="DeskP4LiveEditorBrush"/>
+    <StaticResource x:Key="TextControlBackgroundDisabled" ResourceKey="DeskP4LiveEditorBrush"/>
+    <StaticResource x:Key="ComboBoxBackgroundDisabled" ResourceKey="DeskP4LiveEditorBrush"/>
+    <StaticResource x:Key="TextControlForegroundPointerOver" ResourceKey="DeskP2LiveHoverTextBrush"/>
+    <StaticResource x:Key="ComboBoxBackground" ResourceKey="DeskP4LiveEditorBrush"/>
+    <StaticResource x:Key="ComboBoxBackgroundUnfocused" ResourceKey="DeskP4LiveEditorBrush"/>
+    <StaticResource x:Key="ComboBoxBackgroundFocused" ResourceKey="DeskP4LiveEditorBrush"/>
+    <StaticResource x:Key="ComboBoxBackgroundPointerOver" ResourceKey="DeskP2LiveHoverFillBrush"/>
+    <StaticResource x:Key="ComboBoxBackgroundPressed" ResourceKey="DeskP4LiveSelectionPressedBrush"/>
+    <StaticResource x:Key="ComboBoxForegroundPointerOver" ResourceKey="DeskP2LiveHoverTextBrush"/>
+    <StaticResource x:Key="ComboBoxForegroundPressed" ResourceKey="DeskP2LiveHoverTextBrush"/>
+    <StaticResource x:Key="ComboBoxItemBackgroundSelected" ResourceKey="DeskP2LiveHoverFillBrush"/>
+    <StaticResource x:Key="ComboBoxItemBackgroundSelectedUnfocused" ResourceKey="DeskP2LiveHoverFillBrush"/>
+    <StaticResource x:Key="ComboBoxItemBackgroundSelectedPointerOver" ResourceKey="DeskP4LiveSelectionHoverBrush"/>
+    <StaticResource x:Key="ComboBoxItemBackgroundSelectedPressed" ResourceKey="DeskP4LiveSelectionPressedBrush"/>
+    <StaticResource x:Key="ComboBoxItemForegroundSelected" ResourceKey="DeskP2LiveHoverTextBrush"/>
+    <StaticResource x:Key="ComboBoxItemForegroundSelectedUnfocused" ResourceKey="DeskP2LiveHoverTextBrush"/>
+    <StaticResource x:Key="ComboBoxItemForegroundSelectedPointerOver" ResourceKey="DeskP2LiveHoverTextBrush"/>
+    <StaticResource x:Key="ComboBoxItemForegroundSelectedPressed" ResourceKey="DeskP2LiveHoverTextBrush"/>
+    <StaticResource x:Key="ListViewItemBackgroundSelected" ResourceKey="DeskP2LiveHoverFillBrush"/>
+    <StaticResource x:Key="ListViewItemBackgroundSelectedPointerOver" ResourceKey="DeskP4LiveSelectionHoverBrush"/>
+    <StaticResource x:Key="ListViewItemBackgroundSelectedPressed" ResourceKey="DeskP4LiveSelectionPressedBrush"/>
+    <StaticResource x:Key="ListViewItemForegroundSelected" ResourceKey="DeskP2LiveHoverTextBrush"/>
+    <StaticResource x:Key="ListViewItemForegroundSelectedPointerOver" ResourceKey="DeskP2LiveHoverTextBrush"/>
+    <StaticResource x:Key="ListViewItemForegroundSelectedPressed" ResourceKey="DeskP2LiveHoverTextBrush"/>
+    <StaticResource x:Key="CardStrokeColorDefaultBrush" ResourceKey="DeskP2LiveStrokeBrush"/>
+    <StaticResource x:Key="DividerStrokeColorDefaultBrush" ResourceKey="DeskP2LiveStrokeBrush"/>
+    <StaticResource x:Key="DeskStrokeBrush" ResourceKey="DeskP2LiveStrokeBrush"/>
+    <StaticResource x:Key="DeskAccentBrush" ResourceKey="DeskP2LiveAccentBrush"/>
+    <StaticResource x:Key="DashboardFrameStrokeBrush" ResourceKey="DeskP2LiveAccentBrush"/>
+    <StaticResource x:Key="AccentTextFillColorPrimaryBrush" ResourceKey="DeskP2LiveAccentBrush"/>
+    <StaticResource x:Key="AccentTextFillColorSecondaryBrush" ResourceKey="DeskP2LiveAccentBrush"/>
+    <StaticResource x:Key="AccentTextFillColorTertiaryBrush" ResourceKey="DeskP2LiveAccentBrush"/>
+    <StaticResource x:Key="HomeBrandBrush" ResourceKey="DeskP2LiveHeroBrush"/>
+    <StaticResource x:Key="TextFillColorPrimaryBrush" ResourceKey="DeskP2LiveTextBrush"/>
+    <StaticResource x:Key="TextFillColorSecondaryBrush" ResourceKey="DeskP2LiveMutedBrush"/>
+    <StaticResource x:Key="TextFillColorTertiaryBrush" ResourceKey="DeskP2LiveMutedBrush"/>
+    <StaticResource x:Key="AccentFillColorDefaultBrush" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="ListViewItemSelectionIndicatorBrush" ResourceKey="DeskP4LiveSelectionMarkBrush"/>
+    <StaticResource x:Key="ComboBoxItemPillFillBrush" ResourceKey="DeskP4LiveSelectionMarkBrush"/>
+    <StaticResource x:Key="ProgressBarForeground" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="ProgressRingForegroundThemeBrush" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="SystemControlHighlightAccentBrush" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="AccentFillColorSecondaryBrush" ResourceKey="DeskP2LiveAccentHoverBrush"/>
+    <StaticResource x:Key="AccentFillColorTertiaryBrush" ResourceKey="DeskP2LiveAccentPressedBrush"/>
+    <StaticResource x:Key="TextOnAccentFillColorPrimaryBrush" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="TextOnAccentFillColorSecondaryBrush" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="ButtonBackground" ResourceKey="DeskP2LiveInsetBrush"/>
+    <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="DeskP2LiveHoverFillBrush"/>
+    <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="DeskP2LivePressCardBrush"/>
+    <StaticResource x:Key="ButtonForeground" ResourceKey="DeskP2LiveTextBrush"/>
+    <StaticResource x:Key="ButtonForegroundPointerOver" ResourceKey="DeskP2LiveHoverTextBrush"/>
+    <StaticResource x:Key="ButtonForegroundPressed" ResourceKey="DeskP2LiveHoverTextBrush"/>
+    <StaticResource x:Key="ButtonBorderBrush" ResourceKey="DeskP2LiveControlStrokeBrush"/>
+    <StaticResource x:Key="ButtonBorderBrushPointerOver" ResourceKey="DeskP2LiveAccentBrush"/>
+    <StaticResource x:Key="ButtonBorderBrushPressed" ResourceKey="DeskP2LiveAccentBrush"/>
+    <StaticResource x:Key="TextControlBorderBrushFocused" ResourceKey="DeskP2LiveAccentBrush"/>
+    <StaticResource x:Key="AccentButtonBackground" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="AccentButtonBackgroundPointerOver" ResourceKey="DeskP2LiveAccentHoverBrush"/>
+    <StaticResource x:Key="AccentButtonBackgroundPressed" ResourceKey="DeskP2LiveAccentPressedBrush"/>
+    <StaticResource x:Key="ToggleSwitchFillOn" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="ToggleSwitchFillOnPointerOver" ResourceKey="DeskP2LiveAccentHoverBrush"/>
+    <StaticResource x:Key="ToggleSwitchFillOnPressed" ResourceKey="DeskP2LiveAccentPressedBrush"/>
+    <StaticResource x:Key="ToggleSwitchStrokeOn" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="ToggleSwitchStrokeOnPointerOver" ResourceKey="DeskP2LiveAccentHoverBrush"/>
+    <StaticResource x:Key="ToggleSwitchStrokeOnPressed" ResourceKey="DeskP2LiveAccentPressedBrush"/>
+    <StaticResource x:Key="ToggleButtonBackgroundChecked" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="ToggleButtonBackgroundCheckedPointerOver" ResourceKey="DeskP2LiveAccentHoverBrush"/>
+    <StaticResource x:Key="ToggleButtonBackgroundCheckedPressed" ResourceKey="DeskP2LiveAccentPressedBrush"/>
+    <StaticResource x:Key="SliderThumbBackground" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="SliderThumbBackgroundPointerOver" ResourceKey="DeskP2LiveAccentHoverBrush"/>
+    <StaticResource x:Key="SliderThumbBackgroundPressed" ResourceKey="DeskP2LiveAccentPressedBrush"/>
+    <StaticResource x:Key="SliderTrackValueFill" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="SliderTrackValueFillPointerOver" ResourceKey="DeskP2LiveAccentHoverBrush"/>
+    <StaticResource x:Key="SliderTrackValueFillPressed" ResourceKey="DeskP2LiveAccentPressedBrush"/>
+    <StaticResource x:Key="CheckBoxCheckBackgroundFillChecked" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPointerOver" ResourceKey="DeskP2LiveAccentHoverBrush"/>
+    <StaticResource x:Key="CheckBoxCheckBackgroundFillCheckedPressed" ResourceKey="DeskP2LiveAccentPressedBrush"/>
+    <StaticResource x:Key="CheckBoxCheckBackgroundStrokeChecked" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPointerOver" ResourceKey="DeskP2LiveAccentHoverBrush"/>
+    <StaticResource x:Key="CheckBoxCheckBackgroundStrokeCheckedPressed" ResourceKey="DeskP2LiveAccentPressedBrush"/>
+    <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminate" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminatePointerOver" ResourceKey="DeskP2LiveAccentHoverBrush"/>
+    <StaticResource x:Key="CheckBoxCheckBackgroundFillIndeterminatePressed" ResourceKey="DeskP2LiveAccentPressedBrush"/>
+    <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminate" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePointerOver" ResourceKey="DeskP2LiveAccentHoverBrush"/>
+    <StaticResource x:Key="CheckBoxCheckBackgroundStrokeIndeterminatePressed" ResourceKey="DeskP2LiveAccentPressedBrush"/>
+    <StaticResource x:Key="RadioButtonOuterEllipseCheckedFill" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="RadioButtonOuterEllipseCheckedFillPointerOver" ResourceKey="DeskP2LiveAccentHoverBrush"/>
+    <StaticResource x:Key="RadioButtonOuterEllipseCheckedFillPressed" ResourceKey="DeskP2LiveAccentPressedBrush"/>
+    <StaticResource x:Key="RadioButtonOuterEllipseCheckedStroke" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="RadioButtonOuterEllipseCheckedStrokePointerOver" ResourceKey="DeskP2LiveAccentHoverBrush"/>
+    <StaticResource x:Key="RadioButtonOuterEllipseCheckedStrokePressed" ResourceKey="DeskP2LiveAccentPressedBrush"/>
+    <StaticResource x:Key="AccentButtonForeground" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="AccentButtonForegroundPointerOver" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="AccentButtonForegroundPressed" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="ToggleSwitchKnobFillOn" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="ToggleSwitchKnobFillOnPointerOver" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="ToggleSwitchKnobFillOnPressed" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="ToggleButtonForegroundChecked" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="ToggleButtonForegroundCheckedPointerOver" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="ToggleButtonForegroundCheckedPressed" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="CheckBoxCheckGlyphForegroundChecked" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="CheckBoxCheckGlyphForegroundCheckedPointerOver" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="CheckBoxCheckGlyphForegroundCheckedPressed" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="CheckBoxCheckGlyphForegroundIndeterminate" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="CheckBoxCheckGlyphForegroundIndeterminatePointerOver" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="CheckBoxCheckGlyphForegroundIndeterminatePressed" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="RadioButtonCheckGlyphFill" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="RadioButtonCheckGlyphFillPointerOver" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="RadioButtonCheckGlyphFillPressed" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="HyperlinkButtonForeground" ResourceKey="DeskP2LiveAccentBrush"/>
+    <StaticResource x:Key="HyperlinkButtonForegroundPointerOver" ResourceKey="DeskP2LiveAccentBrush"/>
+    <StaticResource x:Key="HyperlinkButtonForegroundPressed" ResourceKey="DeskP2LiveAccentBrush"/>
+    <StaticResource x:Key="NavigationViewDefaultPaneBackground" ResourceKey="DeskP2LiveRailBrush"/>
+    <StaticResource x:Key="NavigationViewExpandedPaneBackground" ResourceKey="DeskP2LiveRailBrush"/>
+    <StaticResource x:Key="NavigationViewItemForeground" ResourceKey="DeskP2LiveTextBrush"/>
+    <StaticResource x:Key="NavigationViewItemForegroundPointerOver" ResourceKey="DeskP2LiveHoverTextBrush"/>
+    <StaticResource x:Key="NavigationViewItemForegroundPressed" ResourceKey="DeskP2LiveHoverTextBrush"/>
+    <StaticResource x:Key="NavigationViewButtonForeground" ResourceKey="DeskP2LiveTextBrush"/>
+    <StaticResource x:Key="NavigationViewButtonForegroundPointerOver" ResourceKey="DeskP2LiveHoverTextBrush"/>
+    <StaticResource x:Key="NavigationViewButtonForegroundPressed" ResourceKey="DeskP2LiveHoverTextBrush"/>
+    <StaticResource x:Key="NavigationViewItemHeaderForeground" ResourceKey="DeskP2LiveMutedBrush"/>
+    <StaticResource x:Key="NavigationViewItemForegroundDisabled" ResourceKey="DeskP2LiveDisabledItemBrush"/>
+    <StaticResource x:Key="NavigationViewItemBackgroundPointerOver" ResourceKey="DeskP2LiveHoverFillBrush"/>
+    <StaticResource x:Key="NavigationViewItemBackgroundPressed" ResourceKey="DeskP2LivePressInsetBrush"/>
+    <StaticResource x:Key="NavigationViewButtonBackgroundPointerOver" ResourceKey="DeskP2LiveHoverFillBrush"/>
+    <StaticResource x:Key="NavigationViewButtonBackgroundPressed" ResourceKey="DeskP2LivePressInsetBrush"/>
+    <StaticResource x:Key="NavigationViewItemBackgroundSelected" ResourceKey="DeskP2LiveAccentFillBrush"/>
+    <StaticResource x:Key="NavigationViewItemBackgroundSelectedPointerOver" ResourceKey="DeskP2LiveAccentHoverBrush"/>
+    <StaticResource x:Key="NavigationViewItemBackgroundSelectedPressed" ResourceKey="DeskP2LiveAccentPressedBrush"/>
+    <StaticResource x:Key="NavigationViewItemForegroundSelected" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="NavigationViewItemForegroundSelectedPointerOver" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="NavigationViewItemForegroundSelectedPressed" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="NavigationViewSelectionIndicatorForeground" ResourceKey="DeskP2LiveOnAccentBrush"/>
+    <StaticResource x:Key="AppAccentBrush" ResourceKey="DeskP2LiveAccentBrush"/>
+    <StaticResource x:Key="AppAccentSoftBrush" ResourceKey="DeskP2LiveAccentSoftBrush"/>
+    <StaticResource x:Key="AppAccentChipBrush" ResourceKey="DeskP2LiveAccentSoftBrush"/>
+    <LinearGradientBrush x:Key="HeroGradientBrush" StartPoint="0,0" EndPoint="1,1">
+        <GradientStop Offset="0" Color="#FF294965"/>
+        <GradientStop Offset="1" Color="#FF2C455A"/>
+    </LinearGradientBrush>
+</ResourceDictionary>

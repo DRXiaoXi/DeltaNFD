@@ -42,6 +42,8 @@ def download(urls, limit, expected):
 
 
 def prepare(root, cache, manifest_bytes, expected_sha=MANIFEST_SHA256, expected_version="0.9200", directories=DIRECTORIES, include_background=True):
+    if any(d.casefold() == "directxrepair" for d in directories):
+        raise ValueError("Standalone DirectX payloads are not public build inputs")
     # VSTO resource paths exceed MAX_PATH in deep Windows checkouts.
     if os.name == "nt":
         root = Path(os.path.abspath(root))
@@ -56,7 +58,7 @@ def prepare(root, cache, manifest_bytes, expected_sha=MANIFEST_SHA256, expected_
     selected = []
     for item in manifest["files"]:
         path = PurePosixPath(item["path"])
-        if path.parts[:1] != ("Assets",):
+        if path.parts[:1] != ("Assets",) or (len(path.parts) > 1 and path.parts[1].casefold() == "directxrepair"):
             continue
         if not (include_background and item["path"] == "Assets/background.png") and (len(path.parts) < 3 or path.parts[1] not in directories):
             continue
@@ -116,7 +118,6 @@ if __name__ == "__main__":
     parser.add_argument("--cache-dir", type=Path, help="Verified compressed-object cache (default: _buildcheck/source-assets-cache)")
     parser.add_argument("--manifest", type=Path, help="Optional local copy; the same fixed manifest SHA256 is required")
     parser.add_argument("--extra-manifest", type=Path, help="Optional immutable 0.9299 inventory for official 14.44 inputs")
-    parser.add_argument("--current-manifest", type=Path, help="Optional immutable0.9315 inventory for DirectX inputs")
     options = parser.parse_args()
     repository = Path(__file__).resolve().parent.parent
     raw = options.manifest.read_bytes() if options.manifest else download(MANIFEST_URLS, 1024 * 1024, MANIFEST_SHA256)
@@ -128,9 +129,4 @@ if __name__ == "__main__":
     extra_raw = options.extra_manifest.read_bytes() if options.extra_manifest else download(extra_urls, 2 * 1024 * 1024, extra_sha)
     extra = prepare(repository, cache, extra_raw, extra_sha, "0.9299", {"Vc14Baseline14.44", "Vc14FileRepair14.44"}, False)
     if extra["verifiedInputs"] != 10: raise ValueError("Expected exactly ten fixed official 14.44 inputs")
-    current_sha = "42b69a509db4db6ec51d346fb4efbc4459e09c5e19e354a297914e6960eb023e"
-    current_urls = ("https://deltaxiaoxi.xin/updates/packages/0.9315/files.json",)
-    current_raw = options.current_manifest.read_bytes() if options.current_manifest else download(current_urls, 2 * 1024 * 1024, current_sha)
-    current = prepare(repository, cache, current_raw, current_sha, "0.9315", {"DirectXRepair"}, False)
-    if current["verifiedInputs"] != 182: raise ValueError("Expected182 fixed non-C++ DLL inputs")
-    print(json.dumps({"original": original, "current144": extra, "nonCpp": current}))
+    print(json.dumps({"original": original, "current144": extra, "directX": "user-supplied only; not a public build input"}))

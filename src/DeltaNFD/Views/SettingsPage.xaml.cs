@@ -2,18 +2,8 @@ using DeltaNFD.Services;
 using DeltaNFD.ViewModels;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Windows.Storage.Pickers;
 
 namespace DeltaNFD.Views;
-
-/// <summary>主题色预设（设置页色板）。</summary>
-public sealed class AccentOption
-{
-    public required string Name { get; init; }
-    public required string Hex { get; init; }
-    public required Windows.UI.Color Color { get; init; }
-    public bool IsSelected { get; set; }
-}
 
 public sealed partial class SettingsPage : Page
 {
@@ -23,27 +13,11 @@ public sealed partial class SettingsPage : Page
         try { await BackendReviewFlow.RunAsync(XamlRoot); }
         catch (Exception ex) { Log.Error("显示后端核对窗口失败，证据保留", ex); }
     }
-    public string[] ThemeOptions { get; } = ["浅色", "深色", "跟随系统"];
-
     public SettingsViewModel ViewModel { get; } = new();
     /// <summary>「软件更新」卡的 ViewModel（检查 / 下载 / 安装交接）。</summary>
     public UpdateViewModel Update { get; } = UpdateViewModel.Current;
 
-    /// <summary>主题色预设（含默认天空蓝与历史用色）。</summary>
-    private static readonly (string Name, string Hex)[] AccentPresets =
-    [
-        ("天空蓝", "#5EB0FF"),
-        ("军事橙", "#F97316"),
-        ("薄荷绿", "#0FF796"),
-        ("紫罗兰", "#A78BFA"),
-        ("玫粉", "#F472B6"),
-        ("琥珀", "#FBBF24"),
-        ("青碧", "#22D3EE"),
-        ("石墨", "#94A3B8"),
-    ];
-
-    /// <summary>程序化回写滑条时置 true，避免触发遮罩重复写设置。</summary>
-    private bool _suppressDimSlider;
+    private MainWindow? _appearanceWindow;
     private bool _legacyRecoveryBusy;
 
     public SettingsPage()
@@ -66,22 +40,27 @@ public sealed partial class SettingsPage : Page
             }
         };
 
-        // 初始滑条位置 = 当前遮罩浓度（程序化赋值期间抑制事件）
-        _suppressDimSlider = true;
-        DimSlider.Value = BackgroundManager.DimOpacity * 100;
-        _suppressDimSlider = false;
+        AppearanceEditor.ThemeIndexRequested += index => ChangeAppearance(() => ViewModel.SelectedThemeIndex = index);
+        AppearanceEditor.MaterialIndexRequested += index => ChangeAppearance(() => ViewModel.SelectedMaterialIndex = index);
+        AppearanceEditor.ImageEnabledRequested += enabled => ChangeAppearance(() => ViewModel.BackgroundImageEnabled = enabled);
+        AppearanceEditor.AccentRequested += ApplyAccent;
+        AppearanceEditor.DimRequested += value => ChangeAppearance(() => BackgroundManager.SetDimOpacity(value));
+        AppearanceEditor.ChooseAccentRequested += ChooseCustomAccent;
+        AppearanceEditor.ChooseImageRequested += ChooseBackground;
+        AppearanceEditor.ResetImageRequested += () => ChangeAppearance(BackgroundManager.ResetToDefault);
+        RefreshAppearanceEditor();
 
-        var current = BackgroundManager.ResolveCurrent();
-        BackgroundStatusText.Text = DescribeBackground(current);
-        // 背景图片模式开关切换后状态文字跟随刷新（否则显示与现实相反）
         Loaded += (_, _) =>
         {
             ServiceLocator.GameTarget.Changed -= OnGameTargetChanged;
             ServiceLocator.GameTarget.Changed += OnGameTargetChanged;
             RefreshTargetControls();
-            BackgroundManager.Changed -= OnBackgroundChanged;
-            BackgroundManager.Changed += OnBackgroundChanged;
-            OnBackgroundChanged();
+            if (_appearanceWindow is { } oldWindow) oldWindow.DeskAppearanceChanged -= OnAppearanceChanged;
+            _appearanceWindow = App.MainWindow;
+            if (_appearanceWindow is { } window) window.DeskAppearanceChanged += OnAppearanceChanged;
+            BackgroundManager.Changed -= OnAppearanceChanged;
+            BackgroundManager.Changed += OnAppearanceChanged;
+            RefreshAppearanceEditor();
             Update.Attach(this, ConfirmUpdateAsync);
             RefreshLegacyRecoveryControls();
 
@@ -90,11 +69,11 @@ public sealed partial class SettingsPage : Page
         {
             _feedbackCancellation?.Cancel();
             ServiceLocator.GameTarget.Changed -= OnGameTargetChanged;
-            BackgroundManager.Changed -= OnBackgroundChanged;
+            BackgroundManager.Changed -= OnAppearanceChanged;
+            if (_appearanceWindow is { } window) window.DeskAppearanceChanged -= OnAppearanceChanged;
+            _appearanceWindow = null;
             Update.Detach(this);
         };
-
-        BuildAccentSwatches();
 
         // 三角洲安装目录：回显旧手动指定值 + 当前识别列表
         var overridePath = AppSettingsStore.Read().GameRootOverride;
@@ -153,8 +132,36 @@ public sealed partial class SettingsPage : Page
         if (result.Success) await Services.Backends.BackendProcmanService.Instance.ActivateSavedRulesAsync();
     }
 
-    private void OnBackgroundChanged() =>
-        BackgroundStatusText.Text = DescribeBackground(BackgroundManager.ResolveCurrent());
+    private void OnAppearanceChanged()
+    {
+        // System theme/transparency events are not user edits. Never write back or navigate here.
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(() => { if (IsLoaded) RefreshAppearanceEditor(); });
+            return;
+        }
+        if (IsLoaded) RefreshAppearanceEditor();
+    }
+
+    private void RefreshAppearanceEditor()
+    {
+        var settings = AppSettingsStore.Read();
+        ViewModel.ReadAppearancePreferences(settings);
+        var color = App.TryParseColor(settings.AccentColor, out var parsed) ? parsed : App.DefaultAccent;
+        AppearanceEditor.ShowAppearance(ViewModel.SelectedThemeIndex, ViewModel.SelectedMaterialIndex, color,
+            settings.BackgroundImageEnabled, settings.BackgroundDimOpacity,
+            DescribeBackground(settings, BackgroundManager.ResolveCurrent()), App.MainWindow?.DeskMaterialDescription ?? "");
+    }
+
+    private void ChangeAppearance(Action edit)
+    {
+        if (!IsLoaded) return;
+        string message = "";
+        try { edit(); }
+        catch (Exception ex) { message = "外观设置未完成：" + ex.Message; Log.Error("外观设置未完成", ex); }
+        RefreshAppearanceEditor();
+        AppearanceEditor.ShowNotice(message);
+    }
 
     private bool _updatingTargetControls;
     private bool _targetSelectionBusy;
@@ -274,73 +281,44 @@ public sealed partial class SettingsPage : Page
         }
     }
 
-    private static string DescribeBackground(string? current) => current is null
-        ? "当前未使用背景图（Mica 云母背景）"
-        : "当前背景：" + current;
-
-    // ---------------- 主题色 ----------------
-
-    private void BuildAccentSwatches()
+    private static string DescribeBackground(AppSettings settings, string? current)
     {
-        var current = AppSettingsStore.Read().AccentColor ?? "";
-        AccentSwatchList.Items.Clear();
-        foreach (var (name, hex) in AccentPresets)
+        if (!settings.BackgroundImageEnabled) return "已关闭；再次开启时保留原有图片选择。";
+        if (current is null) return "未找到背景图片，窗口使用所选材质。";
+        if (string.Equals(current, settings.BackgroundPath, StringComparison.OrdinalIgnoreCase)) return "自定义图片：" + current;
+        var builtIn = "内置图片：" + System.IO.Path.GetFileName(current);
+        return string.IsNullOrWhiteSpace(settings.BackgroundPath) ? builtIn : "原图片未找到，使用" + builtIn;
+    }
+
+    // A native color picker has its own live sample and keyboard-accessible RGB/hex input.
+    // Only the Apply action commits; closing or navigating away keeps the previous accent.
+    private async void ChooseCustomAccent()
+    {
+        if (!IsLoaded) return;
+        try
         {
-            var color = App.TryParseColor(hex, out var c) ? c : App.DefaultAccent;
-            AccentSwatchList.Items.Add(new AccentOption
+            var picker = new ColorPicker
             {
-                Name = name,
-                Hex = hex,
-                Color = color,
-                IsSelected = hex.Equals(current, StringComparison.OrdinalIgnoreCase),
-            });
+                IsAlphaEnabled = false, IsColorSliderVisible = true, IsColorPreviewVisible = true,
+                IsHexInputVisible = true, IsColorChannelTextInputVisible = true, IsMoreButtonVisible = false,
+                MinWidth = 0,
+                Color = App.TryParseColor(AppSettingsStore.Read().AccentColor, out var current) ? current : App.DefaultAccent,
+            };
+            var dialog = new ContentDialog
+            {
+                XamlRoot = XamlRoot, Title = "自定义主题色", Content = picker,
+                PrimaryButtonText = "应用颜色", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Primary,
+            };
+            if (await dialog.ShowWithBackendRecoveryAsync() == ContentDialogResult.Primary && IsLoaded) ApplyAccent(picker.Color);
         }
-    }
-
-    private void AccentSwatch_Click(object sender, RoutedEventArgs e)
-    {
-        if (sender is Button { Tag: string hex } && App.TryParseColor(hex, out var color))
-        {
-            ApplyAccent(color);
-        }
-    }
-
-    private async void CustomAccentButton_Click(object sender, RoutedEventArgs e)
-    {
-        var picker = new ColorPicker
-        {
-            IsAlphaEnabled = false,
-            IsColorSliderVisible = true,
-            IsColorPreviewVisible = true,
-            MinWidth = 260,
-            Color = App.TryParseColor(AppSettingsStore.Read().AccentColor, out var current)
-                ? current
-                : App.DefaultAccent,
-        };
-
-        var dialog = new ContentDialog
-        {
-            XamlRoot = XamlRoot,
-            Title = "自定义主题色",
-            Content = picker,
-            PrimaryButtonText = "应用",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-
-        if (await dialog.ShowWithBackendRecoveryAsync() == ContentDialogResult.Primary)
-        {
-            ApplyAccent(picker.Color);
-        }
+        catch (Exception ex) { AppearanceEditor.ShowNotice("打开颜色选择器失败：" + ex.Message); }
     }
 
     private void ApplyAccent(Windows.UI.Color color)
     {
-        App.SetAccentColor(color);
-
-        // 色板勾选状态刷新 + 延迟重建当前页面（让 ToggleSwitch 等默认控件取到新强调色）
-        BuildAccentSwatches();
-        DispatcherQueue.TryEnqueue(() => App.MainWindow?.RefreshCurrentPage());
+        var existing = App.TryParseColor(AppSettingsStore.Read().AccentColor, out var parsed) ? parsed : App.DefaultAccent;
+        if (existing.R == color.R && existing.G == color.G && existing.B == color.B) return;
+        ChangeAppearance(() => App.SetAccentColor(color));
     }
 
     // ---------------- 三角洲安装目录管理（多安装） ----------------
@@ -521,55 +499,22 @@ public sealed partial class SettingsPage : Page
 
     // ---------------- 背景 ----------------
 
-    private async void PickBackgroundButton_Click(object sender, RoutedEventArgs e)
+    private async void ChooseBackground()
     {
-        if (App.MainWindow is null)
-        {
-            return;
-        }
-
-        var picker = new FileOpenPicker();
-        WinRT.Interop.InitializeWithWindow.Initialize(
-            picker, WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow));
-        picker.FileTypeFilter.Add(".png");
-        picker.FileTypeFilter.Add(".jpg");
-        picker.FileTypeFilter.Add(".jpeg");
-        picker.FileTypeFilter.Add(".webp");
-
-        var file = await picker.PickSingleFileAsync();
-        if (file is null)
-        {
-            return;
-        }
-
+        if (!IsLoaded || App.MainWindow is not { } window) return;
         try
         {
-            BackgroundManager.SetCustomImage(file.Path);
-            BackgroundStatusText.Text = "背景已更新：" + file.Name;
+            // Windows App SDK 1.8's picker accepts the owning WindowId, including elevated desktops.
+            var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(window.AppWindow.Id);
+            foreach (var ext in new[] { ".png", ".jpg", ".jpeg", ".webp" }) picker.FileTypeFilter.Add(ext);
+            var file = await picker.PickSingleFileAsync();
+            if (file is null || !IsLoaded || !ViewModel.BackgroundImageEnabled) return;
+            // Selecting the application's existing custom copy is a no-op, not a request to replace it with itself.
+            var previous = AppSettingsStore.Read().BackgroundPath;
+            if (string.Equals(file.Path, previous, StringComparison.OrdinalIgnoreCase)) return;
+            ChangeAppearance(() => BackgroundManager.SetCustomImage(file.Path));
         }
-        catch (Exception ex)
-        {
-            BackgroundStatusText.Text = "设置背景失败：" + ex.Message;
-        }
-    }
-
-    private void ResetBackgroundButton_Click(object sender, RoutedEventArgs e)
-    {
-        BackgroundManager.ResetToDefault();
-        var current = BackgroundManager.ResolveCurrent();
-        BackgroundStatusText.Text = current is null
-            ? "已恢复默认（Mica 云母背景）"
-            : "已恢复内置背景：" + current;
-    }
-
-    private void DimSlider_ValueChanged(object sender, RoutedEventArgs e)
-    {
-        if (_suppressDimSlider)
-        {
-            return;
-        }
-
-        BackgroundManager.SetDimOpacity(DimSlider.Value / 100);
+        catch (Exception ex) { AppearanceEditor.ShowNotice("选择背景图片失败：" + ex.Message); }
     }
 
     private void OpenLogFolderButton_Click(object sender, RoutedEventArgs e)

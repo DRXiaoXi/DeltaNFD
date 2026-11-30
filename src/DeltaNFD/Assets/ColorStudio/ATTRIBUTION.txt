@@ -1,0 +1,16 @@
+颜色与显示 · 内置游戏截图 / Bundled game screenshot
+
+sample.jpg
+作品 / Title: “0 A.D. - a rare sight” (Alpine Valleys skirmish map)
+作者 / Credit: Wildfire Games, 2013-12-07 · https://play0ad.com/
+来源 / Source: https://commons.wikimedia.org/wiki/File:0_A.D._-_a_rare_sight.jpg
+来源记录 / Source revision: https://commons.wikimedia.org/w/index.php?oldid=740095166
+原图 / Original: https://upload.wikimedia.org/wikipedia/commons/f/f2/0_A.D._-_a_rare_sight.jpg
+许可 / License: Creative Commons Attribution-ShareAlike 3.0 Unported (CC BY-SA 3.0)
+https://creativecommons.org/licenses/by-sa/3.0/ · Legal code: CC-BY-SA-3.0.txt
+
+分发的 JPEG 与原文件字节完全相同，未剪裁、调色或去除署名。它是《0 A.D.》游戏中的 Alpine Valleys 场景，不是《三角洲行动》截图。可换成自己的截图预览。色彩工作台在内存中呈现对照，不覆盖原图。
+The distributed JPEG is the unmodified original, including its watermark. No endorsement by Wildfire Games is implied. If redistributing a modified version of this image, credit the author, identify the changes and retain the same CC BY-SA 3.0 license. This notice concerns the image, not the application or an image chosen by its user.
+
+1396 × 776 · 251871 bytes
+SHA-256: d8cf84e32acf687c2abfc4e1b4390995da82d0e807ece4bd7f3ad3a097913e3b

@@ -1,4 +1,4 @@
-﻿using System.Text.RegularExpressions;
+using System.Text.RegularExpressions;
 using System.Xml.Linq;
 
 /// <summary>
@@ -34,8 +34,13 @@ internal static class UiDensityChecks
         Check(Setter(styles, "NoteStyle", "FontSize") == "13", "note text is 13");
         foreach (var key in new[] { "CaptionStyle", "WarningTextStyle", "CriticalTextStyle" })
             Check(styles.Descendants().Any(e => (string?)e.Attribute(X + "Key") == key), "style exists: " + key);
-        Check(Setter(appXaml, "CardBorderStyle", "CornerRadius") == "8", "card radius 8");
-        Check(Setter(appXaml, "AccentButtonStyle", "CornerRadius") == "4" && Setter(styles, "SecondaryButtonStyle", "CornerRadius") == "4", "button radius 4");
+        var tiles = XDocument.Parse(Source("Themes", "TileStyles.xaml"));
+        string? Base(XDocument doc, string key) => (string?)doc.Descendants().Single(e => e.Name.LocalName == "Style" && (string?)e.Attribute(X + "Key") == key).Attribute("BasedOn");
+        Check(Setter(appXaml, "CardBorderStyle", "CornerRadius") == "10" && Setter(appXaml, "CardBorderStyle", "Background") == "{ThemeResource DeskP2CardBrush}"
+            && Setter(appXaml, "CardBorderStyle", "BorderBrush") == "{ThemeResource DeskP2StrokeBrush}", "P2 card geometry and live surface/border colors come from the shared style");
+        Check(Base(appXaml, "PrimaryButtonStyle") == "{StaticResource DeskPrimaryButtonStyle}" && Base(tiles, "DeskPrimaryButtonStyle") == "{StaticResource AccentButtonStyle}"
+            && Setter(tiles, "DeskPrimaryButtonStyle", "CornerRadius") == "6" && Base(styles, "SecondaryButtonStyle") == "{StaticResource DefaultButtonStyle}" && Setter(styles, "SecondaryButtonStyle", "CornerRadius") == "4",
+            "both compact secondary and higher-emphasis actions retain native focus/disabled templates instead of copying skins");
         Check(Setter(appXaml, "ChipBorderStyle", "CornerRadius") == "4", "chip radius 4");
         Check((string?)appXaml.Descendants().Single(e => (string?)e.Attribute(X + "Key") == "CardDescStyle").Attribute("BasedOn") == "{StaticResource NoteStyle}",
             "card description shares the note style");

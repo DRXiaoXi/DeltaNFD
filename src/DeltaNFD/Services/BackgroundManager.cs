@@ -14,10 +14,10 @@ public static class BackgroundManager
 
     private static readonly string[] SupportedExtensions = [".png", ".jpg", ".jpeg", ".webp"];
 
-    /// <summary>当前生效的背景图路径；null = 无背景（Mica）。</summary>
+    /// <summary>当前应用内图片的路径；null 表示不显示图片，不决定窗口材质。</summary>
     public static string? ResolveCurrent()
     {
-        // 背景图片模式关闭：一律无背景（Mica），设置页同时锁定深色主题
+        // 图片开关与明暗主题、系统背板分别生效。
         if (!AppSettingsStore.Read().BackgroundImageEnabled)
         {
             return null;
@@ -35,7 +35,7 @@ public static class BackgroundManager
             .FirstOrDefault(File.Exists);
     }
 
-    /// <summary>暗色遮罩不透明度（0~1，默认 0.55）。</summary>
+    /// <summary>主题遮罩浓度（0~1，默认 0.55）；只影响图片。</summary>
     public static double DimOpacity =>
         Math.Clamp(AppSettingsStore.Read().BackgroundDimOpacity, 0, 1);
 
@@ -60,7 +60,7 @@ public static class BackgroundManager
         Changed?.Invoke();
     }
 
-    /// <summary>移除自定义背景（回到内置 Assets\background.* 或 Mica）。</summary>
+    /// <summary>移除自定义图片；若无内置 Assets\background.*，不显示图片层。</summary>
     public static void ResetToDefault()
     {
         if (Directory.Exists(CustomDir))
@@ -75,17 +75,18 @@ public static class BackgroundManager
         Changed?.Invoke();
     }
 
-    /// <summary>开关背景图片模式（false = Mica 云母背景），并广播变更。</summary>
+    /// <summary>开关应用内图片层，并广播变更；不改 Windows 背板或明暗模式。</summary>
     public static void SetBackgroundImageEnabled(bool enabled)
     {
-        AppSettingsStore.Update(s => s.BackgroundImageEnabled = enabled);
+        AppSettingsStore.UpdateRequired(s => s.BackgroundImageEnabled = enabled);
         Changed?.Invoke();
     }
 
-    /// <summary>调整遮罩浓度（0=不遮 1=全黑）并广播变更。</summary>
+    /// <summary>调整图片遮罩浓度（0=不遮，1=主题遮罩色）并广播变更。</summary>
     public static void SetDimOpacity(double value)
     {
-        AppSettingsStore.Update(s => s.BackgroundDimOpacity = Math.Clamp(value, 0, 1));
+        if (!double.IsFinite(value)) throw new ArgumentOutOfRangeException(nameof(value));
+        AppSettingsStore.UpdateRequired(s => s.BackgroundDimOpacity = Math.Clamp(value, 0, 1));
         Changed?.Invoke();
     }
 }

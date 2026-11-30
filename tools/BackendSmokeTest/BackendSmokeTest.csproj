@@ -8,8 +8,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>BackendSmokeTest</RootNamespace>
     <!-- 与产品同版本：官方后端客户端（已链接进本测试）按 AppVersion 校验后端版本。 -->
-    <Version>0.9502</Version>
-    <InformationalVersion>Beta0.95-RC2</InformationalVersion>
+    <Version>0.9600</Version>
+    <InformationalVersion>Alpha0.96</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -68,6 +68,8 @@
     <Compile Include="..\..\src\DeltaNFD\Native\FrameDisplayMode*.cs" />
     <Compile Include="..\..\src\DeltaNFD\Native\FrameDisplaySession.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\FrameDisplayService.cs" />
+    <Compile Include="..\..\src\DeltaNFD\Services\ColorDisplay*.cs;..\..\src\DeltaNFD\Services\ColorFollowStore.cs;..\..\src\DeltaNFD\Services\DisplayOutputGate.cs" />
+    <Compile Include="..\..\src\DeltaNFD\DisplayNative\*.cs;..\..\src\DeltaNFD\DisplayTools\*.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\OfflineRestoreHandover.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\OfflineModeCoordinator.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\OfflineModeRetirement.cs" />
@@ -111,6 +113,12 @@
     <Compile Include="..\..\src\DeltaNFD\Services\DashboardHealthPresentation.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\DashboardMemoryHealth.cs" />
     <Compile Include="..\..\src\DeltaNFD\ViewModels\DashboardViewModel.ReadOnly.cs" />
+    <Compile Include="..\..\src\DeltaNFD\ViewModels\DashboardViewModel.PlayerDesk.cs" />
+    <Compile Include="..\..\src\DeltaNFD\Services\PlayerDeskHealthPresentation.cs" />
+    <Compile Include="..\..\src\DeltaNFD\Services\PlayerDeskCatalog.cs" />
+    <Compile Include="..\..\src\DeltaNFD\Services\ToolStudioCatalog.cs" />
+    <Compile Include="..\..\src\DeltaNFD\Services\DeskAppearancePalette.cs" />
+    <Compile Include="..\..\src\DeltaNFD\MainWindow.PlayerDesk.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\RuntimeDetectionPreference.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\RuntimeRepairGuidance.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\GpuSpoofPendingRecovery.cs" />

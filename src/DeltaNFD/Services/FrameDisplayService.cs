@@ -24,13 +24,17 @@ internal static class FrameDisplayService
 
     internal static Task<FrameDisplayReply> RestoreAsync() => ExchangeAsync("restore", stopWhenIdle: true);
 
+    internal static Task<FrameDisplayReply> ReleaseAsync(string token) => token.Length == 32 && token.All(Uri.IsHexDigit)
+        ? ExchangeAsync("release " + token, stopWhenIdle: true)
+        : Task.FromResult(new FrameDisplayReply(false, FrameDisplayState.RestorePending, "显示核对凭据已失效。"));
+
     private static async Task<FrameDisplayReply> ExchangeAsync(string command, bool start = false, bool stopWhenIdle = false)
     {
         await Sync.WaitAsync().ConfigureAwait(false);
         try
         {
             if (_worker is null && !start)
-                return new FrameDisplayReply(command != "keep", FrameDisplayState.Idle, "当前没有需要恢复的临时分辨率。");
+                return new FrameDisplayReply(!command.StartsWith("keep ", StringComparison.Ordinal) && !command.StartsWith("release ", StringComparison.Ordinal), FrameDisplayState.Idle, "当前没有需要恢复的临时分辨率。");
 
             _worker ??= StartWorker();
             var worker = _worker;

@@ -16,6 +16,20 @@ public sealed partial class RuntimePage
         catch (Exception ex) { await ShowRuntimeExceptionAsync(ex); }
     }
 
+    private async void OpenDirectXMediaToolFolder_Click(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            var path = Path.Combine(AppContext.BaseDirectory, "Tools");
+            var folder = await Windows.Storage.StorageFolder.GetFolderFromPathAsync(path);
+            var options = new Windows.System.FolderLauncherOptions();
+            options.ItemsToSelect.Add(await folder.GetFileAsync("DirectXMediaImport.exe"));
+            if (!await Windows.System.Launcher.LaunchFolderAsync(folder, options))
+                throw new IOException("请打开本产品 Tools 目录中的 DirectXMediaImport.exe，然后选择本地微软原件。");
+        }
+        catch (Exception ex) { await ShowRuntimeExceptionAsync(ex); }
+    }
+
     private async void OpenBaselineFolder_Click(object sender, RoutedEventArgs e)
     {
         if (!ViewModel.CanUseBaselineActions) return;

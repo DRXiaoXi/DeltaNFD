@@ -19,12 +19,30 @@ internal static class SystemInspectionCache
     internal static Task<PagefileInfo> Pagefile() { lock (Gate) return _pagefile ??= new PagefileInspection().GetInfoAsync(); }
     internal static Task<BxBackupStatus> Backups() { lock (Gate) return _backups ??= OptimizationBackupInspection.ReadAsync(); }
     internal static Task<List<AdvancedTweakGroup>> Groups() { lock (Gate) return _groups ??= new AdvancedTweakInspection().GetGroupsAsync(); }
+    private static Task<(int Tweaks, int Startup)>? _otherBackups;
+    private static Task<ulong?>? _physicalMemory;
+    internal static Task<ulong?> InstalledMemory() { lock (Gate) return _physicalMemory ??= InspectionScheduler.Run(PhysicalMemoryInspection.InstalledBytes); }
+    internal static Task<(int Tweaks, int Startup)> OtherBackups()
+    {
+        lock (Gate) return _otherBackups ??= InspectionScheduler.Run(() =>
+        {
+            int tweaks;
+            try { tweaks = TweakBackupStore.Default.GetAllStrict().Count; }
+            catch (Exception ex) { throw new IOException("深度优化/虚拟内存备份待核对：" + ex.Message, ex); }
+            try { return (tweaks, StartupItemInspection.Store().ReadAll().Count); }
+            catch (Exception ex) { throw new IOException("自启动项目备份待核对：" + ex.Message, ex); }
+        });
+    }
     internal static async Task PreloadAsync()
     {
         var errors = new List<string>();
-        foreach (var read in new Func<Task>[] { async () => { await Pagefile(); }, async () => { var b = await Backups(); if (!b.Readable) throw new IOException(b.Error); }, async () => { await Groups(); } })
+        foreach (var read in new Func<Task>[] { async () => { await Pagefile(); }, async () => { var b = await Backups(); if (!b.Readable) throw new IOException(b.Error); }, async () => { await OtherBackups(); }, async () => { await InstalledMemory(); }, async () => { await Groups(); } })
             try { await read(); } catch (Exception ex) { errors.Add(ex.Message); }
         if (errors.Count > 0) throw new IOException(string.Join("；", errors));
     }
-    internal static void Invalidate() { lock (Gate) { _pagefile = null; _backups = null; _groups = null; Gears.Clear(); Services.Clear(); } }
+    internal static void Invalidate(bool notifyInventory = true)
+    {
+        lock (Gate) { _pagefile = null; _backups = null; _groups = null; _drives = null; _otherBackups = null; _physicalMemory = null; Gears.Clear(); Services.Clear(); }
+        if (notifyInventory) OptimizationScan.MarkStale();
+    }
 }

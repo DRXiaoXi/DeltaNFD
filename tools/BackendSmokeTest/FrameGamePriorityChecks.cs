@@ -271,7 +271,7 @@ internal static class FrameGamePriorityChecks
             var reset = new FactoryResetConfiguration(resetRoot); reset.Backup(); reset.PauseAutomation();
             Check(!AppSettingsStore.Read(Path.Combine(resetRoot, "settings.json")).FrameGamePriorityEnabled,
                 "Factory reset pauses priority automation before restoring configuration.");
-            reset.CommitDefaults();
+            await reset.CommitAfterRecoveryAsync(() => Task.FromResult(OperationResult.Ok("verified fixture")));
             Check(File.ReadAllText(resetJournal) == File.ReadAllText(Path.Combine(reset.BackupDirectory, "frame-game-priority.json")),
                 "Factory reset backs up and preserves the new durable priority originals.");
 

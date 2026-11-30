@@ -9,24 +9,37 @@ namespace DeltaNFD.Views;
 
 public sealed partial class SystemOptimizePage : Page
 {
-    private void StartupItems_Click(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(StartupItemsPage));
+    private void StartupItems_Click(object sender, RoutedEventArgs e)
+    {
+        if (_load.Ready) Frame.Navigate(typeof(StartupItemsPage));
+    }
     private readonly DeltaNFD.Services.Backends.PageBackendLease? _pageOwner = DeltaNFD.Services.Backends.PageBackendSessions.Manager.Current;
     private readonly IDefenderGuardService _pageDefender = ServiceLocator.DefenderGuard;
     public void RefreshGameReadOnlyState()
     {
-        ViewModel.GameReadOnly = ViewModel.Bx.GameReadOnly = Services.Backends.PageBackendSessions.Manager.DeltaRunning != false;
+        ViewModel.GameReadOnly = ViewModel.Bx.GameReadOnly = Services.Backends.PageBackendSessions.Manager.DeltaRunning != false || _pageOwner is not { IsAvailable: true };
         SystemReadOnlyNotice.IsOpen = ViewModel.GameReadOnly;
-        SystemReadOnlyNotice.Message = Services.Backends.PageBackendSessions.SystemWriteBlocker ?? "";
+        SystemReadOnlyNotice.Message = Services.Backends.PageBackendSessions.SystemWriteBlocker ?? (_pageOwner?.Status is { Length: > 0 } status ? status : "栏目尚未取得写入租约。");
     }
     private bool _suppressBxToggle;
-    public SystemOptimizeViewModel ViewModel { get; } = new();
+    private readonly SystemOptimizePageLoad _load;
+    public SystemOptimizeViewModel ViewModel { get; }
+    private bool OwnsCurrentPage() => _pageOwner is { Route: "system" }
+        && ReferenceEquals(_pageOwner, Services.Backends.PageBackendSessions.Manager.Current) && ReferenceEquals(Frame?.Content, this);
+    private bool CanEditLoadedPage() => _load.MayEdit(_pageOwner is { IsAvailable: true }, Services.Backends.PageBackendSessions.Manager.DeltaRunning);
 
     public SystemOptimizePage()
     {
+        // All writers, including the startup-items restore caller, remain bound to this visit's lease.
+        using (Services.Backends.PageBackendSessions.ConstructFor(_pageOwner)) ViewModel = new();
+        _load = new(OwnsCurrentPage, ViewModel.PreparePageAsync);
+        ViewModel.PageAdmission = ViewModel.Bx.PageAdmission = CanEditLoadedPage;
+        ViewModel.Bx.ReportReadFailure = _load.ReportProjectionFailure;
         InitializeComponent();
         RefreshGameReadOnlyState();
-        Loaded += (_, _) => ViewModel.Bx.AttachPreload();
-        Unloaded += (_, _) => ViewModel.Bx.DetachPreload();
+        _load.Changed += RenderLoadState;
+        Loaded += Page_Loaded;
+        Unloaded += (_, _) => LeavePage();
 
         // 扩展优化库高危操作确认弹窗（ViewModel 不依赖 UI 类型，通过钩子注入）
         ViewModel.Bx.ConfirmHook = async name =>
@@ -122,6 +135,57 @@ public sealed partial class SystemOptimizePage : Page
         ViewModel.Bx.WindowsHelloGuidanceHook = ShowWindowsHelloGuidanceAsync;
     }
 
+    private async void Page_Loaded(object sender, RoutedEventArgs e)
+    {
+        if (_load.Attached || !OwnsCurrentPage()) return;
+        OptimizationScan.Changed += OnInventoryChanged;
+        ViewModel.Bx.PropertyChanged += OnActivityChanged;
+        ViewModel.PropertyChanged += OnActivityChanged;
+        await _load.EnterAsync();
+    }
+
+    protected override void OnNavigatedFrom(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
+    {
+        LeavePage(); // Do not wait for an unloading animation to revoke input.
+        base.OnNavigatedFrom(e);
+    }
+    private void LeavePage()
+    {
+        OptimizationScan.Changed -= OnInventoryChanged;
+        ViewModel.Bx.PropertyChanged -= OnActivityChanged;
+        ViewModel.PropertyChanged -= OnActivityChanged;
+        _load.Leave();
+    }
+    private void OnInventoryChanged()
+    {
+        if (!DispatcherQueue.HasThreadAccess) { DispatcherQueue.TryEnqueue(() => { if (_load.Attached) RenderLoadState(); }); return; }
+        if (_load.Attached) RenderLoadState();
+    }
+    private void OnActivityChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(ViewModel.PagefileBusy) or nameof(ViewModel.Bx.IsBusy) or nameof(ViewModel.Bx.IsApplyingBatch)) RenderLoadState();
+    }
+    private bool WorkInProgress => ViewModel.PagefileBusy || ViewModel.Bx.IsBusy || ViewModel.Bx.IsApplyingBatch;
+    private void RenderLoadState()
+    {
+        var ready = _load.Ready;
+        SystemActions.IsEnabled = ready;
+        SystemActions.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        SystemLoadPanel.Visibility = ready ? Visibility.Collapsed : Visibility.Visible;
+        SystemLoadSummary.Visibility = ready ? Visibility.Visible : Visibility.Collapsed;
+        SystemLoadSummary.Text = ready ? OptimizationScan.Snapshot.Message : string.Empty;
+        SystemLoadRing.Visibility = _load.Busy ? Visibility.Visible : Visibility.Collapsed;
+        SystemLoadRing.IsActive = _load.Busy;
+        SystemLoadTitle.Text = _load.Title;
+        SystemLoadDetail.Text = _load.Detail;
+        SystemLoadRetry.Visibility = _load.CanRetry ? Visibility.Visible : Visibility.Collapsed;
+        SystemLoadRetry.IsEnabled = _load.CanRetry && !WorkInProgress;
+    }
+    private async void ReloadInventory_Click(object sender, RoutedEventArgs e)
+    {
+        if (_load.CanRetry && !WorkInProgress) await _load.ReadAsync(true);
+    }
+
     private static string BuildGroupHeader(string groupName, int warningCount) =>
         $"{groupName}（{warningCount} 项影响）";
 
@@ -129,7 +193,7 @@ public sealed partial class SystemOptimizePage : Page
 
     private void BxChip_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is ToggleButton toggle && toggle.DataContext is BxSectionChipVm chip)
+        if (_load.Ready && sender is ToggleButton toggle && toggle.DataContext is BxSectionChipVm chip)
         {
             ViewModel.Bx.SelectedSection = chip;
         }
@@ -138,7 +202,7 @@ public sealed partial class SystemOptimizePage : Page
     /// <summary>扩展优化库开关拨动：仅记录意图，应用由「应用更改」统一执行。</summary>
     private async void BxToggle_Toggled(object sender, RoutedEventArgs e)
     {
-        if (_suppressBxToggle || sender is not ToggleSwitch toggle || toggle.DataContext is not BxItemVm row ||
+        if (!CanEditLoadedPage() || _suppressBxToggle || sender is not ToggleSwitch toggle || toggle.DataContext is not BxItemVm row ||
             !toggle.IsLoaded || !ViewModel.Bx.Items.Contains(row) || row.IsUpdatingState || toggle.IsOn == row.IsOn)
         {
             return;
@@ -166,7 +230,7 @@ public sealed partial class SystemOptimizePage : Page
 
     private async void RestoreSecurityItem_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is not Button { DataContext: BxItemVm row } || !ViewModel.Bx.Items.Contains(row)
+        if (!CanEditLoadedPage() || sender is not Button { DataContext: BxItemVm row } || !ViewModel.Bx.Items.Contains(row)
             || !row.ShowSecurityRestore || !row.CanEdit) return;
         await ViewModel.Bx.ToggleAsync(row, false);
         ViewModel.Bx.StatusText = row.DisplayName + "：已准备恢复本项原值，请点击应用更改；其他条目不受此按钮影响。";
@@ -175,7 +239,7 @@ public sealed partial class SystemOptimizePage : Page
     /// <summary>多档位条目：切换档位仅记录意图，应用由「应用更改」统一执行。</summary>
     private void GearSelection_Changed(object sender, SelectionChangedEventArgs e)
     {
-        if (sender is not ComboBox combo || combo.DataContext is not BxItemVm row ||
+        if (!CanEditLoadedPage() || sender is not ComboBox combo || combo.DataContext is not BxItemVm row ||
             !combo.IsLoaded || !ViewModel.Bx.Items.Contains(row) || row.IsUpdatingState || combo.SelectedIndex == row.SelectedGearIndex)
         {
             return;
@@ -187,7 +251,7 @@ public sealed partial class SystemOptimizePage : Page
 
     private void BxDetailsButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement { DataContext: BxItemVm row })
+        if (_load.Ready && sender is FrameworkElement { DataContext: BxItemVm row })
         {
             row.DetailsVisible = !row.DetailsVisible;
         }
@@ -195,11 +259,7 @@ public sealed partial class SystemOptimizePage : Page
 
     private async void BxRefreshButton_Click(object sender, RoutedEventArgs e)
     {
-        // 显式刷新：作废主页扫描缓存后全量重读
-        OptimizationScan.Invalidate();
-        await ServiceLocator.Bx.InvalidateTaskCacheAsync();
-        await ServiceLocator.Bx.InvalidateAppxCacheAsync();
-        await ViewModel.Bx.LoadItemsAsync();
+        if (_load.Ready && !WorkInProgress) await _load.ReadAsync(true);
     }
 
     // ---------------- UP推荐：虚拟内存（页面文件）设置 ----------------
@@ -263,6 +323,7 @@ public sealed partial class SystemOptimizePage : Page
 
     private async void RestorePagefileButton_Click(object sender, RoutedEventArgs e)
     {
+        if (!CanEditLoadedPage()) return;
         var confirm = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -294,6 +355,7 @@ public sealed partial class SystemOptimizePage : Page
 
     private async void RestoreOriginalPagefileButton_Click(object sender, RoutedEventArgs e)
     {
+        if (!CanEditLoadedPage()) return;
         var confirm = new ContentDialog
         {
             XamlRoot = XamlRoot,

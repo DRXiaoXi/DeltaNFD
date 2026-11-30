@@ -1,0 +1,127 @@
+<Page x:Class="DeltaNFD.Views.ColorDisplayPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:controls="using:DeltaNFD.Controls"
+      NavigationCacheMode="Required" Foreground="{ThemeResource DeskP2TextBrush}">
+    <Page.Resources>
+        <Style x:Key="ColorNote" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="13"/><Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Foreground" Value="{ThemeResource DeskP2MutedBrush}"/>
+        </Style>
+        <Style x:Key="ColorHeading" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="22"/><Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="TextWrapping" Value="Wrap"/><Setter Property="AutomationProperties.HeadingLevel" Value="Level2"/>
+        </Style>
+        <Style x:Key="GradeSlider" TargetType="Slider">
+            <Setter Property="HorizontalAlignment" Value="Stretch"/><Setter Property="MinWidth" Value="0"/>
+            <Setter Property="UseSystemFocusVisuals" Value="True"/>
+        </Style>
+    </Page.Resources>
+    <ScrollViewer x:Name="PageScroll" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch" VerticalScrollBarVisibility="Auto">
+        <!-- Keep the viewport independent of whichever color/display section is mounted. -->
+        <Grid HorizontalAlignment="Stretch">
+        <Grid x:Name="PageCanvas" MaxWidth="1200" Padding="28,20,28,28" RowSpacing="12" SizeChanged="Canvas_SizeChanged">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <StackPanel Spacing="3">
+                <TextBlock Text="颜色与显示" FontSize="32" FontWeight="Bold" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level1"/>
+                <TextBlock x:Name="SectionSummary" Text="对照同一张图片，制作自己的显示配置。" Style="{StaticResource ColorNote}" FontSize="14"/>
+            </StackPanel>
+            <Border Grid.Row="1" BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="0,0,0,1">
+                <Grid>
+                    <controls:DeskFlowPanel x:Name="Sections" Spacing="18" RowSpacing="4" Margin="0,0,0,5" AutomationProperties.Name="颜色与显示分区">
+                        <RadioButton x:Name="ColorTab" Content="ICC 调色" Checked="Section_Checked" UseSystemFocusVisuals="True" AutomationProperties.AutomationId="display-color"/>
+                        <RadioButton x:Name="NvidiaTab" Content="NVIDIA 调色" Checked="Section_Checked" UseSystemFocusVisuals="True" Visibility="Collapsed" AutomationProperties.AutomationId="display-nvidia"/>
+                        <RadioButton x:Name="WorkshopTab" Content="颜色工坊" Checked="Section_Checked" UseSystemFocusVisuals="True" AutomationProperties.AutomationId="display-workshop"/>
+                        <RadioButton x:Name="CrosshairTab" Content="准星" Checked="Section_Checked" UseSystemFocusVisuals="True" AutomationProperties.AutomationId="display-crosshair"/>
+                        <RadioButton x:Name="ResolutionTab" Content="分辨率" Checked="Section_Checked" UseSystemFocusVisuals="True" AutomationProperties.AutomationId="display-resolution"/>
+                    </controls:DeskFlowPanel>
+                    <ComboBox x:Name="CompactSections" Header="当前分区" Visibility="Collapsed" HorizontalAlignment="Stretch" Margin="0,0,0,8" SelectionChanged="CompactSections_Changed" AutomationProperties.Name="选择颜色与显示分区" AutomationProperties.AutomationId="display-section-menu"/>
+                </Grid>
+            </Border>
+            <Border x:Name="ColorWorkbench" Grid.Row="2" Background="{ThemeResource DeskP2CardBrush}" BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="1" CornerRadius="12">
+                <Grid x:Name="WorkbenchGrid">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="InspectorColumn" Width="0"/></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <Border x:Name="ProofField" Padding="20,17,20,16" Background="{ThemeResource DeskP2InsetBrush}" CornerRadius="11,11,0,0">
+                        <StackPanel Spacing="12">
+                            <Grid x:Name="ProofHeader" ColumnSpacing="8" RowSpacing="5" SizeChanged="ProofHeader_SizeChanged">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <TextBlock Text="图片对照" Style="{StaticResource ColorHeading}" VerticalAlignment="Center"/>
+                                <ComboBox x:Name="ProofModeSelector" Grid.Column="1" SelectedIndex="0" HorizontalAlignment="Left" VerticalAlignment="Center" SelectionChanged="ProofMode_SelectionChanged" AutomationProperties.Name="右图预览方式">
+                                    <ComboBoxItem Content="ICC 转换预览"/><ComboBoxItem Content="仅校准曲线"/><ComboBoxItem Content="桌面灰阶拟合"/>
+                                </ComboBox>
+                            </Grid>
+                            <controls:ColorProofPair x:Name="Proof"/>
+                            <TextBlock x:Name="ProofState" Style="{StaticResource ColorNote}" Text="正在准备图片…"/>
+                            <controls:DeskFlowPanel Spacing="8" RowSpacing="6">
+                                <Button x:Name="ChooseImageButton" Content="更换图片…" Click="ChooseImage_Click" UseSystemFocusVisuals="True" AutomationProperties.HelpText="从本地选择 JPEG 或 PNG，不截取桌面。"/>
+                                <ToggleButton x:Name="ZoomButton" Content="中心放大 2×" Click="Zoom_Click" UseSystemFocusVisuals="True" AutomationProperties.Name="两图同步中心放大两倍"/>
+                                <Button x:Name="UseSampleButton" Content="使用内置示例" Click="UseSample_Click" Visibility="Collapsed" UseSystemFocusVisuals="True"/>
+                            </controls:DeskFlowPanel>
+                            <TextBlock x:Name="SourceCaption" Style="{StaticResource ColorNote}" IsTextSelectionEnabled="True"/>
+                        </StackPanel>
+                    </Border>
+                    <Border x:Name="InspectorPane" Grid.Row="1" BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="0,1,0,0" Padding="20,14,20,19">
+                        <StackPanel Spacing="10">
+                            <TextBlock x:Name="DraftTitle" Text="ICC 草稿" Style="{StaticResource ColorHeading}"/>
+                            <controls:DeskFlowPanel x:Name="EditorSections" Spacing="12" RowSpacing="2" AutomationProperties.Name="ICC 草稿操作">
+                                <RadioButton x:Name="GradeTab" Content="调色" Checked="Editor_Checked" UseSystemFocusVisuals="True"/><RadioButton x:Name="FileTab" Content="ICC 文件" Checked="Editor_Checked" UseSystemFocusVisuals="True"/><RadioButton x:Name="SystemTab" Content="应用与还原" Checked="Editor_Checked" UseSystemFocusVisuals="True"/>
+                            </controls:DeskFlowPanel>
+                            <Grid>
+                                <StackPanel x:Name="GradePanel" Spacing="8">
+                                    <TextBlock x:Name="GradeSource" Style="{StaticResource ColorNote}"/>
+                                    <Grid x:Name="GradeGrid" ColumnSpacing="18" RowSpacing="8" SizeChanged="GradeGrid_SizeChanged">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="GradeCol2" Width="*"/><ColumnDefinition x:Name="GradeCol3" Width="*"/></Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                        <Slider x:Name="BrightnessSlider" Header="亮度　0%" Style="{StaticResource GradeSlider}" Minimum="-25" Maximum="25" StepFrequency="1" Value="0" ValueChanged="Grade_Changed" AutomationProperties.Name="亮度，百分比"/>
+                                        <Slider x:Name="ContrastSlider" Grid.Column="1" Header="对比度　100%" Style="{StaticResource GradeSlider}" Minimum="50" Maximum="150" StepFrequency="1" Value="100" ValueChanged="Grade_Changed" AutomationProperties.Name="对比度，百分比"/>
+                                        <Slider x:Name="GammaSlider" Grid.Column="2" Header="伽马　1.00" Style="{StaticResource GradeSlider}" Minimum="0.5" Maximum="2" StepFrequency="0.05" SmallChange="0.05" LargeChange="0.25" Value="1" ValueChanged="Grade_Changed" AutomationProperties.Name="伽马"/>
+                                        <Slider x:Name="RedSlider" Grid.Row="1" Header="红色增益　100%" Style="{StaticResource GradeSlider}" Minimum="50" Maximum="150" StepFrequency="1" Value="100" ValueChanged="Grade_Changed" AutomationProperties.Name="红色增益，百分比"/>
+                                        <Slider x:Name="GreenSlider" Grid.Row="1" Grid.Column="1" Header="绿色增益　100%" Style="{StaticResource GradeSlider}" Minimum="50" Maximum="150" StepFrequency="1" Value="100" ValueChanged="Grade_Changed" AutomationProperties.Name="绿色增益，百分比"/>
+                                        <Slider x:Name="BlueSlider" Grid.Row="1" Grid.Column="2" Header="蓝色增益　100%" Style="{StaticResource GradeSlider}" Minimum="50" Maximum="150" StepFrequency="1" Value="100" ValueChanged="Grade_Changed" AutomationProperties.Name="蓝色增益，百分比"/>
+                                    </Grid>
+                                    <controls:DeskFlowPanel><Button x:Name="ResetButton" Content="复位草稿" Click="Reset_Click" UseSystemFocusVisuals="True" AutomationProperties.HelpText="恢复当前源配置的名称与原曲线；不会还原或改动显示器。"/></controls:DeskFlowPanel>
+                                </StackPanel>
+                                <StackPanel x:Name="FilePanel" Spacing="9" Visibility="Collapsed">
+                                    <TextBox x:Name="ProfileNameBox" Header="ICC 名称" MaxLength="128" TextChanged="ProfileName_Changed" AutomationProperties.Name="ICC 草稿名称"/>
+                                    <TextBlock x:Name="ProfileDetail" Style="{StaticResource ColorNote}"/>
+                                    <controls:DeskFlowPanel>
+                                        <Button x:Name="NewButton" Content="新建 sRGB" Click="New_Click" UseSystemFocusVisuals="True"/>
+                                        <Button x:Name="ImportButton" Content="导入 ICC / ICM…" Click="Import_Click" UseSystemFocusVisuals="True"/>
+                                        <Button x:Name="ExportButton" Content="导出 ICC…" Click="Export_Click" UseSystemFocusVisuals="True" Style="{StaticResource DeskPrimaryButtonStyle}"/>
+                                        <Button x:Name="ShareIccButton" Content="分享到工坊…" Click="ShareIcc_Click" UseSystemFocusVisuals="True" AutomationProperties.HelpText="准备当前配置供分享；只有在工坊确认上传才发送文件，不包含游戏截图。"/>
+                                    </controls:DeskFlowPanel>
+                                    <TextBlock Text="导出到所选文件夹，同名会自动编号，保留已有文件。" Style="{StaticResource ColorNote}"/>
+                                </StackPanel>
+                                <StackPanel x:Name="SystemPanel" Spacing="9" Visibility="Collapsed">
+                                    <TextBlock Text="当前主显示器 · SDR" FontSize="16" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level3"/>
+                                    <ComboBox x:Name="SystemRampSelector" Header="桌面曲线来源" SelectedIndex="0" HorizontalAlignment="Stretch" SelectionChanged="SystemRamp_SelectionChanged" AutomationProperties.Name="立即应用与随帧格共用的桌面曲线来源">
+                                        <ComboBoxItem Content="ICC 校准表（vcgt）与草稿调色"/><ComboBoxItem Content="从 ICC 提取灰阶色调"/>
+                                    </ComboBox>
+                                    <TextBlock x:Name="ColorStatusText" Style="{StaticResource ColorNote}" AutomationProperties.LiveSetting="Polite"/>
+                                    <controls:DeskFlowPanel>
+                                        <Button x:Name="ApplyButton" Content="立即应用曲线…" Click="Apply_Click" Style="{StaticResource DeskPrimaryButtonStyle}" UseSystemFocusVisuals="True"/>
+                                        <Button x:Name="RestoreButton" Content="还原显示曲线…" Click="Restore_Click" UseSystemFocusVisuals="True"/>
+                                        <Button x:Name="CheckColorButton" Content="核对状态" Click="CheckColor_Click" UseSystemFocusVisuals="True"/>
+                                        <Button x:Name="KeepExternalButton" Content="保留外部更改…" Click="KeepExternal_Click" UseSystemFocusVisuals="True"/>
+                                    </controls:DeskFlowPanel>
+                                    <TextBlock x:Name="ApplyHint" Style="{StaticResource ColorNote}"/>
+                                    <Border Height="1" Background="{ThemeResource DeskP2StrokeBrush}" Margin="0,3"/>
+                                    <ToggleSwitch x:Name="FollowSwitch" Header="随帧格应用校准曲线" OffContent="已关闭" OnContent="已开启" Toggled="Follow_Toggled" AutomationProperties.Name="随帧格应用已保存的校准曲线"/>
+                                    <TextBlock x:Name="FollowStatusText" Style="{StaticResource ColorNote}"/>
+                                    <Button x:Name="UpdateFollowButton" Content="用当前草稿更新联动曲线…" Click="UpdateFollow_Click" UseSystemFocusVisuals="True"/>
+                                    <TextBlock Text="系统只使用一维校准曲线，不安装或关联 ICC。仅支持单一活动物理主屏的 SDR；多屏、复制、HDR 或系统已接管校准时不强制应用。" Style="{StaticResource ColorNote}"/>
+                                </StackPanel>
+                            </Grid>
+                            <TextBlock x:Name="NoticeText" Visibility="Collapsed" Style="{StaticResource ColorNote}" FontWeight="SemiBold" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </Border>
+            <!-- Screen tools are mounted only when selected. A collapsed live preview would still own its timer. -->
+            <ContentControl x:Name="ScreenHost" Grid.Row="2" IsTabStop="False" Visibility="Collapsed" HorizontalContentAlignment="Stretch"/>
+        </Grid>
+        </Grid>
+    </ScrollViewer>
+</Page>

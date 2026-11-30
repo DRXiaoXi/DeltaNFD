@@ -6,7 +6,7 @@
         <Grid HorizontalAlignment="Stretch">
         <StackPanel MaxWidth="1440" Padding="28,20,28,32" Spacing="12">
             <StackPanel Spacing="4">
-                <ui:PageHeader Title="钟摆计划"/>
+                <ui:PageHeader Title="钟摆计划" SectionLabel="帧率与调度"/>
                 <TextBlock Text="{x:Bind PageDescription, Mode=OneWay}" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
             </StackPanel>
             <Border Style="{StaticResource CardBorderStyle}" Visibility="{x:Bind ExperimentalVisibility, Mode=OneWay}">

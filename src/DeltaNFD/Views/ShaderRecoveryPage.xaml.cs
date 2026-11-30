@@ -32,7 +32,7 @@ public sealed partial class ShaderRecoveryPage : Page
     private void SyncButtons()
     {
         RefreshButton.IsEnabled = VerifyButton.IsEnabled = !_busy;
-        ApplyGlobalButton.IsEnabled = ApplyGameButton.IsEnabled = RestoreButton.IsEnabled = !_busy && _ready;
+        GamePreviewButton.IsEnabled = ApplyGlobalButton.IsEnabled = ApplyGameButton.IsEnabled = RestoreButton.IsEnabled = !_busy && _ready;
         CleanButton.IsEnabled = !_busy && _canClean;
         GlobalSize.IsEnabled = GameSize.IsEnabled = !_busy && _ready;
         GameCacheChoice.IsEnabled = NvidiaCacheChoice.IsEnabled = !_busy;
@@ -50,51 +50,93 @@ public sealed partial class ShaderRecoveryPage : Page
     private async Task RefreshAsync()
     {
         _ready = _canClean = false;
+        GamePreviewCard.Visibility = Visibility.Collapsed;
+        var generation = ServiceLocator.GameTarget.Current.Generation;
         var env = await _nv.GetEnvironmentAsync();
         var game = await ServiceLocator.Shader.GetStatusAsync();
-        _ready = env.IsNvidia && env.NvApiAvailable && !game.IsGameRunning;
+        if (!OnSamePageAndTarget(generation)) return;
+        _ready = env.IsNvidia && env.NvApiAvailable && !env.DrsFilesLocked && !game.IsGameRunning;
         // 清理不依赖 N 卡：AMD/Intel 也可清理游戏 PSOCache 与 D3DSCache；缓存大小设置仍由 _ready 控制。
         _canClean = !game.IsGameRunning;
+        var suggestion = ShaderCacheChangePreview.From(env, "game", 0, generation);
+        if (_ready && suggestion is { IsDedicatedGameOverride: true })
+        {
+            GamePreviewSummary.Text = suggestion.Current;
+            GamePreviewCard.Visibility = Visibility.Visible;
+        }
         CurrentText.Text = env.ShaderCache?.Details ?? "后端未返回缓存大小，无法确认。";
         StatusBar.Severity = env.ShaderCache?.HasNonDefault == true ? InfoBarSeverity.Error
             : env.ShaderCache?.Complete != true || game.IsGameRunning || env.DrsFilesLocked ? InfoBarSeverity.Warning : InfoBarSeverity.Informational;
         StatusBar.Title = game.IsGameRunning ? "请先完全退出三角洲" : env.ShaderCache?.HasNonDefault == true ? "缓存大小非默认，请恢复默认" : "缓存设置检测";
         StatusBar.Message = (env.ShaderCache?.Advice ?? "无法确认缓存大小，请重新检测。")
             + (env.DrsFilesLocked ? "\n数据库只读锁定：请先返回 N 卡设置页解除只读，再应用大小。" : "");
-        if (env.DrsFilesLocked) _ready = false;
     }
 
-    private async Task<bool> ConfirmAsync(string title, string message, string button) =>
-        await new ContentDialog { XamlRoot = XamlRoot, Title = title, Content = message, PrimaryButtonText = button,
-            CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner) == ContentDialogResult.Primary;
+    private bool OnSamePageAndTarget(long generation) => IsLoaded && ReferenceEquals(Frame?.Content, this)
+        && _pageOwner is { IsAvailable: true } && PageBackendSessions.Manager.DeltaRunning == false
+        && ServiceLocator.GameTarget.Current is { IsCustom: false } target && target.Generation == generation;
 
-    private async Task ApplyAsync(string scope, ComboBox combo)
+    private async Task<bool> ConfirmAsync(string title, object content, string button, string cancel = "取消")
     {
-        var index = combo.SelectedIndex;
-        if (index < 0 || index >= NvShaderCacheChoices.Values.Length) throw new InvalidOperationException("请选择缓存大小。");
-        var value = NvShaderCacheChoices.Values[index];
-        if (!await ConfirmAsync("应用着色器缓存大小？", (scope == "global" ? "将修改全局及基础配置，会影响其他游戏。" : "仅修改三角洲程序配置。")
-            + "\n选择：" + NvShaderCacheChoices.Labels[index]
-            + (value == 0 ? "\n暂时关闭后，请清理缓存并恢复驱动默认，再进入游戏预热。" : value is not null ? "\n非默认大小有三角洲抽帧反馈，建议选择驱动默认。" : "")
-            + "\n只修改缓存大小，不重置其他驱动设置；操作前原值会记录到工具日志。", "应用")) return;
-        var result = await _nv.SetShaderCacheSizeAsync(scope, value);
+        var generation = ServiceLocator.GameTarget.Current.Generation;
+        if (!OnSamePageAndTarget(generation)) return false;
+        var choice = await new ContentDialog { XamlRoot = XamlRoot, Title = title, Content = content, PrimaryButtonText = button,
+            CloseButtonText = cancel, DefaultButton = ContentDialogButton.Close }.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner);
+        return choice == ContentDialogResult.Primary && OnSamePageAndTarget(generation);
+    }
+
+    private ScrollViewer ReviewContents(ShaderCacheChangePreview preview)
+    {
+        var content = new StackPanel { Spacing = 12 };
+        void Add(string heading, string value)
+        {
+            var group = new StackPanel { Spacing = 3 };
+            group.Children.Add(new TextBlock { Text = heading, Style = (Style)Application.Current.Resources["H3Style"] });
+            group.Children.Add(new TextBlock { Text = value, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true });
+            content.Children.Add(group);
+        }
+        Add("当前值", preview.Current); Add("确认后", preview.Next);
+        Add("影响范围", preview.Reach); Add("恢复与记录", preview.Undo + "\n操作前的原值会记录到工具日志。");
+        Add("说明", preview.Caution);
+        return new ScrollViewer { MaxHeight = Math.Max(140, XamlRoot.Size.Height - 250), HorizontalScrollMode = ScrollMode.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = content };
+    }
+
+    private async Task ApplyAsync(string scope, int choice, bool suggested = false)
+    {
+        var generation = ServiceLocator.GameTarget.Current.Generation;
+        var (step, result) = await ShaderCacheReviewFlow.RunAsync(scope, choice, generation, suggested,
+            () => OnSamePageAndTarget(generation), _nv.GetEnvironmentAsync,
+            preview => ConfirmAsync(scope == "game" ? "改动预览 · 仅三角洲" : "改动预览 · 全局缓存大小",
+                ReviewContents(preview), "确认应用", "保持现状"),
+            ServiceLocator.GameTarget.BeginOperation, _nv.SetShaderCacheSizeAsync);
+        if (step == ShaderPreviewStep.Kept) return;
+        if (!OnSamePageAndTarget(generation))
+        {
+            if (result is not null) App.MainWindow?.ReportPageOperationResult("缓存大小操作结果", result.Message);
+            return;
+        }
+        if (result is null)
+        {
+            await RefreshAsync();
+            StatusBar.Severity = InfoBarSeverity.Warning;
+            StatusBar.Title = step == ShaderPreviewStep.Stale ? "预览已过期，未提交改动" : "当前没有可提交的改动";
+            StatusBar.Message = "请核对最新的驱动、原值和游戏状态，再决定是否调整。";
+            return;
+        }
         await RefreshAsync();
         CleanupText.Text = result.Message;
         if (!result.Success) { StatusBar.Severity = InfoBarSeverity.Error; StatusBar.Title = "设置未确认生效"; StatusBar.Message = result.Message; }
     }
 
-    private async void ApplyGlobal_Click(object sender, RoutedEventArgs e) => await RunAsync(() => ApplyAsync("global", GlobalSize));
-    private async void ApplyGame_Click(object sender, RoutedEventArgs e) => await RunAsync(() => ApplyAsync("game", GameSize));
+    private async void PreviewGameDefault_Click(object sender, RoutedEventArgs e) => await RunAsync(() => ApplyAsync("game", 0, suggested: true));
+    private async void ApplyGlobal_Click(object sender, RoutedEventArgs e) => await RunAsync(() => ApplyAsync("global", GlobalSize.SelectedIndex));
+    private async void ApplyGame_Click(object sender, RoutedEventArgs e) => await RunAsync(() => ApplyAsync("game", GameSize.SelectedIndex));
     private async void Refresh_Click(object sender, RoutedEventArgs e) => await RunAsync(RefreshAsync);
     private void Back_Click(object sender, RoutedEventArgs e)
     {
         if (_busy) return;
-        Frame.Navigate(_returnTag switch
-        {
-            "shader" => typeof(ShaderPage),
-            "dashboard" => typeof(DashboardPage),
-            _ => typeof(NvSettingsPage),
-        });
+        App.MainWindow?.NavigateByTag(_returnTag);
     }
     private void Size_Changed(object sender, SelectionChangedEventArgs e)
     {

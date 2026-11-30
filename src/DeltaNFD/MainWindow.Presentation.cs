@@ -3,7 +3,6 @@ using DeltaNFD.Services;
 using DeltaNFD.Views;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Media;
 
 namespace DeltaNFD;
 
@@ -66,6 +65,7 @@ public sealed partial class MainWindow
 
         if (_uiWasPresented == presented) return;
         _uiWasPresented = presented;
+        QueueDeskAppearance(); // Suspend a hidden/minimized backdrop; merely losing keyboard focus is not a presentation change.
         // Only page-display polling. Do not unload the current page or touch backend ownership.
         switch (ContentFrame.Content)
         {
@@ -76,7 +76,7 @@ public sealed partial class MainWindow
 
     /// <summary>
     /// 应用背景：按 BackgroundManager 解析（自定义 > 内置 Assets\background.*）显示图片，
-    /// 并按设置里的遮罩浓度叠暗色遮罩保证可读；无背景时维持 Mica。
+    /// 仅更新图片和遮罩的浓度；遮罩颜色随明暗主题，窗口材质由外观路径独立管理。
     /// </summary>
     private void ApplyBackgroundImage()
     {
@@ -92,20 +92,24 @@ public sealed partial class MainWindow
                 return;
             }
 
-            // 设置变更（含同名替换自定义图）一律重新解码；窗口隐藏或最小化时推迟到恢复显示。
-            ReleaseBackgroundImage();
-            if (path != _backgroundPath) _backgroundNaturalWidth = 0;
+            var savedDim = BackgroundManager.DimOpacity;
+            var dim = double.IsFinite(savedDim) ? savedDim : 0.55;
+            // A dim-only slider change keeps the decoded bitmap. The image commands also signal Changed
+            // when replacing a file under the same name; in that case discard its old pixel width as well.
+            if (!string.Equals(path, _backgroundPath, StringComparison.OrdinalIgnoreCase) || dim == BgDim.Opacity)
+            {
+                ReleaseBackgroundImage();
+                _backgroundNaturalWidth = 0;
+            }
             _backgroundPath = path;
             if (IsUiPresented) LoadBackgroundBitmap(path, BackgroundDecodeWidth());
             BgImage.Visibility = Visibility.Visible;
-
-            var alpha = (byte)Math.Round(255 * BackgroundManager.DimOpacity);
-            BgDim.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(alpha, 0, 0, 0));
-            BgDim.Visibility = alpha == 0 ? Visibility.Collapsed : Visibility.Visible;
+            BgDim.Opacity = dim;
+            BgDim.Visibility = BgDim.Opacity == 0 ? Visibility.Collapsed : Visibility.Visible;
         }
         catch
         {
-            // 背景加载失败不影响主功能（保持 Mica）
+            // 图片失败只隐藏图片层，保留下方已选择的画布和 Windows 背板。
             ReleaseBackgroundImage();
             BgImage.Visibility = Visibility.Collapsed;
             BgDim.Visibility = Visibility.Collapsed;

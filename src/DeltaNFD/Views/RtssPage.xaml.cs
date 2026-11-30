@@ -162,7 +162,7 @@ public sealed partial class RtssPage : Page
         {
             _fingerprint = "";
             ProfileStatusText.Text = "脱机模式或恢复期间，RTSS 配置操作已暂停。";
-            UpdateControls();
+            ShowInstallerStatus(new() { Message = "安装检测已暂停。恢复正常模式后，可刷新状态。" });
             return;
         }
 

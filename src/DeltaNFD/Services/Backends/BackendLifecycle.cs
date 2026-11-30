@@ -9,6 +9,8 @@ namespace DeltaNFD.Services.Backends;
 internal static class BackendLifecycle
 {
     private const string DisplayRestore = "帧格分辨率恢复";
+    private const string ColorRestore = "屏幕校准恢复";
+    private const string ReticleClose = "桌面准星关闭";
 
     public static async Task<string> AcknowledgeCurrentStateAsync(BackendUnconfirmedStore.Review confirmed, ReconcileSnapshot? reviewedState = null)
     {
@@ -64,11 +66,26 @@ internal static class BackendLifecycle
         // never reactivates it in this process; completion on next launch requires verified recovery.
         var stoppedFrame = windowsSessionEnd && AppSettingsStore.Read().FrameModeActive;
         if (stoppedFrame) AppSettingsStore.UpdateRequired(FrameSessionState.BeginShutdown);
-        var display = await FrameDisplayService.RestoreAsync();
-        if (!display.Success) Log.Warn($"{DisplayRestore}未完成：{display.Message}");
+        var displayFailures = new List<string>();
+        if (idleTrayOnly)
+        {
+            // A passive minimize must never withdraw a visible reticle or an explicitly kept color/mode.
+            if (ColorDisplaySession.RequiresResident) return ["显示工具需要驻留"];
+        }
+        else
+        {
+            var effects = await ColorDisplaySession.StopAsync(all: true);
+            CheckDisplay(effects.Color, ColorRestore);
+            CheckDisplay(effects.Reticle, ReticleClose);
+            CheckDisplay((effects.Mode.Success, effects.Mode.Message), DisplayRestore);
+        }
+        void CheckDisplay((bool Success, string Message) result, string scope)
+        {
+            if (!result.Success) { displayFailures.Add(scope); Log.Warn($"{scope}未完成：{result.Message}"); }
+        }
         IReadOnlyList<string> Finish(string[] remaining)
         {
-            if (!display.Success) return remaining.Append(DisplayRestore).ToArray();
+            if (displayFailures.Count > 0) return remaining.Concat(displayFailures).ToArray();
             if (!stoppedFrame || remaining.Length != 0) return remaining;
             if (AppSettingsStore.ReadRequired().FramePowerRestorePending ||
                 File.Exists(Path.Combine(AppDataPaths.Root, "frame_power_scheme_snapshot.json"))) return [BackendModules.CpuFrame];
@@ -214,6 +231,13 @@ internal static class BackendLifecycle
     public static string DescribeBlocker(IReadOnlyList<string> failed, string action)
     {
         if (failed.Count == 0) return "";
+        if (failed.Contains("显示工具需要驻留")) return "活动的显示设置需要保留当前窗口进程，未转入轻量托盘。";
+        if (failed.Contains(ColorRestore) || failed.Contains(ReticleClose))
+        {
+            var other = failed.Where(item => item != ColorRestore && item != ReticleClose).ToArray();
+            return $"显示工具仍有待核对状态，已阻止{action}。请在「颜色与显示」核对并还原对应项目。"
+                + (other.Length == 0 ? "" : "\n" + DescribeBlocker(other, action));
+        }
         if (failed.Contains(DisplayRestore))
         {
             var other = failed.Where(module => module != DisplayRestore).ToArray();

@@ -57,11 +57,14 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: _buildcheck/source-assets-cache
-          key: source-assets-v2-42b69a509db4db6e
-          restore-keys: source-assets-v1-e4d70645be7e0e67
+          key: public-assets-without-directx-v1-e4d70645-c90973ae
 
       - name: Prepare fixed published build inputs (never execute installers)
-        run: python tools/prepare-source-assets.py
+        run: |
+          python tools/prepare-source-assets.py
+          if ($LASTEXITCODE -ne 0) { throw "Fixed non-DirectX asset preparation failed" }
+          python tools/check-directx-media.py
+          if ($LASTEXITCODE -ne 0) { throw "Original DirectX media in public build inputs" }
 
       - name: Restore pinned 14.52 media without running installers
         shell: pwsh
@@ -93,7 +96,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: _buildcheck/source-assets-cache
-          key: source-assets-v2-42b69a509db4db6e
+          key: public-assets-without-directx-v1-e4d70645-c90973ae
 
       - name: Bounded update HTTP response checks
         run: dotnet run --project tools/BackendSmokeTest -c Release -- --update-response-checks
@@ -129,6 +132,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Legacy C++ uninstall safety regression" }
           dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --runtime-repair-retirement-checks
           if ($LASTEXITCODE -ne 0) { throw "Retired runtime capabilities detected" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --non-cpp-runtime-checks
+          if ($LASTEXITCODE -ne 0) { throw "Non-C++ repair and media-independent backup recovery regression" }
           dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --vc14-checks
           if ($LASTEXITCODE -ne 0) { throw "VC14 reinstall policy regression" }
           dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --vc14-staged-checks
@@ -377,3 +382,20 @@ jobs:
         run: |
           dotnet run --project tools/McpBridgeChecks -c Release
           if ($LASTEXITCODE -ne 0) { throw "Agent bridge regression" }
+
+      - name: Alpha0.96 player workbench and saved display links (fixtures only)
+        shell: pwsh
+        run: |
+          $env:DELTANFD_UI_SOURCE_ROOT = $env:GITHUB_WORKSPACE
+          $fixture = Join-Path $env:RUNNER_TEMP ('deltanfd-workbench-' + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $fixture -ErrorAction Stop | Out-Null
+          dotnet run --project tools/ColorDisplayTest -c Release -- $fixture
+          if ($LASTEXITCODE -ne 0) { throw 'Color/display ownership and saved-link fixture regression' }
+          dotnet run --project tools/PlayerDeskDirectoryTest -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Workbench installation-directory fixture regression' }
+          dotnet run --project tools/PlayerDeskPreviewTest -c Release
+          if ($LASTEXITCODE -ne 0) { throw 'Workbench change-preview fixture regression' }
+          foreach ($flag in '--player-desk-checks', '--player-desk-appearance-checks', '--tool-studio-catalog-checks') {
+            dotnet run --project tools/BackendSmokeTest -c Release --no-build -- $flag
+            if ($LASTEXITCODE -ne 0) { throw "Workbench source/fixture regression: $flag" }
+          }

@@ -1,115 +1,155 @@
 <Page xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:ui="using:DeltaNFD.Controls" xmlns:local="using:DeltaNFD.Views" x:Class="DeltaNFD.Views.PluginPage">
     <ScrollViewer HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
         <Grid HorizontalAlignment="Stretch">
-        <StackPanel MaxWidth="1440" Padding="28,20,28,32" Spacing="12">
-            <StackPanel Spacing="4">
-                <ui:PageHeader Title="拓展插件"/>
-                <TextBlock Text="导入 .dnfdplugin 包并管理授权；宿主渲染声明式界面，不加载插件代码" Style="{StaticResource NoteStyle}"/>
-            </StackPanel>
-            <!-- 信任边界（固定常驻说明） -->
-            <Border Style="{StaticResource CardBorderStyle}">
-                <StackPanel Spacing="6">
-                    <TextBlock Text="安全边界说明" Style="{StaticResource H2Style}"/>
-                    <TextBlock x:Name="TrustBoundaryText" Style="{StaticResource CardDescStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-                </StackPanel>
-            </Border>
-            <!-- 导入 -->
-            <Border Style="{StaticResource CardBorderStyle}">
-                <StackPanel Spacing="10">
-                    <TextBlock Text="导入插件包" Style="{StaticResource H2Style}"/>
-                    <TextBlock Style="{StaticResource NoteStyle}" TextWrapping="Wrap" Text="选择 .dnfdplugin 文件（非加密 ZIP，≤100MiB）。导入只做解析、验证与解包，不运行任何入口、依赖或安装脚本；导入后默认禁用，必须逐项确认授权后才能使用。"/>
-                    <StackPanel Orientation="Horizontal" Spacing="12">
-                        <Button x:Name="ImportButton" Content="选择文件并导入…" Click="ImportButton_Click" AutomationProperties.Name="选择插件包并导入" Style="{StaticResource PrimaryButtonStyle}"/>
+        <StackPanel MaxWidth="1240" Padding="22,18,22,32" Spacing="12">
+            <ui:PageHeader x:Name="PluginHeading" Title="拓展插件" SectionLabel="系统与扩展" Summary="选择插件只查看资料。导入新包和授权启用是两个独立步骤。"/>
+            <ui:DeskSectionPicker x:Name="PluginSections" Labels="已导入|添加插件|运行记录" AutomationProperties.Name="插件工作区"/>
+
+            <!-- 信任说明与在途反馈属于整页，不随工作区一起收起。 -->
+            <Border Background="{ThemeResource DeskP2InsetBrush}" BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="1" CornerRadius="8" Padding="14,10">
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                    <FontIcon Glyph="&#xEA18;" FontSize="16" VerticalAlignment="Top" Margin="0,3,0,0" Foreground="{ThemeResource DeskP2CautionBrush}" AutomationProperties.AccessibilityView="Raw"/>
+                    <StackPanel Grid.Column="1" Spacing="3">
+                        <TextBlock Text="插件信任边界" Style="{StaticResource H3Style}" AutomationProperties.HeadingLevel="Level2"/>
+                        <TextBlock x:Name="TrustBoundaryText" Style="{StaticResource CardDescStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
                     </StackPanel>
-                    <TextBlock x:Name="ImportStatusText" Style="{StaticResource CardDescStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-                </StackPanel>
-            </Border>
-            <!-- 插件列表 -->
-            <Border Style="{StaticResource CardBorderStyle}">
-                <StackPanel Spacing="10">
-                    <TextBlock Text="已导入插件" Style="{StaticResource H2Style}"/>
-                    <TextBlock x:Name="PluginListStatusText" Style="{StaticResource CardDescStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-                    <ListView x:Name="PluginList" SelectionMode="Single" IsItemClickEnabled="False" SelectionChanged="PluginList_SelectionChanged" Visibility="{x:Bind ViewModel.HasListItems, Mode=OneWay}">
-                        <ListView.ItemTemplate>
-                            <DataTemplate x:DataType="local:PluginRowItem">
-                                <Grid ColumnSpacing="12" Padding="0,6">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*"/>
-                                        <ColumnDefinition Width="Auto"/>
-                                    </Grid.ColumnDefinitions>
-                                    <StackPanel Spacing="2">
-                                        <TextBlock Text="{x:Bind Name}" TextWrapping="Wrap" Style="{StaticResource H3Style}"/>
-                                        <TextBlock Style="{StaticResource NoteStyle}" Text="{x:Bind IdLine}" TextWrapping="Wrap"/>
-                                    </StackPanel>
-                                    <TextBlock Grid.Column="1" Text="{x:Bind StateText}" VerticalAlignment="Center" Style="{StaticResource NoteStyle}"/>
-                                </Grid>
-                            </DataTemplate>
-                        </ListView.ItemTemplate>
-                    </ListView>
-                </StackPanel>
-            </Border>
-            <!-- 选中插件详情 -->
-            <Border Style="{StaticResource CardBorderStyle}" Visibility="{x:Bind ViewModel.HasSelection, Mode=OneWay}">
-                <StackPanel Spacing="10">
-                    <TextBlock Text="插件详情" Style="{StaticResource H2Style}"/>
-                    <StackPanel Spacing="2">
-                        <TextBlock x:Name="DetailNameText" FontWeight="SemiBold" FontSize="16"/>
-                        <TextBlock x:Name="DetailMetaText" Style="{StaticResource CardDescStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-                        <TextBlock x:Name="DetailPermissionsText" Style="{StaticResource CardDescStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-                    </StackPanel>
-                    <StackPanel x:Name="DetailActions" Orientation="Horizontal" Spacing="8">
-                        <Button x:Name="AuthorizeButton" Content="查看授权清单并启用…" Click="AuthorizeButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                        <Button x:Name="DisableButton" Content="停用" Click="DisableButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                        <Button x:Name="UninstallButton" Content="卸载…" Click="UninstallButton_Click" Style="{StaticResource DangerButtonStyle}"/>
-                        <Button x:Name="RestoreButton" Content="恢复备份…" Click="RestoreButton_Click" Style="{StaticResource DangerButtonStyle}"/>
-                        <Button x:Name="PersistentButton" Content="持续运行" Click="PersistentButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                        <Button x:Name="StopPersistentButton" Content="停止持续运行" Click="StopPersistentButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                    </StackPanel>
-                    <!-- 声明式表单：与管理页/侧栏入口共用的渲染控件（不加载插件 XAML/HTML/脚本） -->
-                    <StackPanel x:Name="PluginFormHost" Spacing="10" Visibility="Collapsed">
-                        <TextBlock Text="插件界面" Style="{StaticResource H2Style}"/>
-                        <local:PluginDeclarativeView x:Name="DeclarativeView"/>
-                    </StackPanel>
-                    <TextBlock x:Name="DetailStatusText" Style="{StaticResource CardDescStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-                </StackPanel>
-            </Border>
-            <StackPanel Spacing="10">
-                <TextBlock Text="运行历史" Style="{StaticResource H2Style}"/>
-                <Grid ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <ComboBox x:Name="HistoryPluginFilter" PlaceholderText="全部插件" HorizontalAlignment="Stretch" SelectionChanged="HistoryFilter_SelectionChanged"/>
-                    <ComboBox x:Name="HistoryStatusFilter" Grid.Column="1" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="HistoryFilter_SelectionChanged">
-                        <ComboBoxItem Content="全部结果" Tag=""/>
-                        <ComboBoxItem Content="成功" Tag="success"/>
-                        <ComboBoxItem Content="部分成功" Tag="partial"/>
-                        <ComboBoxItem Content="失败 / 被阻止" Tag="failed"/>
-                        <ComboBoxItem Content="取消" Tag="cancelled"/>
-                        <ComboBoxItem Content="结果未知" Tag="unknown"/>
-                        <ComboBoxItem Content="待恢复" Tag="pending_restore"/>
-                        <ComboBoxItem Content="请求开始" Tag="started"/>
-                    </ComboBox>
-                    <Button x:Name="HistoryRefreshButton" Grid.Column="2" Click="HistoryRefresh_Click" ToolTipService.ToolTip="刷新历史" AutomationProperties.Name="刷新历史" Style="{StaticResource SecondaryButtonStyle}">
-                        <SymbolIcon Symbol="Refresh"/>
-                    </Button>
                 </Grid>
-                <TextBlock x:Name="HistoryStatusText" TextWrapping="Wrap" Style="{StaticResource CardDescStyle}"/>
-                <ListView x:Name="HistoryList" Height="280" SelectionMode="Single" SelectionChanged="HistoryList_SelectionChanged">
-                    <ListView.ItemTemplate>
-                        <DataTemplate x:DataType="local:PluginHistoryRow">
-                            <StackPanel Padding="0,5" Spacing="3">
-                                <TextBlock Text="{x:Bind Heading}" TextWrapping="Wrap" Style="{StaticResource BodyStyle}"/>
-                                <TextBlock Text="{x:Bind Summary}" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
+            </Border>
+            <TextBlock x:Name="ImportStatusText" Visibility="{x:Bind PluginHeading.ShowSummary(ImportStatusText.Text), Mode=OneWay}" AutomationProperties.LiveSetting="Polite" Style="{StaticResource BodyStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+            <Border x:Name="SelectedPluginScope" Visibility="{x:Bind ViewModel.HasSelection, Mode=OneWay}" Style="{StaticResource DeskCardStyle}" Padding="14,10">
+                <StackPanel Spacing="6">
+                    <ui:DeskFlowPanel Spacing="12" RowSpacing="6">
+                        <StackPanel VerticalAlignment="Center" Spacing="1" Margin="0,0,8,0">
+                            <TextBlock Text="当前管理的插件" Style="{StaticResource CaptionStyle}"/>
+                            <TextBlock Text="{x:Bind ViewModel.Selected.Id, Mode=OneWay}" Style="{StaticResource H3Style}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                        </StackPanel>
+                        <Button x:Name="StopPersistentButton" Content="停止持续运行" Click="StopPersistentButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                        <Button x:Name="RestoreButton" Content="恢复备份…" Click="RestoreButton_Click" Style="{StaticResource DangerButtonStyle}"/>
+                    </ui:DeskFlowPanel>
+                    <TextBlock x:Name="DetailStatusText" Visibility="{x:Bind PluginHeading.ShowSummary(DetailStatusText.Text), Mode=OneWay}" AutomationProperties.LiveSetting="Polite" Style="{StaticResource BodyStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                </StackPanel>
+            </Border>
+
+            <Grid>
+                <StackPanel x:Name="InstalledWorkspace" ui:DeskSectionPicker.Index="0" ui:DeskSectionPicker.Owner="{Binding ElementName=PluginSections}" Spacing="12">
+                    <!-- 左栏选条目，右栏只核对资料。窄屏按同一阅读顺序上下排列。 -->
+                    <Grid ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="740" ui:AdaptiveColumns.LeftWeight="4" ui:AdaptiveColumns.RightWeight="5" RowSpacing="12">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <Border x:Name="LibraryPanel" Style="{StaticResource DeskCardStyle}" VerticalAlignment="Top">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="本机插件" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"/>
+                                <TextBlock x:Name="PluginListStatusText" Visibility="{x:Bind PluginHeading.ShowSummary(PluginListStatusText.Text), Mode=OneWay}" Style="{StaticResource CardDescStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                                <ListView x:Name="PluginList" MaxHeight="400" HorizontalContentAlignment="Stretch" AutomationProperties.Name="本机已导入插件" SelectionMode="Single" IsItemClickEnabled="False" SelectionChanged="PluginList_SelectionChanged" Visibility="{x:Bind ViewModel.HasListItems, Mode=OneWay}">
+                                    <ListView.ItemTemplate>
+                                        <DataTemplate x:DataType="local:PluginRowItem">
+                                            <StackPanel Spacing="2" Padding="0,6">
+                                                <TextBlock Text="{x:Bind Name}" TextWrapping="Wrap" Style="{StaticResource H3Style}"/>
+                                                <TextBlock Text="{x:Bind IdLine}" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
+                                                <TextBlock Text="{x:Bind StateText}" TextWrapping="Wrap" Style="{StaticResource CaptionStyle}"/>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </ListView.ItemTemplate>
+                                </ListView>
                             </StackPanel>
-                        </DataTemplate>
-                    </ListView.ItemTemplate>
-                </ListView>
-                <Button x:Name="HistoryMoreButton" Content="加载更多" Click="HistoryMore_Click" Visibility="Collapsed" Style="{StaticResource SecondaryButtonStyle}"/>
-                <TextBlock x:Name="HistoryDetailText" TextWrapping="Wrap" IsTextSelectionEnabled="True" Style="{StaticResource CardDescStyle}"/>
-            </StackPanel>
+                        </Border>
+                        <Border Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" Style="{StaticResource DeskCardStyle}" VerticalAlignment="Top">
+                            <StackPanel Spacing="8">
+                                <TextBlock Text="来源与权限" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"/>
+                                <TextBlock Text="在列表中选中插件，核对作者、包哈希和声明的权限用途。" Style="{StaticResource NoteStyle}"/>
+                                <StackPanel Visibility="{x:Bind ViewModel.HasSelection, Mode=OneWay}" Spacing="8" BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="0,1,0,0" Padding="0,10,0,0">
+                                    <TextBlock x:Name="DetailNameText" Style="{StaticResource H3Style}" TextWrapping="Wrap"/>
+                                    <TextBlock x:Name="DetailMetaText" Style="{StaticResource CardDescStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                                    <TextBlock x:Name="DetailPermissionsText" Style="{StaticResource CardDescStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                    <StackPanel Visibility="{x:Bind ViewModel.HasSelection, Mode=OneWay}" Spacing="12">
+                        <Border Style="{StaticResource DeskCardStyle}">
+                            <StackPanel Spacing="7">
+                                <TextBlock Text="管理所选插件" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"/>
+                                <TextBlock Text="启用须确认权限清单；卸载不会撤销插件直接对系统所做的修改。" Style="{StaticResource WarningTextStyle}"/>
+                                <ui:DeskFlowPanel x:Name="DetailActions" RowSpacing="6" Spacing="8">
+                                    <Button x:Name="AuthorizeButton" Content="查看授权清单并启用…" Click="AuthorizeButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                                    <Button x:Name="PersistentButton" Content="持续运行" Click="PersistentButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                                    <Button x:Name="DisableButton" Content="停用" Click="DisableButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                                    <Button x:Name="UninstallButton" Content="卸载…" Click="UninstallButton_Click" Style="{StaticResource DangerButtonStyle}"/>
+                                </ui:DeskFlowPanel>
+                            </StackPanel>
+                        </Border>
+                        <StackPanel x:Name="PluginFormHost" Spacing="10" Visibility="Collapsed">
+                            <TextBlock Text="插件界面" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"/>
+                            <local:PluginDeclarativeView x:Name="DeclarativeView"/>
+                        </StackPanel>
+                    </StackPanel>
+                </StackPanel>
+
+                <StackPanel x:Name="ImportWorkspace" ui:DeskSectionPicker.Index="1" ui:DeskSectionPicker.Owner="{Binding ElementName=PluginSections}" Spacing="8">
+                    <!-- 表单内部仍处理与呈现唯一的操作；仅在离开本机列表时镜像实际结果。 -->
+                    <Grid Visibility="{Binding ElementName=PluginFormHost, Path=Visibility}">
+                        <TextBlock x:Name="ImportPluginFeedback" DataContext="{x:Bind DeclarativeView.FindName('StatusText')}" Text="{Binding Text, Mode=OneWay}" Visibility="{x:Bind PluginHeading.ShowSummary(ImportPluginFeedback.Text), Mode=OneWay}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
+                    </Grid>
+                    <Border x:Name="AddPackagePanel" Style="{StaticResource DeskCardStyle}">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="导入插件包" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"/>
+                            <TextBlock Style="{StaticResource BodyStyle}" TextWrapping="Wrap" Text="选择 .dnfdplugin 文件（非加密 ZIP，≤100MiB）。导入只做解析、验证与解包，不运行任何入口、依赖或安装脚本；导入后默认禁用，必须逐项确认授权后才能使用。"/>
+                            <Button x:Name="ImportButton" Content="选择文件并导入…" Click="ImportButton_Click" AutomationProperties.Name="选择插件包并导入" Style="{StaticResource PrimaryButtonStyle}"/>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+
+                <StackPanel x:Name="HistoryWorkspace" ui:DeskSectionPicker.Index="2" ui:DeskSectionPicker.Owner="{Binding ElementName=PluginSections}" Spacing="8">
+                    <Grid Visibility="{Binding ElementName=PluginFormHost, Path=Visibility}">
+                        <TextBlock x:Name="HistoryPluginFeedback" DataContext="{x:Bind DeclarativeView.FindName('StatusText')}" Text="{Binding Text, Mode=OneWay}" Visibility="{x:Bind PluginHeading.ShowSummary(HistoryPluginFeedback.Text), Mode=OneWay}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
+                    </Grid>
+                    <StackPanel x:Name="LocalHistoryPanel">
+                        <Grid ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="820" ui:AdaptiveColumns.LeftWeight="3" ui:AdaptiveColumns.RightWeight="2" RowSpacing="12">
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <Border Style="{StaticResource DeskCardStyle}" VerticalAlignment="Top">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="运行记录" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"/>
+                                    <ui:DeskFlowPanel Spacing="8" RowSpacing="6">
+                                        <ComboBox x:Name="HistoryPluginFilter" PlaceholderText="全部插件" MinWidth="104" MaxWidth="220" AutomationProperties.Name="按插件筛选记录" SelectionChanged="HistoryFilter_SelectionChanged"/>
+                                        <ComboBox x:Name="HistoryStatusFilter" SelectedIndex="0" MinWidth="104" AutomationProperties.Name="按结果筛选记录" SelectionChanged="HistoryFilter_SelectionChanged">
+                                            <ComboBoxItem Content="全部结果" Tag=""/>
+                                            <ComboBoxItem Content="成功" Tag="success"/>
+                                            <ComboBoxItem Content="部分成功" Tag="partial"/>
+                                            <ComboBoxItem Content="失败 / 被阻止" Tag="failed"/>
+                                            <ComboBoxItem Content="取消" Tag="cancelled"/>
+                                            <ComboBoxItem Content="结果未知" Tag="unknown"/>
+                                            <ComboBoxItem Content="待恢复" Tag="pending_restore"/>
+                                            <ComboBoxItem Content="请求开始" Tag="started"/>
+                                        </ComboBox>
+                                        <Button x:Name="HistoryRefreshButton" Click="HistoryRefresh_Click" ToolTipService.ToolTip="刷新历史" AutomationProperties.Name="刷新历史" Style="{StaticResource SecondaryButtonStyle}">
+                                            <SymbolIcon Symbol="Refresh"/>
+                                        </Button>
+                                    </ui:DeskFlowPanel>
+                                    <TextBlock x:Name="HistoryStatusText" TextWrapping="Wrap" Style="{StaticResource CardDescStyle}"/>
+                                    <ListView x:Name="HistoryList" MaxHeight="320" HorizontalContentAlignment="Stretch" AutomationProperties.Name="插件运行记录" SelectionMode="Single" SelectionChanged="HistoryList_SelectionChanged">
+                                        <ListView.ItemTemplate>
+                                            <DataTemplate x:DataType="local:PluginHistoryRow">
+                                                <StackPanel Padding="0,5" Spacing="3">
+                                                    <TextBlock Text="{x:Bind Heading}" TextWrapping="Wrap" Style="{StaticResource BodyStyle}"/>
+                                                    <TextBlock Text="{x:Bind Summary}" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
+                                                </StackPanel>
+                                            </DataTemplate>
+                                        </ListView.ItemTemplate>
+                                    </ListView>
+                                    <Button x:Name="HistoryMoreButton" Content="加载更多" Click="HistoryMore_Click" Visibility="Collapsed" Style="{StaticResource SecondaryButtonStyle}"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" Style="{StaticResource DeskCardStyle}" VerticalAlignment="Top">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="事件详情" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"/>
+                                    <TextBlock Text="选择一条记录可查阅会话、请求和备份引用，不会重试该操作。" Style="{StaticResource NoteStyle}"/>
+                                    <TextBlock x:Name="HistoryDetailText" TextWrapping="Wrap" IsTextSelectionEnabled="True" Style="{StaticResource CardDescStyle}"/>
+                                </StackPanel>
+                            </Border>
+                        </Grid>
+                    </StackPanel>
+                </StackPanel>
+            </Grid>
         </StackPanel>
         </Grid>
     </ScrollViewer>

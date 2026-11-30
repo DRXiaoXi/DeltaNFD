@@ -1,0 +1,27 @@
+<Project>
+  <!-- Use the SDK's deterministic Roslyn compiler and the stock Windows .NET Framework
+       libraries. No NuGet download, runtime compiler, extracted vendor binary or 7-Zip. -->
+  <PropertyGroup>
+    <_DxMediaSource>$(MSBuildThisFileDirectory)</_DxMediaSource>
+    <_DxFx>$(WINDIR)\Microsoft.NET\Framework64\v4.0.30319</_DxFx>
+  </PropertyGroup>
+  <ItemGroup>
+    <_DxCatalog Include="$(_DxMediaSource)..\..\src\DeltaNFD.Execution\Execution\NonCppRuntime.catalog.json" LogicalName="RepairCatalog" />
+    <_DxMediaCode Include="$(_DxMediaSource)DirectXMediaImport.cs;$(_DxMediaSource)Cabinet.cs;$(_DxMediaSource)LocalPaths.cs" />
+    <_DxFxReference Include="$(_DxFx)\mscorlib.dll;$(_DxFx)\System.dll;$(_DxFx)\System.Core.dll;$(_DxFx)\System.Xml.dll;$(_DxFx)\System.Runtime.Serialization.dll;$(_DxFx)\System.Drawing.dll;$(_DxFx)\System.Windows.Forms.dll" />
+  </ItemGroup>
+  <Target Name="CompileDirectXMediaImporter" Inputs="@(_DxMediaCode);@(_DxCatalog);@(_DxFxReference);$(_DxMediaSource)Build.targets" Outputs="$(IntermediateOutputPath)DirectXMediaImport.exe">
+    <MakeDir Directories="$(IntermediateOutputPath)" />
+    <Csc Sources="@(_DxMediaCode)" References="@(_DxFxReference)" Resources="@(_DxCatalog)" OutputAssembly="$(IntermediateOutputPath)DirectXMediaImport.exe"
+         TargetType="winexe" Platform="x64" LangVersion="5" NoStandardLib="true" NoConfig="true" Deterministic="true" Optimize="true" UseSharedCompilation="false" Utf8Output="true" PathMap="$(_DxMediaSource)=/_/DirectXMediaImport/" />
+  </Target>
+  <Target Name="IncludeDirectXMediaImporter" BeforeTargets="AssignTargetPaths" DependsOnTargets="CompileDirectXMediaImporter" Condition="'$(DesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <Content Include="$(IntermediateOutputPath)DirectXMediaImport.exe" Link="Tools\DirectXMediaImport.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+  <Target Name="CheckDirectXMediaBuildOutput" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'">
+    <Error Condition="Exists('$(TargetDir)Assets\DirectXRepair')" Text="Public builds must not contain legacy DirectX DLLs. Build into a fresh output directory; existing private media will not be removed." />
+    <Error Condition="!Exists('$(TargetDir)Tools\DirectXMediaImport.exe') Or !Exists('$(TargetDir)Tools\directx-payload-manifest.json') Or !Exists('$(TargetDir)Tools\DirectXMediaImport.md')" Text="The local-only DirectX importer, pinned manifest and user instructions must all be present." />
+  </Target>
+</Project>

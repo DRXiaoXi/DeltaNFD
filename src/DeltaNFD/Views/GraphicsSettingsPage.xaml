@@ -1,11 +1,26 @@
 <Page xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-      xmlns:ui="using:DeltaNFD.Controls" x:Class="DeltaNFD.Views.GraphicsSettingsPage">
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:ui="using:DeltaNFD.Controls"
+      x:Class="DeltaNFD.Views.GraphicsSettingsPage" Foreground="{ThemeResource DeskP2TextBrush}">
     <ScrollViewer HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
         <Grid HorizontalAlignment="Stretch">
-            <StackPanel MaxWidth="1440" Padding="28,20,28,32" Spacing="12">
-                <ui:PageHeader Title="显卡设置"/>
-                <ui:DisplayInterruptPriorityCard/>
+            <StackPanel MaxWidth="1200" Padding="20,18,20,32" Spacing="16">
+                <ui:PageHeader Title="显卡设置" SectionLabel="画面与驱动"
+                               Summary="查看本机显示设备的中断优先级。选择或刷新显卡只会读取设置。"/>
+                <Grid x:Name="GraphicsWorkbench" RowSpacing="12" ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="960"
+                      ui:AdaptiveColumns.LeftWeight="3" ui:AdaptiveColumns.RightWeight="1">
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <!-- The same single, stateful reader/editor is also hosted on the NVIDIA page. -->
+                    <ui:DisplayInterruptPriorityCard/>
+                    <Border x:Name="DeviceReadingGuide" Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" VerticalAlignment="Top" Padding="14"
+                            Background="{ThemeResource DeskP2InsetBrush}" BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="1" CornerRadius="8">
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="如何核对设备" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"/>
+                            <TextBlock Text="有多张显卡时，用设备实例 ID 区分它们；型号名称可能相同。" Style="{StaticResource BodyStyle}"/>
+                            <Border Style="{StaticResource DividerStyle}"/>
+                            <TextBlock Text="这里只查看 Windows 登记的中断优先级，不是游戏帧率或性能测试。" Style="{StaticResource NoteStyle}"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
             </StackPanel>
         </Grid>
     </ScrollViewer>

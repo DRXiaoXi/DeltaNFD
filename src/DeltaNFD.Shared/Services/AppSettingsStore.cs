@@ -194,18 +194,21 @@ public sealed class AppSettings
     public bool SuppressBackgroundRunPrompt { get; set; }
 
     // ---- 外观：自定义背景 ----
-    /// <summary>背景图片模式总开关：false = 不使用任何背景图（Mica 云母背景），且界面锁定深色主题。</summary>
+    /// <summary>独立的应用内图片层；保留旧偏好，不决定窗口材质或明暗模式。</summary>
     public bool BackgroundImageEnabled { get; set; } = true;
 
     /// <summary>自定义背景图的完整路径；空 = 使用内置 Assets\background.*。</summary>
     public string BackgroundPath { get; set; } = "";
 
-    /// <summary>背景图上的暗色遮罩不透明度（0~1，默认 55%）。</summary>
+    /// <summary>图片上的主题遮罩浓度（0~1，默认 55%）；不影响窗口或文字的不透明度。</summary>
     public double BackgroundDimOpacity { get; set; } = 0.55;
 
     // ---- 外观：主题 ----
     /// <summary>应用明暗主题索引：0 浅色 / 1 深色 / 2 跟随系统。</summary>
     public int AppThemeIndex { get; set; } = 1;
+
+    /// <summary>窗口材质偏好：0 跟随系统 / 1 桌面通透 / 2 实色。旧设置缺此字段时使用系统材质。</summary>
+    public int DeskMaterialIndex { get; set; }
 
     /// <summary>工具主题色（#RRGGBB，空 = 默认天空蓝 #5EB0FF）。</summary>
     public string AccentColor { get; set; } = "#5EB0FF";
@@ -452,7 +455,10 @@ public static class AppSettingsStore
                 if (required && !JsonSerializer.SerializeToUtf8Bytes(settings).SequenceEqual(
                     JsonSerializer.SerializeToUtf8Bytes(JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(path)))))
                     throw new IOException("设置保存后的回读核验失败，请保留恢复记录。");
-                Cache[path] = (settings.Copy(), GetStamp(path));
+                var snapshot = settings.Copy();
+                // Required writes verify the unmodified on-disk path. Cached ordinary reads must match Load's migration view.
+                if (required) snapshot.BackgroundPath = AppDataPaths.RemapLegacyPath(snapshot.BackgroundPath);
+                Cache[path] = (snapshot, GetStamp(path));
             }
             else
             {

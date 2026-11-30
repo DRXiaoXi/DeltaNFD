@@ -1,0 +1,223 @@
+<Page x:Class="DeltaNFD.Views.PlayerDeskHubPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:local="using:DeltaNFD.Views" Foreground="{ThemeResource DeskP2TextBrush}">
+    <Page.Resources>
+        <Style x:Key="FinderBody" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{ThemeResource DeskP2MutedBrush}"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="FontSize" Value="14"/>
+        </Style>
+        <Style x:Key="FinderSectionTitle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{ThemeResource DeskP2TextBrush}"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontSize" Value="20"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="AutomationProperties.HeadingLevel" Value="Level2"/>
+        </Style>
+        <Style x:Key="FinderFolio" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{ThemeResource DeskP2AccentBrush}"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="FontFamily" Value="Consolas"/>
+            <Setter Property="CharacterSpacing" Value="100"/>
+            <Setter Property="IsTextScaleFactorEnabled" Value="False"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="AutomationProperties.AccessibilityView" Value="Raw"/>
+        </Style>
+        <Style x:Key="FinderSurface" TargetType="Border">
+            <Setter Property="Background" Value="{ThemeResource DeskP2CardBrush}"/>
+            <Setter Property="BorderBrush" Value="{ThemeResource DeskP2StrokeBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="14"/>
+            <Setter Property="Padding" Value="16"/>
+        </Style>
+        <!-- Keep native automation, keyboard activation and focus. Both the action and its text
+             switch together on hover/press, also when the user picks a near-white or near-black accent. -->
+        <Style x:Key="FinderAction" TargetType="Button">
+            <Setter Property="Foreground" Value="{ThemeResource DeskP2TextBrush}"/>
+            <Setter Property="Background" Value="{ThemeResource DeskP2CardBrush}"/>
+            <Setter Property="BorderBrush" Value="{ThemeResource DeskP2StrokeBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="10"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="UseSystemFocusVisuals" Value="True"/>
+            <Setter Property="FocusVisualPrimaryBrush" Value="{ThemeResource DeskP2AccentBrush}"/>
+            <Setter Property="FocusVisualSecondaryBrush" Value="{ThemeResource DeskP2CardBrush}"/>
+            <Setter Property="Margin" Value="0"/>
+            <Setter Property="MinHeight" Value="38"/>
+            <Setter Property="Padding" Value="12,8"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <ContentPresenter x:Name="Presenter" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          Background="{TemplateBinding Background}" Foreground="{TemplateBinding Foreground}"
+                                          BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"
+                                          CornerRadius="{TemplateBinding CornerRadius}" Padding="{TemplateBinding Padding}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal"/>
+                                    <VisualState x:Name="PointerOver">
+                                        <VisualState.Setters>
+                                            <Setter Target="Presenter.Background" Value="{ThemeResource DeskP2InsetBrush}"/>
+                                            <Setter Target="Presenter.BorderBrush" Value="{ThemeResource DeskP2AccentBrush}"/>
+                                            <Setter Target="Presenter.Foreground" Value="{ThemeResource DeskP2TextBrush}"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <VisualState.Setters>
+                                            <Setter Target="Presenter.Background" Value="{ThemeResource DeskP2AccentFillBrush}"/>
+                                            <Setter Target="Presenter.Foreground" Value="{ThemeResource DeskP2OnAccentBrush}"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled"/>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+                        </ContentPresenter>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- One guarded link template for a player goal, a normal directory result, or a guide link.
+             A restricted item has no invokable element in the visible tree. -->
+        <DataTemplate x:Key="FinderEntryTemplate" x:DataType="local:PlayerDeskRowView">
+            <Grid Visibility="{x:Bind RowVisibility, Mode=OneWay}">
+                <Button Visibility="{x:Bind LinkVisibility, Mode=OneWay}" Click="Destination_Click" Tag="{x:Bind Tag}"
+                        AutomationProperties.AutomationId="{x:Bind AutomationId}" AutomationProperties.Name="{x:Bind OpenLabel}"
+                        AutomationProperties.HelpText="{x:Bind Detail, Mode=OneWay}" UseSystemFocusVisuals="True"
+                        HorizontalAlignment="Stretch" VerticalAlignment="Stretch" Padding="12,10" Style="{StaticResource FinderAction}">
+                    <Grid RowSpacing="6">
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <Grid Visibility="{x:Bind LeadVisibility}" ColumnSpacing="7">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <FontIcon Glyph="{x:Bind Glyph}" FontSize="15" AutomationProperties.AccessibilityView="Raw"/>
+                            <TextBlock Grid.Column="1" Text="{x:Bind LeadLabel}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                        </Grid>
+                        <Grid Grid.Row="1" ColumnSpacing="10">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <StackPanel Spacing="3" VerticalAlignment="Center">
+                                <TextBlock Text="{x:Bind Title}" FontSize="{x:Bind TitleSize}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                <TextBlock Text="{x:Bind Detail, Mode=OneWay}" FontSize="14" TextWrapping="Wrap"/>
+                            </StackPanel>
+                            <FontIcon Grid.Column="1" Glyph="&#xE76C;" FontSize="11" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                        </Grid>
+                    </Grid>
+                </Button>
+                <Border Visibility="{x:Bind NoticeVisibility, Mode=OneWay}" Style="{StaticResource FinderSurface}" Background="{ThemeResource DeskP2InsetBrush}" CornerRadius="10" Padding="12,10">
+                    <StackPanel Spacing="3" VerticalAlignment="Center">
+                        <TextBlock Text="{x:Bind LeadLabel}" Visibility="{x:Bind LeadVisibility}" FontWeight="SemiBold" FontSize="12" Foreground="{ThemeResource DeskP2MutedBrush}" TextWrapping="Wrap"/>
+                        <Grid ColumnSpacing="7"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                            <FontIcon Glyph="&#xE72E;" FontSize="14" Foreground="{ThemeResource DeskP2MutedBrush}" AutomationProperties.AccessibilityView="Raw"/>
+                            <TextBlock Grid.Column="1" Text="{x:Bind Title}" FontSize="{x:Bind TitleSize}" FontWeight="SemiBold" Foreground="{ThemeResource DeskP2TextBrush}" TextWrapping="Wrap"/>
+                        </Grid>
+                        <TextBlock Text="{x:Bind Detail, Mode=OneWay}" Style="{StaticResource FinderBody}"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </DataTemplate>
+    </Page.Resources>
+
+    <!-- The shell owns the canvas, image and material. This page paints surfaces, never the viewport. -->
+    <ScrollViewer x:Name="PageScroll" HorizontalContentAlignment="Stretch" VerticalScrollBarVisibility="Auto"
+                  HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+        <Grid><StackPanel x:Name="PageContent" MaxWidth="1200" Padding="28,22,28,30" Spacing="16" SizeChanged="PageContent_SizeChanged">
+            <Grid ColumnSpacing="14" RowSpacing="4">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <StackPanel x:Name="HeadingText" Spacing="4">
+                    <TextBlock x:Name="PageMarker" Style="{StaticResource FinderFolio}"/>
+                    <TextBlock x:Name="PageTitle" FontSize="32" FontWeight="Bold" TextWrapping="Wrap" Foreground="{ThemeResource DeskP2TextBrush}" AutomationProperties.HeadingLevel="Level1"/>
+                    <TextBlock x:Name="PageSubtitle" Style="{StaticResource FinderBody}"/>
+                </StackPanel>
+                <Border x:Name="TargetBadge" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" MaxWidth="260" CornerRadius="12" Padding="10,6"
+                        Background="{ThemeResource DeskP2InsetBrush}" BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="1" ToolTipService.ToolTip="可在软件设置中更换游戏目标">
+                    <Grid ColumnSpacing="6"><Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE7FC;" FontSize="14" Foreground="{ThemeResource DeskP2AccentBrush}" AutomationProperties.AccessibilityView="Raw"/>
+                        <TextBlock x:Name="TargetText" Grid.Column="1" FontSize="13" FontWeight="SemiBold" Foreground="{ThemeResource DeskP2TextBrush}" TextWrapping="Wrap"/>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <Border x:Name="IntentPanel" Visibility="Collapsed" Style="{StaticResource FinderSurface}" Background="{ThemeResource DeskP2HeroBrush}">
+                <StackPanel Spacing="12">
+                    <Grid ColumnSpacing="12" RowSpacing="6">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <StackPanel x:Name="IntentHeading" Spacing="2">
+                            <TextBlock Text="01   /   按任务查找" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource DeskP2HeroInkBrush}"/>
+                            <TextBlock Text="想做什么？" Style="{StaticResource FinderSectionTitle}" FontSize="26" Foreground="{ThemeResource DeskP2HeroInkBrush}"/>
+                        </StackPanel>
+                        <Button x:Name="IntentLibraryJump" Grid.Column="1" Content="按名称搜索" Style="{StaticResource FinderAction}" VerticalAlignment="Center" HorizontalAlignment="Right"
+                                AutomationProperties.Name="按名称搜索，定位到工具库" Click="JumpToLibrary_Click"/>
+                    </Grid>
+                    <Grid x:Name="IntentGrid" RowSpacing="8"/>
+                </StackPanel>
+            </Border>
+
+            <Border x:Name="GuidePanel" Style="{StaticResource FinderSurface}" Background="{ThemeResource DeskP2InsetBrush}" Visibility="Collapsed">
+                <StackPanel Spacing="4">
+                    <TextBlock x:Name="GuideLabel" Style="{StaticResource FinderFolio}"/>
+                    <TextBlock x:Name="GuideTitle" Style="{StaticResource FinderSectionTitle}"/>
+                    <TextBlock x:Name="GuideBody" Style="{StaticResource FinderBody}"/>
+                </StackPanel>
+            </Border>
+            <Border x:Name="LogPanel" Style="{StaticResource FinderSurface}" Background="{ThemeResource DeskP2InsetBrush}" Visibility="Collapsed">
+                <StackPanel Spacing="7">
+                    <TextBlock Text="01   /   本机记录" Style="{StaticResource FinderFolio}"/>
+                    <TextBlock Text="最近运行日志" Style="{StaticResource FinderSectionTitle}"/>
+                    <TextBlock x:Name="LogStatus" Style="{StaticResource FinderBody}" AutomationProperties.LiveSetting="Polite"/>
+                    <TextBlock x:Name="LogFiles" FontFamily="Consolas, Microsoft YaHei UI" Foreground="{ThemeResource DeskP2TextBrush}" TextWrapping="Wrap" IsTextSelectionEnabled="True" Visibility="Collapsed"/>
+                </StackPanel>
+            </Border>
+            <InfoBar x:Name="RouteNotice" IsOpen="False" Visibility="{x:Bind RouteNotice.IsOpen, Mode=OneWay}" IsClosable="True" Severity="Informational" AutomationProperties.LiveSetting="Polite"/>
+
+            <Border x:Name="LibraryPanel" Style="{StaticResource FinderSurface}">
+                <StackPanel Spacing="12">
+                    <StackPanel Spacing="2">
+                        <TextBlock x:Name="LibraryLabel" Style="{StaticResource FinderFolio}"/>
+                        <TextBlock x:Name="LibraryTitle" Style="{StaticResource FinderSectionTitle}"/>
+                    </StackPanel>
+                    <StackPanel x:Name="SearchPanel" Spacing="8" Visibility="Collapsed">
+                        <Grid ColumnSpacing="8" RowSpacing="6">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <Grid x:Name="SearchFieldHost">
+                                <TextBox x:Name="ToolSearch" MinHeight="42" Padding="36,8,12,8" CornerRadius="7" MaxLength="100"
+                                         Background="{ThemeResource DeskP2InsetBrush}" Foreground="{ThemeResource DeskP2TextBrush}" BorderBrush="{ThemeResource DeskP2StrokeBrush}"
+                                         AutomationProperties.Name="搜索工具、旧名称或任务" AutomationProperties.HelpText="Ctrl+K 定位搜索。输入后筛选；回车移到第一个可打开的结果，Esc 清除筛选。"
+                                         PlaceholderText="搜索工具或旧名，如「限帧」「着色器」" TextChanged="ToolSearch_TextChanged" KeyDown="ToolSearch_KeyDown"/>
+                                <FontIcon Glyph="&#xE721;" FontSize="15" Margin="12,0,0,0" HorizontalAlignment="Left" VerticalAlignment="Center" Foreground="{ThemeResource DeskP2AccentBrush}" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"/>
+                                <Border x:Name="ShortcutHint" IsHitTestVisible="False" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0" Padding="5,1"
+                                        CornerRadius="4" Background="{ThemeResource DeskP2CardBrush}" BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="1" AutomationProperties.AccessibilityView="Raw">
+                                    <TextBlock Text="Ctrl K" FontSize="11" FontFamily="Consolas" Foreground="{ThemeResource DeskP2MutedBrush}"/>
+                                </Border>
+                            </Grid>
+                            <ComboBox x:Name="CompactFilter" Grid.Column="1" MinHeight="42" Background="{ThemeResource DeskP2InsetBrush}" Foreground="{ThemeResource DeskP2TextBrush}"
+                                      BorderBrush="{ThemeResource DeskP2StrokeBrush}" AutomationProperties.Name="按用途筛选工具" ToolTipService.ToolTip="按用途筛选"
+                                      HorizontalAlignment="Stretch" VerticalAlignment="Center" SelectionChanged="CompactFilter_SelectionChanged"/>
+                        </Grid>
+                    </StackPanel>
+                    <Grid x:Name="LibraryFeedback" ColumnSpacing="8" RowSpacing="4">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <TextBlock x:Name="ResultCount" Style="{StaticResource FinderBody}" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                        <Button x:Name="ClearFiltersButton" Grid.Column="1" Content="清除筛选" HorizontalAlignment="Right" Style="{StaticResource FinderAction}" AutomationProperties.Name="清除关键词和用途筛选" Visibility="Collapsed" Click="ResetFilters_Click"/>
+                    </Grid>
+                    <Grid x:Name="SectionsGrid" RowSpacing="7" SizeChanged="SectionsGrid_SizeChanged"/>
+                    <StackPanel x:Name="EmptyPanel" Background="{ThemeResource DeskP2InsetBrush}" CornerRadius="8" Padding="14" Spacing="5" Visibility="Collapsed">
+                        <TextBlock Text="没有找到匹配的工具" FontSize="16" FontWeight="SemiBold" Foreground="{ThemeResource DeskP2TextBrush}" TextWrapping="Wrap"/>
+                        <TextBlock Text="试试较短的词，例如「帧格」「限帧」；也可以清除筛选，返回完整工具库。" Style="{StaticResource FinderBody}"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+            <Grid ColumnSpacing="8" Padding="2,0">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <FontIcon Glyph="&#xE946;" FontSize="14" VerticalAlignment="Top" Margin="0,3,0,0" Foreground="{ThemeResource DeskP2AccentBrush}" AutomationProperties.AccessibilityView="Raw"/>
+                <TextBlock x:Name="FooterNote" Grid.Column="1" Style="{StaticResource FinderBody}" FontSize="13"/>
+            </Grid>
+        </StackPanel></Grid>
+    </ScrollViewer>
+</Page>

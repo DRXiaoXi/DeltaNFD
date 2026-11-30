@@ -1,0 +1,105 @@
+<UserControl x:Class="DeltaNFD.Controls.ColorWorkshopPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:DeltaNFD.Controls" HorizontalContentAlignment="Stretch" Foreground="{ThemeResource DeskP2TextBrush}">
+    <UserControl.Resources>
+        <!-- Rebind the rest state too: a cached native button can retain its previous theme's fill even
+             after the root changes theme. The template still owns pointer, high-contrast and disabled states. -->
+        <Style TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+            <Setter Property="Background" Value="{ThemeResource DeskP2InsetBrush}"/><Setter Property="Foreground" Value="{ThemeResource DeskP2TextBrush}"/><Setter Property="BorderBrush" Value="{ThemeResource DeskP2ControlStrokeBrush}"/>
+        </Style>
+        <Style x:Key="WorkshopPrimary" TargetType="Button" BasedOn="{StaticResource DeskPrimaryButtonStyle}">
+            <Setter Property="Background" Value="{ThemeResource DeskP2AccentFillBrush}"/><Setter Property="Foreground" Value="{ThemeResource DeskP2OnAccentBrush}"/>
+        </Style>
+        <Style x:Key="WorkshopNote" TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="FontSize" Value="13"/><Setter Property="Foreground" Value="{ThemeResource DeskP2MutedBrush}"/></Style>
+        <Style x:Key="WorkshopHeading" TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="FontSize" Value="17"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="AutomationProperties.HeadingLevel" Value="Level3"/></Style>
+        <Style x:Key="WorkshopCard" TargetType="Border"><Setter Property="Padding" Value="16"/><Setter Property="CornerRadius" Value="10"/><Setter Property="Background" Value="{ThemeResource DeskP2CardBrush}"/><Setter Property="BorderBrush" Value="{ThemeResource DeskP2StrokeBrush}"/><Setter Property="BorderThickness" Value="1"/></Style>
+    </UserControl.Resources>
+    <Grid x:Name="PanelRoot" SizeChanged="Panel_SizeChanged">
+        <VisualStateManager.VisualStateGroups><VisualStateGroup x:Name="WidthStates">
+            <VisualState x:Name="Compact"/>
+            <VisualState x:Name="Wide"><VisualState.Setters>
+                <Setter Target="DetailColumn.Width" Value="0.85*"/><Setter Target="TakeCard.(Grid.Column)" Value="1"/><Setter Target="TakeCard.(Grid.Row)" Value="0"/>
+                <Setter Target="TakeGrid.ColumnSpacing" Value="10"/><Setter Target="TakeGrid.RowSpacing" Value="0"/>
+            </VisualState.Setters></VisualState>
+        </VisualStateGroup></VisualStateManager.VisualStateGroups>
+        <StackPanel Spacing="10">
+            <StackPanel Spacing="3">
+                <TextBlock Text="颜色方案工坊" FontSize="22" FontWeight="SemiBold" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level2"/>
+                <TextBlock x:Name="EndpointCaption" Style="{StaticResource WorkshopNote}" Text="手动浏览或查找，不会自动连接。" IsTextSelectionEnabled="True"/>
+            </StackPanel>
+            <controls:DeskFlowPanel x:Name="ModeSelector" Spacing="18" RowSpacing="4" AutomationProperties.Name="工坊操作">
+                <RadioButton x:Name="BrowseTab" Content="取用方案" Checked="Mode_Checked" UseSystemFocusVisuals="True"/>
+                <RadioButton x:Name="UploadTab" Content="分享方案" Checked="Mode_Checked" UseSystemFocusVisuals="True"/>
+            </controls:DeskFlowPanel>
+            <Grid x:Name="TakeGrid" RowSpacing="10">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="DetailColumn" Width="0"/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Border x:Name="BrowseCard" Style="{StaticResource WorkshopCard}">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="已上架方案" Style="{StaticResource WorkshopHeading}"/>
+                        <controls:DeskFlowPanel Spacing="8" RowSpacing="6">
+                            <ComboBox x:Name="FilterBox" SelectedIndex="0" SelectionChanged="Filter_Changed" AutomationProperties.Name="按方案类型筛选">
+                                <ComboBoxItem Content="所有类型"/><ComboBoxItem Content="ICC"/><ComboBoxItem Content="ICM"/><ComboBoxItem Content="NVIDIA"/>
+                            </ComboBox>
+                            <Button x:Name="BrowseButton" Content="浏览方案" Click="Browse_Click" UseSystemFocusVisuals="True"/>
+                        </controls:DeskFlowPanel>
+                        <TextBlock x:Name="ListSummary" Text="点击浏览读取当前目录，或直接输入分享码。" Style="{StaticResource WorkshopNote}"/>
+                        <ListView x:Name="PresetsList" SelectionMode="Single" MaxHeight="244" SelectionChanged="Entry_Changed" Visibility="Collapsed" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollMode="Disabled" ScrollViewer.HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="已上架的颜色方案"/>
+                        <controls:DeskFlowPanel x:Name="PagingRow" Visibility="Collapsed">
+                            <Button x:Name="PreviousButton" Content="上一页" Click="Previous_Click" UseSystemFocusVisuals="True"/>
+                            <Button x:Name="NextButton" Content="下一页" Click="Next_Click" UseSystemFocusVisuals="True"/>
+                        </controls:DeskFlowPanel>
+                    </StackPanel>
+                </Border>
+                <Border x:Name="TakeCard" Grid.Row="1" Style="{StaticResource WorkshopCard}">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="按码查找与下载" Style="{StaticResource WorkshopHeading}"/>
+                        <TextBox x:Name="ShareCodeBox" Header="分享码" MaxLength="64" PlaceholderText="32 位分享码" TextChanged="Input_Changed" AutomationProperties.Name="要查找的工坊分享码"/>
+                        <Button x:Name="FindButton" Content="查找分享码" Click="Find_Click" UseSystemFocusVisuals="True"/>
+                        <TextBlock x:Name="SelectedSummary" Text="从列表选择，或按码查找一个方案。" Style="{StaticResource WorkshopNote}" IsTextSelectionEnabled="True"/>
+                        <controls:DeskFlowPanel RowSpacing="6">
+                            <Button x:Name="DownloadButton" Content="下载并校验" Click="Download_Click" Style="{StaticResource WorkshopPrimary}" UseSystemFocusVisuals="True"/>
+                            <Button x:Name="SaveCopyButton" Content="另存为…" Click="SaveCopy_Click" UseSystemFocusVisuals="True"/>
+                            <Button x:Name="ImportDraftButton" Content="导入草稿…" Click="Import_Click" UseSystemFocusVisuals="True"/>
+                        </controls:DeskFlowPanel>
+                        <TextBlock Text="校验通过后可另存或导入草稿，不会应用到显示器。" Style="{StaticResource WorkshopNote}"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+            <Border x:Name="UploadCard" Visibility="Collapsed" Style="{StaticResource WorkshopCard}">
+                <StackPanel Spacing="8">
+                    <TextBlock Text="提交颜色方案" Style="{StaticResource WorkshopHeading}"/>
+                    <TextBlock x:Name="StagedSummary" Text="选择本机文件，或在调色页将当前草稿送到工坊。" Style="{StaticResource WorkshopNote}"/>
+                    <controls:DeskFlowPanel RowSpacing="6">
+                        <Button x:Name="PickUploadButton" Content="选择方案文件…" Click="PickUpload_Click" UseSystemFocusVisuals="True"/>
+                        <Button x:Name="ClearDraftButton" Content="移除待上传方案" Click="ClearDraft_Click" UseSystemFocusVisuals="True" Visibility="Collapsed"/>
+                    </controls:DeskFlowPanel>
+                    <TextBox x:Name="UploadTitleBox" Header="公开标题" PlaceholderText="给方案起个名字" MaxLength="128" TextChanged="Input_Changed" AutomationProperties.Name="工坊的公开标题"/>
+                    <TextBlock x:Name="TitleHint" Visibility="Collapsed" Text="请输入 1–64 个字符的标题，不含控制字符。" Style="{StaticResource WorkshopNote}" AutomationProperties.LiveSetting="Polite"/>
+                    <TextBlock Text="ICC / ICM 最大 4 MiB，NVIDIA 方案最大 16 KiB。提交的是原始内容；ICC 可能含作者或设备信息。" Style="{StaticResource WorkshopNote}"/>
+                    <Button x:Name="UploadButton" Content="提交到此工坊…" Click="Upload_Click" Style="{StaticResource WorkshopPrimary}" UseSystemFocusVisuals="True"/>
+                    <StackPanel x:Name="ReceiptPanel" Visibility="Collapsed" Spacing="5">
+                        <TextBlock x:Name="ReceiptText" Style="{StaticResource WorkshopNote}" FontWeight="SemiBold" AutomationProperties.LiveSetting="Polite"/>
+                        <TextBox x:Name="ReceiptCodeBox" Header="本次提交的分享码" IsReadOnly="True" AutomationProperties.Name="本次提交的分享码，可选择复制"/>
+                    </StackPanel>
+                </StackPanel>
+            </Border>
+            <TextBlock x:Name="StatusText" Text="尚未连接工坊。" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
+            <controls:DeskFlowPanel x:Name="OperationBar" Visibility="Collapsed" RowSpacing="6">
+                <Button x:Name="CancelButton" Content="取消操作" Click="Cancel_Click" UseSystemFocusVisuals="True"/>
+                <Button x:Name="RetryButton" Content="重试" Click="Retry_Click" UseSystemFocusVisuals="True"/>
+            </controls:DeskFlowPanel>
+            <Expander x:Name="EndpointSettings" Header="工坊地址" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                <StackPanel Spacing="8" HorizontalAlignment="Stretch">
+                    <TextBox x:Name="EndpointBox" Header="自建服务的接口基址" MaxLength="1024" TextChanged="Input_Changed" AutomationProperties.Name="颜色工坊接口基址，不含凭据"/>
+                    <TextBlock Text="仅保存地址，不测试连接。远程使用 HTTPS，本机可用回环 IP 的 HTTP；请勿填写密钥。" Style="{StaticResource WorkshopNote}"/>
+                    <controls:DeskFlowPanel RowSpacing="6">
+                        <Button x:Name="SaveEndpointButton" Content="保存地址" Click="SaveEndpoint_Click" UseSystemFocusVisuals="True"/>
+                        <Button x:Name="LocalEndpointButton" Content="使用本机工坊" Click="LocalEndpoint_Click" UseSystemFocusVisuals="True"/>
+                        <Button x:Name="DefaultEndpointButton" Content="使用项目工坊" Click="DefaultEndpoint_Click" UseSystemFocusVisuals="True"/>
+                    </controls:DeskFlowPanel>
+                </StackPanel>
+            </Expander>
+        </StackPanel>
+    </Grid>
+</UserControl>

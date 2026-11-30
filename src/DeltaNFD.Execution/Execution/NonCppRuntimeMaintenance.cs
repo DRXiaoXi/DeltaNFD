@@ -113,7 +113,7 @@ public static class NonCppRuntimeMaintenance
         var p = Source(e, f); NoLinks(p);
         if (new FileInfo(p).Length != f.Length || Hash(p) != f.Sha256.ToUpperInvariant()
             || !ArchitectureMatches(p, f.Architecture) || !e.Trusted(p))
-            throw new IOException("内置 DirectX 载荷校验失败：" + f.RelativePath);
+            throw new IOException("本地 DirectX 介质校验失败：" + f.RelativePath);
     }
     private static Version FileVersion(string path)
     {
@@ -123,12 +123,19 @@ public static class NonCppRuntimeMaintenance
     internal static async Task<NonCppRuntimePreview> PreviewAsync(INonCppRuntimeEnvironment e, NonCppSource[] sources, CancellationToken token)
     {
         var rows = new List<NonCppRuntimeFile>(); var states = new List<string>(); var errors = new List<string>();
+        var mediaMissing = sources.Any(f => !f.OsManaged) && !Directory.Exists(e.Assets);
+        if (mediaMissing) errors.Add("未找到可读取的本地 DirectX 修复介质。请从运行库页打开介质导入工具位置，使用 DirectXMediaImport.exe 导入自己的微软原件后重新检测；恢复旧备份无需介质。");
         foreach (var f in sources)
         {
             token.ThrowIfCancellationRequested();
             try
             {
                 Validate(f);
+                if (!f.OsManaged && mediaMissing)
+                {
+                    rows.Add(new(f.Name, f.Architecture, "缺少本地介质", "未核对本项；请先导入修复介质。", false, false));
+                    continue;
+                }
                 if (!f.OsManaged) VerifySource(e, f);
                 var target = e.Target(f); NoLinks(target, true);
                 // File.Exists cannot distinguish denied access from absence; GetAttributes can.

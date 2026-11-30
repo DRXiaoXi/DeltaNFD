@@ -813,7 +813,9 @@ public sealed partial class FrameService : IFrameService
     public Task<OperationResult> ActivateFrameModeAsync() => ActivateFrameModeAsync(automatic: false);
 
     internal async Task<OperationResult> ActivateFrameModeAsync(bool automatic,
-        Func<int, int, long, Task<bool>>? confirmResolution = null)
+        Func<int, int, long, Task<bool>>? confirmResolution = null,
+        (bool Enabled, string Width, string Height)? expectedResolution = null,
+        FrameDisplayFollowSummary? expectedDisplayLinks = null)
     {
         if (OfflineModeGuard.BlocksNormalAutomation)
             return OperationResult.Fail("脱机模式或恢复流程正在运行，普通帧格模式已锁定。");
@@ -821,14 +823,31 @@ public sealed partial class FrameService : IFrameService
         try
         {
             _startingFrame = true;
+            using var admission = Backends.BackendOperationGate.EnterStart();
+            if (OfflineModeGuard.BlocksNormalAutomation) return OperationResult.Fail("等待期间进入脱机或恢复流程，本次未开启帧格。");
+            ColorDisplayWorkspace.Shared.Transition(true);
+            var wasActive = _frameModeActive;
             OnPropertyChanged(nameof(DisplayResolutionOptionsEditable));
+            FrameDisplayFollowSummary? currentLinks = null;
+            if (expectedDisplayLinks is not null)
+            {
+                await ColorDisplayWorkspace.Shared.DrainBeforeFollowReviewAsync();
+                currentLinks = await Task.Run(FrameDisplayFollowSummary.Read);
+                if (OfflineModeGuard.BlocksNormalAutomation) return OperationResult.Fail("等待期间进入脱机或恢复流程，本次未开启帧格。");
+            }
             var settings = AppSettingsStore.Read();
             if (settings.FrameStartupRecoveryPending)
                 return OperationResult.Fail("上次未正常退出，请先人工核对帧格记录。");
             // Never silently write a display spoof, reload a device or create a logon task.
+            if (automatic && (ColorDisplayWorkspace.Shared.HasColorObligation || DeltaNFD.DisplayTools.ScreenResolution.HasOutstanding))
+                return OperationResult.Fail("上次显示设置仍有记录。请先在「颜色与显示」核对，未自动重启帧格。");
             if (automatic && (!FrameSessionState.CanResume(settings) || settings.TempSpoofRestorePending || IsGpuSpoofInFrame))
                 return OperationResult.Fail("此帧格配置需要手动开启。");
-            var resolution = DisplayResolutionOptions;
+            var resolution = currentLinks?.ResolutionOptions ?? DisplayResolutionOptions;
+            if (expectedResolution is { } consent && consent != resolution)
+                return OperationResult.Fail("确认后分辨率设置已变化，本次未开启帧格。请核对新设置后重试。");
+            if (currentLinks != expectedDisplayLinks)
+                return OperationResult.Fail("确认后显示联动设置已变化，本次未开启帧格。请核对新设置后重试。");
             var switchResolution = !_frameModeActive && resolution.Enabled;
             var width = 0;
             var height = 0;
@@ -837,21 +856,27 @@ public sealed partial class FrameService : IFrameService
                 if (automatic || confirmResolution is null)
                     return OperationResult.Fail("自定义分辨率需要从界面手动开启帧格并确认。");
                 if (!TryReadResolutionPixels(resolution.Width, out width) || !TryReadResolutionPixels(resolution.Height, out height))
-                    return OperationResult.Fail("请在「帧格 → 自定义分辨率」填写大于 0 的整数宽度和高度。");
+                    return OperationResult.Fail("请在「颜色与显示 → 分辨率」填写大于 0 的整数宽度和高度。");
             }
 
             var result = await Backends.FrameBackendReadiness.RunAsync(ActivateFrameModeCoreAsync, "开启", IsGpuSpoofInFrame && _gpuSpoofEnabled);
-            if (!result.Success || !switchResolution || confirmResolution is null) return result;
-            if (result.RequiresDisplayConfirm)
-                return AddDisplayActivationResult(result, new(false, DeltaNFD.Native.FrameDisplayState.Idle,
-                    "此次需要先完成显卡重载确认，未切换自定义分辨率。"));
-
-            var display = await ActivateDisplayResolutionAsync(width, height, confirmResolution);
-            return AddDisplayActivationResult(result, display);
+            if (!result.Success || wasActive || !_frameModeActive) return result;
+            var resolutionPending = false;
+            if (switchResolution && confirmResolution != null)
+            {
+                if (result.RequiresDisplayConfirm || result.OutcomeUnknown)
+                    return AddDisplayActivationResult(result, new(false, DeltaNFD.Native.FrameDisplayState.Idle,
+                        "原操作的显示状态仍待核对，未切换自定义分辨率或应用显示联动。"));
+                var display = await ActivateDisplayResolutionAsync(width, height, confirmResolution);
+                result = AddDisplayActivationResult(result, display);
+                resolutionPending = display.State == DeltaNFD.Native.FrameDisplayState.RestorePending;
+            }
+            return await ColorDisplaySession.StartAsync(result, resolutionPending);
         }
         finally
         {
             _startingFrame = false;
+            ColorDisplayWorkspace.Shared.Transition(false);
             _modeTransition.Release();
             OnPropertyChanged(nameof(DisplayResolutionOptionsEditable));
         }
@@ -1011,11 +1036,20 @@ public sealed partial class FrameService : IFrameService
         await _modeTransition.WaitAsync();
         try
         {
-            var display = await FrameDisplayService.RestoreAsync();
-            if (!display.Success) return OperationResult.Fail(display.Message);
-            return await Backends.FrameBackendReadiness.RunAsync(DeactivateFrameModeCoreAsync, "退出", IsGpuSpoofInFrame);
+            using var admission = Backends.BackendOperationGate.EnterStart();
+            ColorDisplayWorkspace.Shared.Transition(true);
+            var effects = await ColorDisplaySession.StopAsync(all: false);
+            var result = !effects.Mode.Success ? OperationResult.Fail(effects.Mode.Message)
+                : await Backends.FrameBackendReadiness.RunAsync(DeactivateFrameModeCoreAsync, "退出", IsGpuSpoofInFrame);
+            return ColorDisplaySession.Append(ColorDisplaySession.Append(result, effects.Color), effects.Reticle);
         }
-        finally { _modeTransition.Release(); }
+        finally
+        {
+            ColorDisplayWorkspace.Shared.Transition(false);
+            _modeTransition.Release();
+            OnPropertyChanged(nameof(ManualResolutionAvailable));
+            OnPropertyChanged(nameof(DisplayResolutionOptionsEditable));
+        }
     }
 
     private readonly SemaphoreSlim _executionSync = new(1, 1);

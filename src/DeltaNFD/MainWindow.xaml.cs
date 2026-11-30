@@ -6,7 +6,9 @@ using DeltaNFD.Views;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Navigation;
 
 namespace DeltaNFD;
 
@@ -119,6 +121,11 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void OpenDisplayRecovery_Click(object sender, RoutedEventArgs e)
+    {
+        if (TryNavigatePlayerDesk("color-display")) DisplayRecoveryNotice.IsOpen = false;
+    }
+
     private async void ReviewPreviousFrame_Click(object sender, RoutedEventArgs e)
     {
         try
@@ -155,6 +162,8 @@ public sealed partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        // One launch-time notice for a recorded responsibility. Reading these app files never opens a display.
+        DisplayRecoveryNotice.IsOpen = App.PendingFileFallback is null && (ColorDisplayWorkspace.Shared.HasColorObligation || DeltaNFD.DisplayTools.ScreenResolution.HasOutstanding);
         InitializeMcpBridge();
         InitializePageBackendNavigation();
         InitializeGameVersionWatch();
@@ -175,9 +184,10 @@ public sealed partial class MainWindow : Window
         // 标题栏版本号：唯一来源是程序集 InformationalVersion（csproj 的 <InformationalVersion>，
         // 由 AppVersion 统一读取并截断 SourceLink 的 +提交哈希），不要在 XAML/C# 里写死版本字符串。
         RefreshVersionLabel();
-        SystemBackdrop = new MicaBackdrop();
+        InitializeDeskAppearance();
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(AppTitleBar);
+        InitializePlayerDeskChrome();
         InitializeWindowPlacement(AppSettingsStore.Read().MainWindowPlacement, placement =>
         {
             if (_factoryResetInProgress) return false;
@@ -214,7 +224,7 @@ public sealed partial class MainWindow : Window
 
         // A failed update resumes visibly on Settings, without starting game/background automation.
         if (App.PendingFileFallback is not null) NavigateByTag("settings");
-        else NavView.SelectedItem = NavView.MenuItems[0];
+        else NavigateByTag("dashboard");
 
         InitializeWindowPresentation();
 
@@ -226,7 +236,8 @@ public sealed partial class MainWindow : Window
     private void OnGameTargetChanged(GameTarget target) => DispatcherQueue.TryEnqueue(UpdateGameTargetNavigation);
     private void UpdateGameTargetNavigation()
     {
-        UpdatePageAvailability();
+        UpdatePageAvailability(refreshDeskLinks: true);
+        ReturnFromRestrictedPlayerPage();
     }
 
     // ---------------------------------------------------------------- 插件侧栏入口
@@ -262,8 +273,8 @@ public sealed partial class MainWindow : Window
         var parent = FindPluginsNavItem();
         if (parent is null) return;
 
-        var previouslySelected = _pluginNavItems.Keys.FirstOrDefault(id =>
-            ReferenceEquals(NavView.SelectedItem, _pluginNavItems[id]));
+        // 以当前页面为准，不能把收起的父节点或已销毁的旧容器误认为当前插件。
+        var previouslySelected = (ContentFrame.Content as PluginEntryPage)?.PluginId;
         var staleEntryPage = false;
 
         _suppressPluginNavSelection = true;
@@ -287,7 +298,7 @@ public sealed partial class MainWindow : Window
                 _pluginNavItems[entry.PluginId] = item;
             }
 
-            parent.IsExpanded = true;
+            if (previouslySelected is not null && NavView.IsPaneOpen && ClassicToolsNavigationItem.IsExpanded) parent.IsExpanded = true;
 
             // 当前正显示的独立入口若已被卸载或身份（版本/哈希）变化，退出该页回管理页，
             // 不复用旧授权或旧表单（规范第 4.1 节、B4）。
@@ -298,23 +309,24 @@ public sealed partial class MainWindow : Window
             _suppressPluginNavSelection = false;
         }
 
-        // 重建期间抑制选中变化；结束后再恢复选中（会真正导航到该入口，刷新表单），
-        // 但若该入口已失效则退回插件管理页，不误选其他插件。
-        if (previouslySelected is not null && !staleEntryPage)
+        if (previouslySelected is not null)
         {
-            if (_pluginNavItems.TryGetValue(previouslySelected, out var restored))
-                NavView.SelectedItem = restored;
+            if (!staleEntryPage && _pluginNavItems.ContainsKey(previouslySelected)) RefreshCurrentPage();
             else
+            {
                 NavigateByTag("plugins");
+                // 卸载/升级后的返回不重放原入口；新包只能按当前索引重新进入。
+                for (var i = ContentFrame.BackStack.Count - 1; i >= 0; i--)
+                    if (ContentFrame.BackStack[i].SourcePageType == typeof(PluginEntryPage)
+                        && Equals(ContentFrame.BackStack[i].Parameter, previouslySelected)) ContentFrame.BackStack.RemoveAt(i);
+            }
         }
-        else if (staleEntryPage)
-        {
-            NavigateByTag("plugins");
-        }
+        PublishStudioPlugins(entries);
+        UpdatePageAvailability(refreshDeskLinks: true);
+        SyncPlayerDeskSelection();
     }
 
-    private NavigationViewItem? FindPluginsNavItem() =>
-        NavView.MenuItems.OfType<NavigationViewItem>().FirstOrDefault(i => i.Tag?.ToString() == "plugins");
+    private NavigationViewItem? FindPluginsNavItem() => FindPlayerDeskItem("plugins");
 
     /// <summary>navigation.icon 固定枚举 → 宿主内置 Segoe MDL2 字形；不接受路径/URL/字体名。</summary>
     private static string NavigationIconGlyph(string icon) => icon switch
@@ -369,10 +381,10 @@ public sealed partial class MainWindow : Window
         if (retiredRecovery.Success) await InitializeFrameSessionAsync();
         else RefreshFrameRecoveryNotice();
 
-        // 启动时主页可能在目录提示之前已创建；路径设置完成后立即使用真实游戏目录重扫。
+        // 目录就绪仅唤醒本页已有的自动请求；由主页合并 Loaded 和游戏状态通知，不另起一轮。
         if (ContentFrame.Content is DashboardPage dashboard)
         {
-            _ = dashboard.ViewModel.RefreshHealthAsync();
+            _ = dashboard.ViewModel.RefreshHealthWhenReadyAsync();
         }
 
         if (_announcementChecked)
@@ -705,57 +717,6 @@ public sealed partial class MainWindow : Window
         var update = ServiceLocator.Update;
         AppVersionText.Text = AppVersion.Text
             + (UpdateChannelPolicy.IsNewerBeta(update.LastResult, update.CurrentVersion) ? " · 过时版本" : "");
-    }
-
-    private async Task EnsureGameDirectoryOnStartupAsync()
-    {
-        if (ServiceLocator.GameTarget.IsCustom || DeltaForceLocator.FindRoots().Any())
-        {
-            return;
-        }
-
-        await _startupPresentation.WaitForVisibleAsync();
-        var prompt = new ContentDialog
-        {
-            XamlRoot = ContentFrame.XamlRoot,
-            Title = "未检测到三角洲游戏目录",
-            Content = "请定位三角洲行动的游戏安装目录。保存后，着色器、ACE 清理、运行库保护等功能会共用这个目录。\n\n"
-                      + "· 全盘搜索：在所有固定盘递归查找（可能数十秒）\n"
-                      + "· 指定目录搜索：先选一个目录（如 D:\\Games），再在该目录内查找\n"
-                      + "· 手动选择目录：直接选安装目录",
-            PrimaryButtonText = "全盘搜索",
-            SecondaryButtonText = "指定目录搜索",
-            CloseButtonText = "手动选择目录",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-
-        var choice = await prompt.ShowWithBackendRecoveryAsync();
-        if (choice == ContentDialogResult.Primary)
-        {
-            await RunGameDirectorySearchAsync(null);
-        }
-        else if (choice == ContentDialogResult.Secondary)
-        {
-            var owner = WinRT.Interop.WindowNative.GetWindowHandle(this);
-            var root = FolderPickerDialog.Pick(owner, null);
-            if (!string.IsNullOrWhiteSpace(root))
-            {
-                await RunGameDirectorySearchAsync(root);
-            }
-            else
-            {
-                await RunManualGameDirectoryPickAsync();
-            }
-        }
-        else if (choice == ContentDialogResult.None)
-        {
-            // 稍后设置
-            Services.Log.Info("启动：用户选择稍后设置三角洲游戏目录");
-        }
-        else
-        {
-            await RunManualGameDirectoryPickAsync();
-        }
     }
 
     /// <summary>在全盘或指定子树搜索三角洲安装目录，命中后让用户确认并登记。</summary>
@@ -1262,88 +1223,63 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    /// <summary>
-    /// 重建当前页面：主题色切换后，让默认控件（ToggleSwitch / Slider 等）
-    /// 重新解析 SystemAccentColor，保证全界面颜色一致。
-    /// </summary>
+    /// <summary>插件导航目录变化时重新解析当前入口；外观切换原位更新，不重建页面。</summary>
     public void RefreshCurrentPage()
     {
-        var pageType = ContentFrame.CurrentSourcePageType;
-        if (pageType is not null)
-        {
-            ContentFrame.Navigate(pageType);
-            ContentFrame.BackStack.Clear();
-        }
+        if (ContentFrame.CurrentSourcePageType is not { } pageType || PlayerDeskNavigationLocked) return;
+        _replaceDeskEntry = true;
+        try { ContentFrame.Navigate(pageType, _displayedDeskParameter); }
+        finally { _replaceDeskEntry = false; }
     }
 
-    /// <summary>按导航 tag 跳转页面（主页等处的「去处理」快速跳转按钮用），并同步导航栏选中项。</summary>
-    public void NavigateByTag(string tag)
+    private bool _syncingDeskSelection, _replaceDeskEntry;
+    private object? _displayedDeskParameter;
+    private string? _displayedDeskTag;
+    private bool PlayerDeskNavigationLocked => _exitRequested || _pluginExitInProgress || _deploymentInProgress
+        || _factoryResetInProgress || _lightweightTrayTransition || !NavView.IsEnabled || !ContentFrame.IsEnabled;
+
+    /// <summary>查询入口，无探测、弹窗或后台调用。收起的树节点不是权限边界。</summary>
+    internal (bool Enabled, string Reason) GetPlayerDeskAvailability(string tag)
     {
-        if (!CanEnterPendulumPage(tag)) return;
-        if (tag == "runtime" && !ReleaseFeatures.RuntimeUiEnabled) tag = "settings";
-        if (!CanEnterGamePage(tag)) { UpdatePageAvailability(); return; }
-        var target = EnumerateNavItems().FirstOrDefault(i => i.Tag?.ToString() == tag);
-        if (target is not null)
-        {
-            NavView.SelectedItem = target; // SelectionChanged 里完成实际导航
-        }
+        if (PlayerDeskNavigationLocked) return (false, "窗口正忙，请稍后再打开栏目。");
+        var policy = ReadPlayerDeskPolicy(tag);
+        if (!policy.Enabled) return policy;
+        return FindPlayerDeskItem(tag) is { IsEnabled: true } ? policy : (false, "该入口当前不可用。");
     }
 
-    public void NavigateToProcessBackground()
+    private (bool Enabled, string Reason) ReadPlayerDeskPolicy(string tag) => PlayerDeskRoutePolicy.Evaluate(tag,
+        PageBackendSessions.Manager.DeltaRunning, ServiceLocator.GameTarget.IsCustom, ReleaseFeatures.RuntimeUiEnabled,
+        ReleaseFeaturePolicy.PendulumEnabled, DeltaNFD.Inspection.PendulumGlobalInspection.Supported,
+        PluginNavigationCatalog.ResolvePluginId(tag) is { } id && _pluginNavItems.ContainsKey(id),
+        GameTargetService.DeltaOnlyMessage, PageBackendSessions.SystemWriteBlocker ?? "");
+
+    /// <summary>快捷入口、旧页返回、侧栏一律导航到实际地址，不依赖 SelectedItem 是否发生变化。</summary>
+    public void NavigateByTag(string tag) => TryNavigatePlayerDesk(tag);
+
+    private bool TryNavigatePlayerDesk(string tag)
     {
-        NavigateByTag("process");
-        if (ContentFrame.Content is ProcessPage page) page.ShowBackgroundSettings();
-    }
-
-    public void NavigateToFrameMemory()
-    {
-        NavigateByTag("frame");
-        if (ContentFrame.Content is FramePage page) page.ShowAutomaticMemorySettings();
-    }
-
-    private IEnumerable<NavigationViewItem> EnumerateNavItems() =>
-        NavView.MenuItems.OfType<NavigationViewItem>()
-            .Concat(NavView.FooterMenuItems.OfType<NavigationViewItem>());
-
-    private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
-    {
-        if (args.SelectedItem is not NavigationViewItem item)
+        var availability = GetPlayerDeskAvailability(tag);
+        if (!availability.Enabled)
         {
-            return;
-        }
-        if (!CanEnterPendulumPage(item.Tag?.ToString() ?? ""))
-        {
-            sender.SelectedItem = _lastAcceptedNavItem ?? sender.MenuItems[0];
-            return;
-        }
-        if (!CanEnterGamePage(item.Tag?.ToString() ?? ""))
-        {
-            NavView.SelectedItem = NavView.MenuItems[0];
-            return;
-        }
-        if (item.Tag?.ToString() == "runtime" && !ReleaseFeatures.RuntimeUiEnabled)
-        { NavigateByTag("settings"); return; }
-
-        if (ServiceLocator.GameTarget.IsCustom && item.Tag?.ToString() is "shader" or "ace" or "gamemods")
-        {
-            NavView.SelectedItem = NavView.MenuItems[0];
-            return;
+            if (!PlayerDeskNavigationLocked)
+            {
+                if (tag == "clock" && ReleaseFeaturePolicy.PendulumEnabled && !DeltaNFD.Inspection.PendulumGlobalInspection.Supported)
+                    _ = ShowPendulumUnsupportedAsync();
+                else ReportPageOperationResult("栏目暂不可用", availability.Reason);
+            }
+            SyncPlayerDeskSelection();
+            return false;
         }
 
-        // 插件子入口：按插件 ID 导航到共享声明式页面；仅为导航，不启动/重连后端。
-        if (PluginNavigationCatalog.ResolvePluginId(item.Tag?.ToString()) is { } pluginId)
+        // 参数是地址的一部分：相邻工作台共享页面类型，插件共享页面类型但不共享 ID 或表单。
+        var pluginId = PluginNavigationCatalog.ResolvePluginId(tag);
+        var parameter = PlayerDeskRoutePolicy.GetParameter(tag, pluginId);
+        var pageType = tag == "toolsdesk" ? typeof(ToolStudioPage)
+            : PlayerDeskRoutePolicy.IsHub(tag) ? typeof(PlayerDeskHubPage)
+            : pluginId is not null ? typeof(PluginEntryPage) : tag switch
         {
-            if (_suppressPluginNavSelection) return;
-            Services.Log.Info($"导航 → 插件入口 {pluginId}");
-            ContentFrame.Navigate(typeof(PluginEntryPage), pluginId);
-            _lastAcceptedNavItem = item;
-            ContentFrame.BackStack.Clear();
-            UpdateGpuWarningVisibility();
-            return;
-        }
-
-        Type pageType = item.Tag?.ToString() switch
-        {
+            "dashboard" => typeof(DashboardPage),
+            "color-display" => typeof(ColorDisplayPage),
             "system" => typeof(SystemOptimizePage),
             "spoof" => typeof(GpuSpoofPage),
             "nvsettings" => ResolveGraphicsSettingsPage(),
@@ -1358,17 +1294,162 @@ public sealed partial class MainWindow : Window
             "process" => typeof(ProcessPage),
             "plugins" => typeof(PluginPage),
             "settings" => typeof(SettingsPage),
-            _ => typeof(DashboardPage),
+            _ => null,
         };
-
-        if (ContentFrame.CurrentSourcePageType != pageType)
+        if (pageType is null) return false;
+        var previous = ContentFrame.BackStack.LastOrDefault();
+        var move = PlayerDeskRoutePolicy.ChooseMove(pageType, parameter, ContentFrame.CurrentSourcePageType, _displayedDeskParameter,
+            previous?.SourcePageType, previous?.Parameter);
+        if (move != PlayerDeskMove.Stay)
         {
-            Services.Log.Info($"导航 → {item.Tag}");
-            ContentFrame.Navigate(pageType);
-            ContentFrame.BackStack.Clear();
+            Services.Log.Info($"导航 → {tag}");
+            if (move == PlayerDeskMove.Back) ContentFrame.GoBack();
+            else ContentFrame.Navigate(pageType, parameter);
         }
+        SyncPlayerDeskSelection();
+        return ContentFrame.CurrentSourcePageType == pageType && Equals(_displayedDeskParameter, parameter);
+    }
+
+    public void NavigateToProcessBackground()
+    {
+        if (TryNavigatePlayerDesk("process") && ContentFrame.Content is ProcessPage page) page.ShowBackgroundSettings();
+    }
+
+    internal void NavigateToDisplayFollowSetting(string section)
+    {
+        if (section is ("resolution" or "crosshair" or "calibration") &&
+            TryNavigatePlayerDesk("color-display") && ContentFrame.Content is ColorDisplayPage page)
+            page.ShowFrameLinkSetting(section);
+    }
+
+    public void NavigateToFrameMemory()
+    {
+        if (TryNavigatePlayerDesk("frame") && ContentFrame.Content is FramePage page) page.ShowAutomaticMemorySettings();
+    }
+
+    private IEnumerable<NavigationViewItem> EnumerateNavItems() =>
+        EnumerateNavItems(NavView.MenuItems.Concat(NavView.FooterMenuItems));
+
+    private static IEnumerable<NavigationViewItem> EnumerateNavItems(IEnumerable<object> entries)
+    {
+        foreach (var item in entries.OfType<NavigationViewItem>())
+        {
+            yield return item;
+            foreach (var child in EnumerateNavItems(item.MenuItems)) yield return child;
+        }
+    }
+
+    private NavigationViewItem? FindPlayerDeskItem(string? tag) => tag is null ? null
+        : EnumerateNavItems().FirstOrDefault(item => Equals(item.Tag, tag));
+
+    private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
+    {
+        if (_syncingDeskSelection || _suppressPluginNavSelection || ContentFrame is null) return;
+        if (args.SelectedItem is NavigationViewItem { Tag: string tag }) NavigateByTag(tag);
+    }
+
+    private void NavView_ItemInvoked(NavigationView sender, NavigationViewItemInvokedEventArgs args)
+    {
+        // 再次点击已选中的根节点，仍可以从其 Frame 子页回到该栏首页。
+        if (!_syncingDeskSelection && !_suppressPluginNavSelection && args.InvokedItemContainer is NavigationViewItem { Tag: string tag } item
+            && ReferenceEquals(sender.SelectedItem, item)) NavigateByTag(tag);
+    }
+
+    private static string? PlayerDeskTagForPage(Type? page, object? parameter)
+    {
+        if (page == typeof(ToolStudioPage)) return Equals(parameter, "toolsdesk") ? "toolsdesk" : "";
+        if (page == typeof(PlayerDeskHubPage)) return parameter is "playdesk" or "historydesk" or "helpdesk" ? (string)parameter : "";
+        if (page == typeof(PluginEntryPage)) return parameter is string id ? PluginNavigationCatalog.TagFor(id) : "";
+        var moduleRoute = PageRoute(page);
+        if (moduleRoute.Length > 0) return moduleRoute;
+        return page == typeof(DashboardPage) ? "dashboard" : page == typeof(ColorDisplayPage) ? "color-display" : page == typeof(FramePage) ? "frame"
+            : page == typeof(OptimalClockPage) ? "clock" : page == typeof(ProcessPage) ? "process"
+            : page == typeof(LabPage) ? "lab" : page == typeof(PluginPage) ? "plugins"
+            : page == typeof(GraphicsSettingsPage) ? "nvsettings" : page == typeof(SettingsPage) ? "settings" : null;
+    }
+
+    private static string? DetailTitle(Type? page) => page == typeof(ShaderRecoveryPage) ? "着色器缓存恢复"
+        : page == typeof(TimerRecoveryPage) ? "计时器恢复" : page == typeof(LowMemoryRecoveryPage) ? "低内存核对"
+        : page == typeof(StartupItemsPage) ? "启动项管理" : null;
+
+    private void RecordPlayerDeskNavigation(NavigationEventArgs e)
+    {
+        _displayedDeskParameter = e.Parameter;
+        _displayedDeskTag = PlayerDeskTagForPage(e.SourcePageType, e.Parameter);
+        var history = ContentFrame.BackStack;
+        if (e.NavigationMode == NavigationMode.New && history.Count > 0)
+        {
+            if (_replaceDeskEntry) history.RemoveAt(history.Count - 1);
+            // 旧的明示「返回」按钮也可能直接 Frame.Navigate(parent)，不留下「父→子→父」循环。
+            else if (history.Count >= 2 && DetailTitle(history[^1].SourcePageType) is not null
+                && history[^2].SourcePageType == e.SourcePageType && Equals(history[^2].Parameter, e.Parameter))
+            { history.RemoveAt(history.Count - 1); history.RemoveAt(history.Count - 1); }
+        }
+        while (history.Count > 32) history.RemoveAt(0);
+        SyncPlayerDeskSelection();
         UpdateGpuWarningVisibility();
-        _lastAcceptedNavItem = item;
+    }
+
+    private void SyncPlayerDeskSelection()
+    {
+        if (_syncingDeskSelection || _suppressPluginNavSelection) return;
+        _syncingDeskSelection = true;
+        try
+        {
+            var item = FindPlayerDeskItem(_displayedDeskTag);
+            if (item is not null)
+            {
+                // Opening the studio or its detail must never unfold the old long menu.
+                // Its native tree (including installed plugin entries) is still available by explicit choice.
+                if (ClassicToolsNavigationItem.IsExpanded && NavView.IsPaneOpen && PluginNavigationCatalog.ResolvePluginId(_displayedDeskTag ?? "") is not null && FindPluginsNavItem() is { } plugins) plugins.IsExpanded = true;
+                var name = item.Content?.ToString() ?? "";
+                var detail = DetailTitle(ContentFrame.CurrentSourcePageType);
+                DeskCrumbTitle.Text = detail is null ? name : name + "  /  " + detail;
+            }
+            var highlight = item;
+            if (!ClassicToolsNavigationItem.IsExpanded && item is not null
+                && !NavView.MenuItems.Contains(item) && !NavView.FooterMenuItems.Contains(item))
+                highlight = ToolsDeskNavigationItem;
+            if (!ReferenceEquals(NavView.SelectedItem, highlight)) NavView.SelectedItem = highlight;
+            UpdateDeskBackButton();
+        }
+        finally { _syncingDeskSelection = false; }
+    }
+
+    private bool CanReturnTo(PageStackEntry entry) => PlayerDeskTagForPage(entry.SourcePageType, entry.Parameter) is { } tag
+        && GetPlayerDeskAvailability(tag).Enabled;
+
+    private void UpdateDeskBackButton()
+    {
+        NavView.IsBackEnabled = !PlayerDeskNavigationLocked && ContentFrame.BackStack.Any(CanReturnTo);
+        NavView.IsBackButtonVisible = NavView.IsBackEnabled ? NavigationViewBackButtonVisible.Visible : NavigationViewBackButtonVisible.Collapsed;
+    }
+
+    private bool GoBackInPlayerDesk()
+    {
+        if (PlayerDeskNavigationLocked) return false;
+        if (NavView.IsPaneOpen && NavView.DisplayMode != NavigationViewDisplayMode.Expanded)
+        { NavView.IsPaneOpen = false; return true; }
+        var history = ContentFrame.BackStack;
+        while (history.Count > 0 && !CanReturnTo(history[^1])) history.RemoveAt(history.Count - 1);
+        if (!ContentFrame.CanGoBack) { UpdateDeskBackButton(); return false; }
+        ContentFrame.GoBack(); // PageFrameNavigating 仍会在实际入页前复核进程状态。
+        return true;
+    }
+
+    private void NavView_BackRequested(NavigationView sender, NavigationViewBackRequestedEventArgs args) => GoBackInPlayerDesk();
+    private void PlayerDeskBack_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    { if (!HasWindowPopup()) args.Handled = GoBackInPlayerDesk(); }
+
+    private void PlayerDeskSearch_Invoked(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        if (PlayerDeskNavigationLocked || HasWindowPopup()) return;
+        if (TryNavigatePlayerDesk("toolsdesk") && ContentFrame.Content is ToolStudioPage hub)
+        {
+            if (NavView.DisplayMode != NavigationViewDisplayMode.Expanded) NavView.IsPaneOpen = false;
+            hub.FocusToolSearch();
+            args.Handled = true;
+        }
     }
 
     private static Type ResolveGraphicsSettingsPage()
@@ -1385,15 +1466,57 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private NavigationViewItem? _lastAcceptedNavItem;
-    private bool _pendulumUnsupportedDialogOpen;
-    private bool CanEnterPendulumPage(string tag)
+    private void InitializePlayerDeskChrome()
     {
-        if (tag == "clock" && !ReleaseFeaturePolicy.PendulumEnabled) return false;
-        if (tag != "clock" || DeltaNFD.Inspection.PendulumGlobalInspection.Supported) return true;
-        _ = ShowPendulumUnsupportedAsync();
-        return false;
+        DeskNavigationChevronInk.Attach(ClassicToolsNavigationItem);
+        var treeToken = ClassicToolsNavigationItem.RegisterPropertyChangedCallback(NavigationViewItem.IsExpandedProperty, (_, _) => SyncPlayerDeskSelection());
+        Closed += (_, _) => ClassicToolsNavigationItem.UnregisterPropertyChangedCallback(NavigationViewItem.IsExpandedProperty, treeToken);
+        void Layout()
+        {
+            var inlinePane = NavView.IsPaneOpen && NavView.DisplayMode == NavigationViewDisplayMode.Expanded;
+            BrandColumn.Width = new GridLength(inlinePane ? NavView.OpenPaneLength : NavView.CompactPaneLength);
+            DeskBrandName.Visibility = inlinePane ? Visibility.Visible : Visibility.Collapsed;
+            DeskClientStamp.Visibility = NavView.IsPaneOpen && NavView.ActualHeight >= 470 ? Visibility.Visible : Visibility.Collapsed;
+            DeskEditionMark.Visibility = RootGrid.ActualWidth >= 610 ? Visibility.Visible : Visibility.Collapsed;
+            DeskCrumbPrefix.Visibility = RootGrid.ActualWidth >= 540 ? Visibility.Visible : Visibility.Collapsed;
+            DeskNoticesScroll.MaxHeight = Math.Clamp(NavView.ActualHeight * 0.39, 80, 320);
+            if (RootGrid.XamlRoot is { RasterizationScale: > 0 } root && AppWindow.TitleBar.RightInset > 0)
+                SystemCaptionColumn.Width = new GridLength(AppWindow.TitleBar.RightInset / root.RasterizationScale);
+        }
+        bool captionQueued = false, chromeClosed = false;
+        void QueueCaptionColors()
+        {
+            if (chromeClosed || captionQueued) return;
+            // Let WinUI finish its ThemeResource pass before sampling the actual title ink.
+            captionQueued = DispatcherQueue.TryEnqueue(() =>
+            {
+                captionQueued = false;
+                if (chromeClosed || !RootGrid.IsLoaded) return;
+                try
+                {
+                    if (!Microsoft.UI.Windowing.AppWindowTitleBar.IsCustomizationSupported()) return;
+                    var useDeskInk = false;
+                    try { useDeskInk = !new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast; }
+                    catch { /* If system contrast cannot be queried, leave the caption to Windows. */ }
+                    var titleBar = AppWindow.TitleBar;
+                    titleBar.ButtonForegroundColor = useDeskInk && DeskCrumbTitle.Foreground is SolidColorBrush ink ? ink.Color : null;
+                    titleBar.ButtonInactiveForegroundColor = useDeskInk && DeskCrumbPrefix.Foreground is SolidColorBrush muted ? muted.Color : null;
+                    titleBar.ButtonBackgroundColor = useDeskInk ? Microsoft.UI.Colors.Transparent : null;
+                    titleBar.ButtonInactiveBackgroundColor = titleBar.ButtonBackgroundColor;
+                }
+                catch (Exception ex) { Log.Warn("保留系统标题栏按钮颜色：" + ex.Message); }
+            });
+        }
+        DeskAppearanceChanged += QueueCaptionColors;
+        Closed += (_, _) => { chromeClosed = true; DeskAppearanceChanged -= QueueCaptionColors; };
+        RootGrid.Loaded += (_, _) => { Layout(); QueueCaptionColors(); };
+        NavView.SizeChanged += (_, _) => Layout();
+        NavView.DisplayModeChanged += (_, _) => Layout();
+        NavView.PaneOpened += (_, _) => Layout();
+        NavView.PaneClosed += (_, _) => Layout();
     }
+
+    private bool _pendulumUnsupportedDialogOpen;
     private async Task ShowPendulumUnsupportedAsync()
     {
         if (_pendulumUnsupportedDialogOpen) return;
@@ -1405,5 +1528,97 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex) { Services.Log.Warn("钟摆计划系统提示未显示：" + ex.Message); }
         finally { _pendulumUnsupportedDialogOpen = false; }
+    }
+}
+
+// WinUI 1.8 samples the animated child-chevron's color into its composition source. Updating the
+// shared brush paints the adjacent text/icon, but not that cached color. Follow the actual native
+// label (including selected/hover/contrast states); keep the original template, input and UIA intact.
+internal static class DeskNavigationChevronInk
+{
+    internal static void Attach(NavigationViewItem item)
+    {
+        ContentPresenter? label = null;
+        AnimatedIcon? glyph = null;
+        SolidColorBrush? ink = null;
+        long labelToken = 0, inkToken = 0;
+        bool probing = false;
+
+        void Paint()
+        {
+            if (ink is not { } brush || glyph is not { } icon) return;
+            try
+            {
+                // The static fallback draws from the brush; the animated resource consumes a Color.
+                icon.Foreground = brush;
+                if (icon.FallbackIconSource is FontIconSource fallback) fallback.Foreground = brush;
+                if (icon.Source is IAnimatedVisualSource2 source) source.SetColorProperty("Foreground", brush.Color);
+            }
+            catch (System.Runtime.InteropServices.COMException) { /* A retiring template keeps its native fallback. */ }
+        }
+        void FollowLabel()
+        {
+            var next = label?.Foreground as SolidColorBrush;
+            if (!ReferenceEquals(ink, next))
+            {
+                if (ink is not null) ink.UnregisterPropertyChangedCallback(SolidColorBrush.ColorProperty, inkToken);
+                ink = next;
+                if (ink is not null) inkToken = ink.RegisterPropertyChangedCallback(SolidColorBrush.ColorProperty, (_, _) => Paint());
+            }
+            Paint();
+        }
+        void StopProbe()
+        {
+            if (probing) { item.LayoutUpdated -= Probe; probing = false; }
+        }
+        void ClearPart()
+        {
+            if (glyph is not null) glyph.Unloaded -= PartLost;
+            if (label is not null) label.UnregisterPropertyChangedCallback(ContentPresenter.ForegroundProperty, labelToken);
+            if (ink is not null) ink.UnregisterPropertyChangedCallback(SolidColorBrush.ColorProperty, inkToken);
+            glyph = null; label = null; ink = null;
+        }
+        void PartLost(object sender, RoutedEventArgs e)
+        {
+            ClearPart(); ScheduleProbe();
+        }
+        void Probe(object? sender, object args)
+        {
+            StopProbe();
+            if (!item.IsLoaded) return;
+            if (FindPart<AnimatedIcon>(item, "ExpandCollapseChevronIcon") is not { } icon ||
+                FindPart<ContentPresenter>(item, "ContentPresenter") is not { } nativeLabel) return;
+            if (!ReferenceEquals(icon, glyph) || !ReferenceEquals(nativeLabel, label))
+            {
+                ClearPart();
+                glyph = icon; label = nativeLabel;
+                glyph.Unloaded += PartLost;
+                labelToken = nativeLabel.RegisterPropertyChangedCallback(ContentPresenter.ForegroundProperty, (_, _) => FollowLabel());
+            }
+            FollowLabel();
+        }
+        void ScheduleProbe()
+        {
+            // x:Load on the SDK chevron is lazy. A one-shot layout observer covers the pane opening
+            // from compact mode; no per-frame scans or page-wide searches.
+            if (item.IsLoaded && !probing) { probing = true; item.LayoutUpdated += Probe; }
+        }
+        item.Loaded += (_, _) => ScheduleProbe();
+        item.Unloaded += (_, _) => { StopProbe(); ClearPart(); };
+        item.SizeChanged += (_, _) => ScheduleProbe();
+        ScheduleProbe();
+    }
+
+    private static T? FindPart<T>(DependencyObject root, string name) where T : FrameworkElement
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is NavigationViewItem) continue; // Descendant menu entries own their own labels.
+            if (child is T part && part.Name == name) return part;
+            if (FindPart<T>(child, name) is { } found) return found;
+        }
+        return null;
     }
 }

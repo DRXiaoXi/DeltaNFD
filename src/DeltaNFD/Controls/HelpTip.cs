@@ -33,14 +33,38 @@ public static class HelpTip
         // Text 若在本属性之后才赋值会替换内联；Loaded 时补挂一次。
         block.Loaded -= OnLoaded;
         block.Loaded += OnLoaded;
+        block.ActualThemeChanged -= OnThemeChanged;
+        block.ActualThemeChanged += OnThemeChanged;
     }
 
-    private static void OnLoaded(object sender, RoutedEventArgs e) => Attach((TextBlock)sender);
+    private static void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        var block = (TextBlock)sender;
+        Attach(block);
+        OnThemeChanged(block, e);
+    }
+
+    // Native Hyperlink can retain its creation-time system brush when an explicitly themed page first loads.
+    // Inherited Foreground changes don't reliably notify a Binding. Sample the resolved title after the theme pass,
+    // then share its actual brush with the link and glyph; later color edits update the same object in place.
+    private static void SyncInk(TextBlock block)
+    {
+        if (block.GetValue(LinkProperty) is not Hyperlink link || block.Foreground is not Brush ink) return;
+        link.Foreground = ink;
+        if (link.Inlines.Count > 0 && link.Inlines[0] is Run glyph) glyph.Foreground = ink;
+    }
+    private static void OnThemeChanged(FrameworkElement sender, object args)
+    {
+        if (sender is not TextBlock block || !block.IsLoaded) return;
+        SyncInk(block);
+        block.DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low,
+            () => { if (block.IsLoaded) SyncInk(block); });
+    }
 
     private static void Attach(TextBlock block)
     {
         if (string.IsNullOrEmpty(GetText(block))) return;
-        if (block.GetValue(LinkProperty) is Hyperlink existing && block.Inlines.Contains(existing)) return;
+        if (block.GetValue(LinkProperty) is Hyperlink existing && block.Inlines.Contains(existing)) { SyncInk(block); return; }
         var title = block.Text;
         var link = new Hyperlink { UnderlineStyle = UnderlineStyle.None };
         var icon = new Run { Text = "\uE946" };
@@ -51,6 +75,7 @@ public static class HelpTip
         block.Inlines.Add(new Run { Text = "\u2002" });
         block.Inlines.Add(link);
         block.SetValue(LinkProperty, link);
+        SyncInk(block);
     }
 
     private static void Show(TextBlock block, string title)

@@ -147,7 +147,7 @@ public partial class SystemOptimizeViewModel : ObservableObject
     private readonly List<DriveChoice> _pagefileDrives = new();
 
     /// <summary>枚举固定磁盘生成目标盘符下拉（系统盘排最前且默认选中）。</summary>
-    public async Task LoadPagefileDrivesAsync()
+    public async Task LoadPagefileDrivesAsync(bool requireSuccess = false)
     {
         try
         {
@@ -188,6 +188,7 @@ public partial class SystemOptimizeViewModel : ObservableObject
         catch (Exception ex)
         {
             Log.Info("虚拟内存：目标盘符列表加载失败 —— " + ex.Message);
+            if (requireSuccess) throw;
         }
     }
 
@@ -209,14 +210,17 @@ public partial class SystemOptimizeViewModel : ObservableObject
     }
     partial void OnGameReadOnlyChanged(bool value);
     partial void OnGameReadOnlyChanged(bool value) => OnPropertyChanged(nameof(PagefileApplyEnabled));
+    internal Func<bool>? PageAdmission { get; set; }
     public bool PagefileApplyEnabled => !GameReadOnly && !PagefileBusy;
 
     partial void OnPagefileBusyChanged(bool value) => OnPropertyChanged(nameof(PagefileApplyEnabled));
 
-    public SystemOptimizeViewModel()
+    // Only the attached page requests this projection, after the shared read-only inventory succeeded.
+    internal async Task PreparePageAsync()
     {
-        _ = LoadPagefileAsync();
-        _ = LoadPagefileDrivesAsync();
+        PagefileStatusText = (await SystemInspectionCache.Pagefile()).Summary;
+        await LoadPagefileDrivesAsync(requireSuccess: true);
+        await Bx.PreparePageAsync();
     }
 
     /// <summary>读取当前虚拟内存状态（系统托管 / 手动大小）。</summary>
@@ -237,6 +241,7 @@ public partial class SystemOptimizeViewModel : ObservableObject
 
     internal PagefileRequest? PreparePagefile()
     {
+        if (PageAdmission?.Invoke() == false) return null;
         const int maxGb = int.MaxValue / 1024;
         if (!int.TryParse(PagefileMinText, out var min) || min < 16 || min > maxGb ||
             !int.TryParse(PagefileMaxText, out var max) || max < 16 || max > maxGb)
@@ -253,6 +258,7 @@ public partial class SystemOptimizeViewModel : ObservableObject
 
     internal async Task<OperationResult?> ApplyPagefileAsync(PagefileRequest request)
     {
+        if (PageAdmission?.Invoke() == false) return null;
         if (Services.Backends.PageBackendSessions.SystemWriteBlocker is { } blocked) { PagefileStatusText = blocked; return OperationResult.Fail(blocked); }
         if (PagefileBusy) return null;
         PagefileBusy = true;
@@ -276,6 +282,7 @@ public partial class SystemOptimizeViewModel : ObservableObject
                 }
             }
 
+            if (PageAdmission?.Invoke() == false) return null; // The drive warning may have outlived this visit.
             var result = await _pagefile.SetCustomAsync(request.MinMb, request.MaxMb, request.Drive);
             Log.Info("虚拟内存：" + (result.Success ? "设置成功" : "设置失败") + " —— " + result.Message);
             PagefileStatusText = result.Success ? result.Message : "设置失败 —— " + result.Message;
@@ -291,6 +298,7 @@ public partial class SystemOptimizeViewModel : ObservableObject
     /// <summary>恢复为系统托管（自动管理页面文件大小）。</summary>
     public async Task<OperationResult?> RestorePagefileAutomaticAsync()
     {
+        if (PageAdmission?.Invoke() == false) return null;
         if (Services.Backends.PageBackendSessions.SystemWriteBlocker is { } blocked) { PagefileStatusText = blocked; return OperationResult.Fail(blocked); }
         if (PagefileBusy)
         {
@@ -314,6 +322,7 @@ public partial class SystemOptimizeViewModel : ObservableObject
 
     public async Task<OperationResult?> RestorePagefileOriginalAsync()
     {
+        if (PageAdmission?.Invoke() == false) return null;
         if (Services.Backends.PageBackendSessions.SystemWriteBlocker is { } blocked) { PagefileStatusText = blocked; return OperationResult.Fail(blocked); }
         if (PagefileBusy)
         {
@@ -371,6 +380,7 @@ public partial class SystemOptimizeViewModel : ObservableObject
 
     public async Task<OperationResult?> ApplyGroupAsync(AdvancedTweakGroupVm item)
     {
+        if (PageAdmission?.Invoke() == false) return null;
         if (Services.Backends.PageBackendSessions.SystemWriteBlocker is { } blocked) { GroupsStatusText = blocked; return OperationResult.Fail(blocked); }
         if (item.IsBusy)
         {
@@ -392,6 +402,7 @@ public partial class SystemOptimizeViewModel : ObservableObject
 
     public async Task<OperationResult?> RevertGroupAsync(AdvancedTweakGroupVm item)
     {
+        if (PageAdmission?.Invoke() == false) return null;
         if (item.IsBusy)
         {
             return null;

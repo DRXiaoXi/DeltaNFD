@@ -30,8 +30,8 @@
             <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
         <StackPanel Spacing="4">
-            <ui:PageHeader Title="进程管理"/>
-            <TextBlock Text="查看运行状态、调整进程属性，管理自动应用的规则。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
+            <ui:PageHeader Title="进程管理" SectionLabel="系统与扩展"/>
+            <TextBlock Text="先在列表中选择程序查看详情；想在下次启动时继续使用的设置，可到规则栏管理。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
         </StackPanel>
         <!-- 按任务拆分页签，避免规则与保护设置挤占进程列表高度。 -->
         <TabView Grid.Row="1" IsAddTabButtonVisible="False" CanDragTabs="False" CanReorderTabs="False" TabWidthMode="SizeToContent" x:Name="ProcessTabs" Background="Transparent" SelectionChanged="ProcessTabs_SelectionChanged">
@@ -64,7 +64,7 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
-                                    <TextBox x:Name="SearchBox" PlaceholderText="搜索进程名称" TextChanged="SearchBox_TextChanged" MaxLength="80" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,10,0,0"/>
+                                    <TextBox x:Name="SearchBox" PlaceholderText="搜索进程名称" AutomationProperties.Name="搜索运行中的进程" TextChanged="SearchBox_TextChanged" MaxLength="80" Grid.Row="1" Grid.ColumnSpan="2" Margin="0,10,0,0"/>
                                     <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8">
                                         <Button Content="刷新" Click="RefreshButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
                                         <ToggleButton x:Name="AutoRefreshToggle" Content="自动刷新" IsChecked="True"/>
@@ -109,175 +109,43 @@
                         <Border x:Name="DetailCard" Grid.Column="1" Style="{StaticResource CardBorderStyle}" Padding="0" ui:HoverLift.Enabled="False">
                             <ContentControl HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" IsTabStop="False" x:Name="DetailControlsHost">
                                 <ScrollViewer HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
-                                    <StackPanel Spacing="12" Padding="16,14,16,16">
-                                        <!-- 未选择占位 -->
+                                    <StackPanel Padding="16,14,16,16">
+                                        <!-- 身份不符或 PID 复用会收起详情；此警报须在空态和详情的共同父级。 -->
+                                        <InfoBar x:Name="DetailIdentityWarning" IsOpen="False" Severity="Warning" IsClosable="False"/>
                                         <StackPanel x:Name="DetailEmptyPanel" Spacing="14" Padding="16,40">
                                             <TextBlock Text="选择一个进程" Style="{StaticResource H2Style}"/>
-                                            <TextBlock Style="{StaticResource NoteStyle}" TextWrapping="Wrap" Text="从列表中选择目标，查看实际属性并调整运行方式。受保护的系统进程仅提供查看。"/>
+                                            <TextBlock Style="{StaticResource NoteStyle}" TextWrapping="Wrap" Text="选择列表中的进程，核对 PID、文件路径和当前属性。受保护的系统进程仅供查看。"/>
                                         </StackPanel>
-                                        <!-- 详情内容 -->
                                         <StackPanel x:Name="DetailPanel" Spacing="12" Visibility="Collapsed">
-                                            <StackPanel Spacing="3">
-                                                <TextBlock x:Name="DetailNameText" Style="{StaticResource H1Style}" TextTrimming="CharacterEllipsis"/>
-                                                <Expander x:Name="DetailPathExpander" Header="可执行文件路径" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-                                                    <TextBlock x:Name="DetailPathText" x:Load="False" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
-                                                </Expander>
-                                                <TextBlock x:Name="DetailMetaText" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
-                                            </StackPanel>
-                                            <InfoBar x:Name="DetailIdentityWarning" IsOpen="False" Severity="Warning" IsClosable="False"/>
-                                            <Border Background="{ThemeResource ControlFillColorDefaultBrush}" CornerRadius="8" Padding="12">
-                                                <StackPanel Spacing="8">
-                                                    <TextBlock x:Name="SelectedExclusionStatusText" Text="正在读取排除状态…" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Style="{StaticResource NoteStyle}"/>
-                                                    <Button x:Name="ExcludeSelectedButton" Content="排除内存回收" Click="ExcludeSelected_Click" HorizontalAlignment="Stretch" Style="{StaticResource DangerButtonStyle}"/>
+                                            <Border BorderBrush="{ThemeResource DeskP2AccentBrush}" BorderThickness="3,0,0,0" Padding="11,0,0,0">
+                                                <StackPanel Spacing="3">
+                                                    <TextBlock Text="选中进程" Style="{StaticResource CaptionStyle}"/>
+                                                    <TextBlock x:Name="DetailNameText" Style="{StaticResource H2Style}" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.HeadingLevel="Level2"/>
+                                                    <TextBlock x:Name="DetailMetaText" Style="{StaticResource BodyStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
                                                 </StackPanel>
                                             </Border>
-                                            <!-- 定时器精度请求忽略列表：让系统忽略该进程的定时器分辨率请求（Windows 11 起） -->
-                                            <Border Background="{ThemeResource ControlFillColorDefaultBrush}" CornerRadius="8" Padding="12">
-                                                <StackPanel Spacing="8">
-                                                    <TextBlock x:Name="TimerIgnoreListStatusText" Text="正在读取定时器忽略列表…" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Style="{StaticResource NoteStyle}"/>
-                                                    <Button x:Name="TimerIgnoreListButton" Content="加入定时器忽略列表" Click="TimerIgnoreList_Click" HorizontalAlignment="Stretch" Style="{StaticResource SecondaryButtonStyle}"/>
-                                                    <TextBlock Text="只忽略该进程自己的精度请求；系统、反作弊与本工具自身不允许。" TextWrapping="Wrap" Style="{StaticResource CaptionStyle}"/>
-                                                </StackPanel>
-                                            </Border>
-                                            <!-- 能力面板 -->
-                                            <Expander x:Name="CapabilityExpander" Header="当前属性与控制方" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                            <Expander x:Name="DetailPathExpander" Header="可执行文件路径" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                                <TextBlock x:Name="DetailPathText" x:Load="False" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                                            </Expander>
+                                            <Expander x:Name="CapabilityExpander" Header="当前属性与控制方" AutomationProperties.HelpText="查看实际值、控制方和读取错误；不会应用设置" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
                                                 <ItemsControl x:Name="CapabilityList" x:Load="False">
                                                     <ItemsControl.ItemTemplate>
                                                         <DataTemplate x:DataType="vm:CapabilityVm">
                                                             <Border Padding="0,7" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,0,0,1">
                                                                 <StackPanel Spacing="3">
-                                                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                                                    <ui:DeskFlowPanel Spacing="8" RowSpacing="3">
                                                                         <TextBlock Text="{x:Bind Title}" VerticalAlignment="Center" TextWrapping="Wrap" Style="{StaticResource H3Style}"/>
                                                                         <Border Style="{StaticResource ChipBorderStyle}" Background="{ThemeResource ControlFillColorDefaultBrush}" VerticalAlignment="Center" Visibility="{x:Bind ChipVisibility}">
                                                                             <TextBlock Text="{x:Bind ChipText}" Style="{StaticResource CaptionStyle}"/>
                                                                         </Border>
-                                                                    </StackPanel>
+                                                                    </ui:DeskFlowPanel>
                                                                     <TextBlock Text="{x:Bind ValueText}" IsTextSelectionEnabled="True" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
-                                                                    <TextBlock Text="{x:Bind ErrorText}" Foreground="{ThemeResource SystemFillColorCautionBrush}" TextWrapping="Wrap" Visibility="{x:Bind ErrorVisibility}" Style="{StaticResource CaptionStyle}"/>
+                                                                    <TextBlock Text="{x:Bind ErrorText}" Foreground="{ThemeResource DeskP2CautionBrush}" TextWrapping="Wrap" Visibility="{x:Bind ErrorVisibility}" Style="{StaticResource CaptionStyle}"/>
                                                                 </StackPanel>
                                                             </Border>
                                                         </DataTemplate>
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>
-                                            </Expander>
-                                            <!-- 控制区 -->
-                                            <StackPanel x:Name="ControlPanel" Spacing="10" Style="{StaticResource FeatureTilePanelStyle}" ui:HoverLift.Enabled="True">
-                                                <TextBlock Text="属性设置" Style="{StaticResource H2Style}"/>
-                                                <RadioButtons x:Name="ApplyScopePicker" Header="作用范围" SelectedIndex="0" MaxColumns="2" SelectionChanged="ApplyScopePicker_SelectionChanged">
-                                                    <RadioButton Content="当前"/>
-                                                    <RadioButton Content="总是"/>
-                                                </RadioButtons>
-                                                <TextBlock x:Name="ApplyScopeNote" Text="当前：只调整选中的本次进程，不新增或修改总是规则。" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
-                                                <CheckBox x:Name="AlwaysTakeoverCheck" Visibility="Collapsed">
-                                                    <TextBlock Text="允许总是规则接管游戏模式控制的同一属性" TextWrapping="Wrap"/>
-                                                </CheckBox>
-                                                <Button Content="管理此应用的总是规则" Click="OpenSelectedRules_Click" HorizontalAlignment="Left" Style="{StaticResource SecondaryButtonStyle}"/>
-                                                <TextBlock x:Name="SelectedAlwaysSummary" TextWrapping="Wrap" Foreground="{StaticResource AppAccentBrush}"/>
-                                                <!-- CPU 优先级 -->
-                                                <StackPanel Spacing="4">
-                                                    <TextBlock Text="CPU 优先级" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
-                                                    <StackPanel Orientation="Horizontal" Spacing="8">
-                                                        <ComboBox x:Name="PriorityCombo" Width="180" SelectedIndex="2">
-                                                            <ComboBoxItem Content="Idle（低）"/>
-                                                            <ComboBoxItem Content="Below Normal"/>
-                                                            <ComboBoxItem Content="Normal（默认）"/>
-                                                            <ComboBoxItem Content="Above Normal"/>
-                                                            <ComboBoxItem Content="High（高）"/>
-                                                        </ComboBox>
-                                                        <Button Content="应用" Click="ApplyPriority_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                                                    </StackPanel>
-                                                    <TextBlock TextWrapping="Wrap" Text="实时优先级不开放（自动策略与常规入口均禁用）。修改前会先记录原值，可随时还原。" Style="{StaticResource CaptionStyle}"/>
-                                                </StackPanel>
-                                                <!-- 亲和性/CPU 集合（按处理器组） -->
-                                                <Expander Header="CPU 亲和性与 CPU 集合" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" x:Name="AffinityExpander">
-                                                    <StackPanel Spacing="4">
-                                                        <TextBlock Text="按 CPU 拓扑选择亲和性 / CPU 集合" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
-                                                        <StackPanel x:Name="AffinityGroupPanel" Spacing="4"/>
-                                                        <Grid ColumnSpacing="8" RowSpacing="8">
-                                                            <Grid.ColumnDefinitions>
-                                                                <ColumnDefinition Width="*"/>
-                                                                <ColumnDefinition Width="*"/>
-                                                            </Grid.ColumnDefinitions>
-                                                            <Grid.RowDefinitions>
-                                                                <RowDefinition Height="Auto"/>
-                                                                <RowDefinition Height="Auto"/>
-                                                            </Grid.RowDefinitions>
-                                                            <Button Content="应用亲和性" Click="ApplyAffinity_Click" Grid.Row="0" Grid.Column="0" HorizontalAlignment="Stretch" Style="{StaticResource SecondaryButtonStyle}"/>
-                                                            <Button x:Name="ApplyCpuSetButton" Content="应用 CPU 集合" Click="ApplyCpuSet_Click" Grid.Row="0" Grid.Column="1" HorizontalAlignment="Stretch" Style="{StaticResource SecondaryButtonStyle}"/>
-                                                            <Button x:Name="ClearCpuSetButton" Content="清除 CPU 集合" Click="ClearCpuSet_Click" Grid.Row="1" Grid.Column="0" HorizontalAlignment="Stretch" Style="{StaticResource SecondaryButtonStyle}"/>
-                                                            <Button Content="解除亲和性限制" Click="ClearAffinity_Click" Grid.Row="1" Grid.Column="1" HorizontalAlignment="Stretch" Style="{StaticResource DangerButtonStyle}"/>
-                                                        </Grid>
-                                                        <TextBlock x:Name="TopologyNoteText" TextWrapping="Wrap" Text="正在读取进程管理独立 CPU 拓扑…" Style="{StaticResource CaptionStyle}"/>
-                                                    </StackPanel>
-                                                </Expander>
-                                                <!-- 动态优先级提升 / 效率模式 -->
-                                                <Expander Header="效率模式与动态优先级" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-                                                    <StackPanel Spacing="14">
-                                                        <StackPanel Spacing="4">
-                                                            <ToggleSwitch x:Name="PriorityBoostToggle" Header="动态优先级提升" OnContent="启用" OffContent="禁用"/>
-                                                            <TextBlock TextWrapping="Wrap" MaxWidth="220" Text="Windows API 为反向禁用参数，此处已按「是否启用」如实呈现。" Style="{StaticResource CaptionStyle}"/>
-                                                        </StackPanel>
-                                                        <StackPanel Spacing="4">
-                                                            <ToggleSwitch x:Name="EcoQosToggle" Header="效率模式（EcoQoS）" OnContent="允许降速" OffContent="高性能"/>
-                                                            <TextBlock TextWrapping="Wrap" MaxWidth="220" Text="仅在可读取原始状态时开放；设置与还原均回读核验。" Style="{StaticResource CaptionStyle}"/>
-                                                        </StackPanel>
-                                                        <Button Content="应用开关设置" Click="ApplyToggles_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                                                    </StackPanel>
-                                                </Expander>
-                                                <!-- I/O 优先级 / GPU 首选项（P3） -->
-                                                <Expander Header="I/O 与 GPU 首选项" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-                                                    <StackPanel Spacing="14">
-                                                        <StackPanel Spacing="4">
-                                                            <TextBlock Text="I/O 优先级" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
-                                                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                                                <ComboBox x:Name="IoPriorityCombo" Width="160" SelectedIndex="2">
-                                                                    <ComboBoxItem Content="VeryLow（后台）"/>
-                                                                    <ComboBoxItem Content="Low"/>
-                                                                    <ComboBoxItem Content="Normal（默认）"/>
-                                                                    <ComboBoxItem Content="High"/>
-                                                                </ComboBox>
-                                                                <Button Content="应用" Click="ApplyIoPriority_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                                                            </StackPanel>
-                                                            <TextBlock TextWrapping="Wrap" MaxWidth="220" Text="Native 兼容层（ntdll）；Critical 为系统保留不开放。" Style="{StaticResource CaptionStyle}"/>
-                                                        </StackPanel>
-                                                        <StackPanel Spacing="4">
-                                                            <TextBlock Text="GPU 首选项（按应用）" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
-                                                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                                                <ComboBox x:Name="GpuPreferenceCombo" Width="160" SelectedIndex="0">
-                                                                    <ComboBoxItem Content="Windows 默认"/>
-                                                                    <ComboBoxItem Content="省电"/>
-                                                                    <ComboBoxItem Content="高性能"/>
-                                                                </ComboBox>
-                                                                <Button Content="应用" Click="ApplyGpuPreference_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                                                            </StackPanel>
-                                                            <TextBlock TextWrapping="Wrap" Text="GPU 首选项由 Windows 按应用保存，不受“当前 / 总是”选择影响；生效可能需要重启目标程序。" Style="{StaticResource CaptionStyle}"/>
-                                                        </StackPanel>
-                                                    </StackPanel>
-                                                </Expander>
-                                                <StackPanel Orientation="Horizontal" Spacing="8">
-                                                    <Button x:Name="ResetSelectedButton" Content="还原当前进程修改" Click="ResetAll_Click" Style="{StaticResource DangerButtonStyle}"/>
-                                                </StackPanel>
-                                            </StackPanel>
-                                            <!-- 持有记录 -->
-                                            <Expander Header="内存与 GPU 调度" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
-                                                <StackPanel x:Name="AdditionalControlPanel" Spacing="8">
-                                                    <ComboBox x:Name="MemoryPriorityCombo" Header="内存优先级" SelectedIndex="4" HorizontalAlignment="Stretch">
-                                                        <ComboBoxItem Content="很低"/>
-                                                        <ComboBoxItem Content="低"/>
-                                                        <ComboBoxItem Content="中等"/>
-                                                        <ComboBoxItem Content="低于正常"/>
-                                                        <ComboBoxItem Content="正常（最高可用）"/>
-                                                    </ComboBox>
-                                                    <Button Content="应用内存优先级" Click="ApplyMemoryPriority_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                                                    <ComboBox x:Name="GpuPriorityCombo" Header="GPU 调度优先级（以驱动支持为准）" SelectedIndex="2">
-                                                        <ComboBoxItem Content="Idle"/>
-                                                        <ComboBoxItem Content="BelowNormal"/>
-                                                        <ComboBoxItem Content="Normal"/>
-                                                        <ComboBoxItem Content="AboveNormal"/>
-                                                        <ComboBoxItem Content="High"/>
-                                                    </ComboBox>
-                                                    <Button Content="应用 GPU 调度优先级" Click="ApplyGpuPriority_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                                                </StackPanel>
                                             </Expander>
                                             <StackPanel x:Name="HeldPanel" Spacing="6" Visibility="Collapsed">
                                                 <TextBlock Text="本工具持有的修改记录" Style="{StaticResource H2Style}"/>
@@ -289,16 +157,150 @@
                                                     </ItemsControl.ItemTemplate>
                                                 </ItemsControl>
                                             </StackPanel>
-                                            <!-- 操作反馈 -->
-                                            <!-- 核对/恢复 -->
-                                            <StackPanel Spacing="8" Style="{StaticResource FeatureTilePanelStyle}" ui:HoverLift.Enabled="True">
-                                                <TextBlock Text="核对与恢复" Style="{StaticResource H2Style}"/>
+                                            <StackPanel Spacing="6">
+                                                <TextBlock Text="当前保护与例外" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"/>
+                                                <Grid ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="660" ui:AdaptiveColumns.LeftWeight="1" ui:AdaptiveColumns.RightWeight="1" RowSpacing="8">
+                                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                                    <Border Background="{ThemeResource DeskP2InsetBrush}" CornerRadius="8" Padding="12">
+                                                        <StackPanel Spacing="6">
+                                                            <TextBlock Text="内存回收" Style="{StaticResource H3Style}"/>
+                                                            <TextBlock x:Name="SelectedExclusionStatusText" Text="正在读取排除状态…" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Style="{StaticResource NoteStyle}"/>
+                                                            <Button x:Name="ExcludeSelectedButton" Content="排除内存回收" Click="ExcludeSelected_Click" HorizontalAlignment="Left" Style="{StaticResource DangerButtonStyle}"/>
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <Border Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" Background="{ThemeResource DeskP2InsetBrush}" CornerRadius="8" Padding="12">
+                                                        <StackPanel Spacing="6">
+                                                            <TextBlock Text="定时器精度请求" Style="{StaticResource H3Style}"/>
+                                                            <TextBlock x:Name="TimerIgnoreListStatusText" Text="正在读取定时器忽略列表…" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" Style="{StaticResource NoteStyle}"/>
+                                                            <TextBlock Text="只忽略该进程自己的精度请求；系统、反作弊与本工具自身不允许。" TextWrapping="Wrap" Style="{StaticResource CaptionStyle}"/>
+                                                            <Button x:Name="TimerIgnoreListButton" Content="加入定时器忽略列表" Click="TimerIgnoreList_Click" HorizontalAlignment="Left" Style="{StaticResource SecondaryButtonStyle}"/>
+                                                        </StackPanel>
+                                                    </Border>
+                                                </Grid>
+                                            </StackPanel>
+                                            <!-- 核对结果与恢复入口不放进可折叠的属性编辑器。 -->
+                                            <StackPanel Spacing="7" BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="0,1,0,0" Padding="0,10,0,0">
+                                                <TextBlock Text="核对与恢复" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"/>
                                                 <TextBlock Style="{StaticResource NoteStyle}" TextWrapping="Wrap" Text="「核对」逐条比对记录与当前实际值（只读）；外部已修改的记录会以冲突保留，绝不盲目覆盖。「全部还原」用于退出前收尾。"/>
-                                                <StackPanel Orientation="Horizontal" Spacing="8" Style="{StaticResource FeatureTilePanelStyle}" ui:HoverLift.Enabled="True">
+                                                <TextBlock x:Name="ReconcileText" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                                                <ui:DeskFlowPanel Spacing="8" RowSpacing="6">
                                                     <Button Content="核对记录" Click="Reconcile_Click" Style="{StaticResource SecondaryButtonStyle}"/>
                                                     <Button Content="全部还原" Click="RestoreAll_Click" Style="{StaticResource DangerButtonStyle}"/>
-                                                </StackPanel>
-                                                <TextBlock x:Name="ReconcileText" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                                                </ui:DeskFlowPanel>
+                                            </StackPanel>
+                                            <!-- 作用范围及其还原入口始终成对显示；编辑控件沿用原有保护/忙碌门控。 -->
+                                            <StackPanel x:Name="ControlPanel" Spacing="8" BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="0,1,0,0" Padding="0,10,0,0">
+                                                <TextBlock Text="属性设置" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"/>
+                                                <RadioButtons x:Name="ApplyScopePicker" Header="作用范围" SelectedIndex="0" MaxColumns="2" SelectionChanged="ApplyScopePicker_SelectionChanged">
+                                                    <RadioButton Content="当前"/>
+                                                    <RadioButton Content="总是"/>
+                                                </RadioButtons>
+                                                <TextBlock x:Name="ApplyScopeNote" Text="当前：只调整选中的本次进程，不新增或修改总是规则。" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
+                                                <CheckBox x:Name="AlwaysTakeoverCheck" Visibility="Collapsed">
+                                                    <TextBlock Text="允许总是规则接管游戏模式控制的同一属性" TextWrapping="Wrap"/>
+                                                </CheckBox>
+                                                <TextBlock x:Name="SelectedAlwaysSummary" TextWrapping="Wrap" Foreground="{ThemeResource DeskP2AccentBrush}"/>
+                                                <ui:DeskFlowPanel RowSpacing="6" Spacing="8">
+                                                    <Button Content="管理此应用的总是规则" Click="OpenSelectedRules_Click" HorizontalAlignment="Left" Style="{StaticResource SecondaryButtonStyle}"/>
+                                                    <Button x:Name="ResetSelectedButton" Content="还原当前进程修改" Click="ResetAll_Click" Style="{StaticResource DangerButtonStyle}"/>
+                                                </ui:DeskFlowPanel>
+                                                <Expander Header="调整运行属性" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" AutomationProperties.HelpText="展开可查看 CPU、能效、内存和图形设置；展开本身不修改进程。">
+                                                    <StackPanel Spacing="12">
+                                                        <!-- CPU 优先级 -->
+                                                        <StackPanel Spacing="4">
+                                                            <TextBlock Text="CPU 优先级" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
+                                                            <ui:DeskFlowPanel Spacing="8" RowSpacing="6">
+                                                                <ComboBox x:Name="PriorityCombo" Width="180" SelectedIndex="2">
+                                                                    <ComboBoxItem Content="Idle（低）"/>
+                                                                    <ComboBoxItem Content="Below Normal"/>
+                                                                    <ComboBoxItem Content="Normal（默认）"/>
+                                                                    <ComboBoxItem Content="Above Normal"/>
+                                                                    <ComboBoxItem Content="High（高）"/>
+                                                                </ComboBox>
+                                                                <Button Content="应用" Click="ApplyPriority_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                                                            </ui:DeskFlowPanel>
+                                                            <TextBlock TextWrapping="Wrap" Text="实时优先级不开放（自动策略与常规入口均禁用）。修改前会先记录原值，可随时还原。" Style="{StaticResource CaptionStyle}"/>
+                                                        </StackPanel>
+                                                        <!-- 亲和性/CPU 集合（按处理器组） -->
+                                                        <Expander Header="CPU 亲和性与 CPU 集合" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" x:Name="AffinityExpander">
+                                                            <StackPanel Spacing="4">
+                                                                <TextBlock Text="按 CPU 拓扑选择亲和性 / CPU 集合" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
+                                                                <StackPanel x:Name="AffinityGroupPanel" Spacing="4"/>
+                                                                <ui:DeskFlowPanel Spacing="8" RowSpacing="6">
+                                                                    <Button Content="应用亲和性" Click="ApplyAffinity_Click" HorizontalAlignment="Stretch" Style="{StaticResource SecondaryButtonStyle}"/>
+                                                                    <Button x:Name="ApplyCpuSetButton" Content="应用 CPU 集合" Click="ApplyCpuSet_Click" HorizontalAlignment="Stretch" Style="{StaticResource SecondaryButtonStyle}"/>
+                                                                    <Button x:Name="ClearCpuSetButton" Content="清除 CPU 集合" Click="ClearCpuSet_Click" HorizontalAlignment="Stretch" Style="{StaticResource SecondaryButtonStyle}"/>
+                                                                    <Button Content="解除亲和性限制" Click="ClearAffinity_Click" HorizontalAlignment="Stretch" Style="{StaticResource DangerButtonStyle}"/>
+                                                                </ui:DeskFlowPanel>
+                                                                <TextBlock x:Name="TopologyNoteText" TextWrapping="Wrap" Text="正在读取进程管理独立 CPU 拓扑…" Style="{StaticResource CaptionStyle}"/>
+                                                            </StackPanel>
+                                                        </Expander>
+                                                        <!-- 动态优先级提升 / 效率模式 -->
+                                                        <Expander Header="效率模式与动态优先级" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                                            <StackPanel Spacing="14">
+                                                                <StackPanel Spacing="4">
+                                                                    <ToggleSwitch x:Name="PriorityBoostToggle" Header="动态优先级提升" OnContent="启用" OffContent="禁用"/>
+                                                                    <TextBlock TextWrapping="Wrap" MaxWidth="220" Text="Windows API 为反向禁用参数，此处已按「是否启用」如实呈现。" Style="{StaticResource CaptionStyle}"/>
+                                                                </StackPanel>
+                                                                <StackPanel Spacing="4">
+                                                                    <ToggleSwitch x:Name="EcoQosToggle" Header="效率模式（EcoQoS）" OnContent="允许降速" OffContent="高性能"/>
+                                                                    <TextBlock TextWrapping="Wrap" MaxWidth="220" Text="仅在可读取原始状态时开放；设置与还原均回读核验。" Style="{StaticResource CaptionStyle}"/>
+                                                                </StackPanel>
+                                                                <Button Content="应用开关设置" Click="ApplyToggles_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                                                            </StackPanel>
+                                                        </Expander>
+                                                        <!-- I/O 优先级 / GPU 首选项（P3） -->
+                                                        <Expander Header="I/O 与 GPU 首选项" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                                            <StackPanel Spacing="14">
+                                                                <StackPanel Spacing="4">
+                                                                    <TextBlock Text="I/O 优先级" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
+                                                                    <ui:DeskFlowPanel Spacing="8" RowSpacing="6">
+                                                                        <ComboBox x:Name="IoPriorityCombo" Width="160" SelectedIndex="2">
+                                                                            <ComboBoxItem Content="VeryLow（后台）"/>
+                                                                            <ComboBoxItem Content="Low"/>
+                                                                            <ComboBoxItem Content="Normal（默认）"/>
+                                                                            <ComboBoxItem Content="High"/>
+                                                                        </ComboBox>
+                                                                        <Button Content="应用" Click="ApplyIoPriority_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                                                                    </ui:DeskFlowPanel>
+                                                                    <TextBlock TextWrapping="Wrap" MaxWidth="220" Text="Native 兼容层（ntdll）；Critical 为系统保留不开放。" Style="{StaticResource CaptionStyle}"/>
+                                                                </StackPanel>
+                                                                <StackPanel Spacing="4">
+                                                                    <TextBlock Text="GPU 首选项（按应用）" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
+                                                                    <ui:DeskFlowPanel Spacing="8" RowSpacing="6">
+                                                                        <ComboBox x:Name="GpuPreferenceCombo" Width="160" SelectedIndex="0">
+                                                                            <ComboBoxItem Content="Windows 默认"/>
+                                                                            <ComboBoxItem Content="省电"/>
+                                                                            <ComboBoxItem Content="高性能"/>
+                                                                        </ComboBox>
+                                                                        <Button Content="应用" Click="ApplyGpuPreference_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                                                                    </ui:DeskFlowPanel>
+                                                                    <TextBlock TextWrapping="Wrap" Text="GPU 首选项由 Windows 按应用保存，不受“当前 / 总是”选择影响；生效可能需要重启目标程序。" Style="{StaticResource CaptionStyle}"/>
+                                                                </StackPanel>
+                                                            </StackPanel>
+                                                        </Expander>
+                                                        <Expander Header="内存与 GPU 调度" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                                                            <StackPanel x:Name="AdditionalControlPanel" Spacing="8">
+                                                                <ComboBox x:Name="MemoryPriorityCombo" Header="内存优先级" SelectedIndex="4" HorizontalAlignment="Stretch">
+                                                                    <ComboBoxItem Content="很低"/>
+                                                                    <ComboBoxItem Content="低"/>
+                                                                    <ComboBoxItem Content="中等"/>
+                                                                    <ComboBoxItem Content="低于正常"/>
+                                                                    <ComboBoxItem Content="正常（最高可用）"/>
+                                                                </ComboBox>
+                                                                <Button Content="应用内存优先级" Click="ApplyMemoryPriority_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                                                                <ComboBox x:Name="GpuPriorityCombo" Header="GPU 调度优先级（以驱动支持为准）" SelectedIndex="2">
+                                                                    <ComboBoxItem Content="Idle"/>
+                                                                    <ComboBoxItem Content="BelowNormal"/>
+                                                                    <ComboBoxItem Content="Normal"/>
+                                                                    <ComboBoxItem Content="AboveNormal"/>
+                                                                    <ComboBoxItem Content="High"/>
+                                                                </ComboBox>
+                                                                <Button Content="应用 GPU 调度优先级" Click="ApplyGpuPriority_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                                                            </StackPanel>
+                                                        </Expander>
+                                                    </StackPanel>
+                                                </Expander>
                                             </StackPanel>
                                         </StackPanel>
                                     </StackPanel>
@@ -335,52 +337,62 @@
                 <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
                     <ContentControl x:Name="GenericRulesWorkspaceHost" HorizontalContentAlignment="Stretch">
                         <Border x:Name="RulesWorkspace" Style="{StaticResource CardBorderStyle}" Margin="0,12,0,0">
-                            <StackPanel Spacing="16">
-                                <TextBlock x:Name="RulesWorkspaceTitle" Text="总是规则" Style="{StaticResource H2Style}"/>
-                                <StackPanel x:Name="GenericRuleTargetPanel" Spacing="12">
-                                    <TextBox x:Name="StandaloneRulePathBox" Header="应用完整 EXE 路径" PlaceholderText="可粘贴当前未运行的应用路径" MaxLength="32760"/>
-                                    <Button Content="创建此应用的规则" Click="SetStandaloneRuleTarget_Click" HorizontalAlignment="Left" Style="{StaticResource SecondaryButtonStyle}"/>
-                                </StackPanel>
-                                <StackPanel Spacing="12" Visibility="Collapsed" x:Name="SavedRuleEditor">
-                                    <Border Background="{ThemeResource ControlFillColorDefaultBrush}" CornerRadius="8" Padding="12">
-                                        <StackPanel Spacing="4">
-                                            <TextBlock x:Name="RuleTargetNameText" Text="尚未选择目标进程" FontWeight="SemiBold" TextWrapping="Wrap"/>
-                                            <TextBlock x:Name="RuleTargetPathText" Text="选择进程后即可创建规则。" TextWrapping="Wrap" IsTextSelectionEnabled="True" Style="{StaticResource NoteStyle}"/>
-                                        </StackPanel>
-                                    </Border>
-                                    <ContentControl x:Name="RuleEditorHost" HorizontalContentAlignment="Stretch">
-                                        <StackPanel x:Name="RuleEditorPanel" Spacing="12">
-                                            <ComboBox x:Name="RuleCapabilityCombo" Header="能力" SelectedIndex="0" MinWidth="180" SelectionChanged="RuleCapabilityCombo_SelectionChanged" HorizontalAlignment="Stretch">
-                                                <ComboBoxItem Content="CPU 优先级"/>
-                                                <ComboBoxItem Content="效率模式（EcoQoS）"/>
-                                                <ComboBoxItem Content="动态优先级提升"/>
-                                                <ComboBoxItem Content="CPU 亲和性（g0:0x掩码）"/>
-                                                <ComboBoxItem Content="CPU 集合（按组掩码）"/>
-                                                <ComboBoxItem Content="I/O 优先级（Low/Normal 等）"/>
-                                                <ComboBoxItem Content="内存优先级"/>
-                                                <ComboBoxItem Content="GPU 调度优先级（0–4）"/>
-                                            </ComboBox>
-                                            <ComboBox x:Name="RuleValueCombo" Header="应用的设置" HorizontalAlignment="Stretch"/>
-                                            <StackPanel x:Name="RuleMaskPanel" Spacing="8" Visibility="Collapsed">
-                                                <TextBlock Text="直接选择本机逻辑 CPU，无需启动目标进程；也可手动编辑处理器组掩码。" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
-                                                <StackPanel x:Name="RuleCpuGroupPanel" Spacing="12"/>
-                                                <Button Content="使用所选 CPU" Click="UseRuleCpus_Click" HorizontalAlignment="Left" Style="{StaticResource SecondaryButtonStyle}"/>
-                                                <TextBox x:Name="RuleValueBox" Header="处理器组掩码" PlaceholderText="例：g0:0xF" MaxLength="512"/>
-                                            </StackPanel>
-                                            <ToggleSwitch x:Name="RuleEnabledToggle" Header="启用规则" OnContent="启用" OffContent="停用" IsOn="True"/>
-                                            <CheckBox x:Name="RuleAutoTakeoverCheck" Content="允许规则接管游戏模式控制的同一属性"/>
-                                        </StackPanel>
-                                    </ContentControl>
-                                    <Button x:Name="SaveRuleButton" Content="保存规则" Click="SaveRule_Click" Style="{StaticResource PrimaryButtonStyle}"/>
-                                </StackPanel>
-                                <StackPanel Orientation="Vertical" Spacing="10">
-                                    <TextBlock Text="已保存规则" Style="{StaticResource H2Style}" VerticalAlignment="Center"/>
-                                </StackPanel>
-                                <TextBlock Style="{StaticResource NoteStyle}" TextWrapping="Wrap" Text="在此独立创建、编辑和删除持久规则，支持当前未运行的应用。进程属性中的“总是”仍可作为快捷设置。"/>
-                                <TextBlock FontWeight="SemiBold" Text="尚未读取规则" x:Name="RuleCountText" TextWrapping="Wrap"/>
-                                <Button Content="刷新" Click="LoadRules_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                                <StackPanel x:Name="RuleListPanel" Spacing="3"/>
+                            <StackPanel Spacing="12">
+                                <TextBlock x:Name="RulesWorkspaceTitle" Text="总是规则" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"/>
+                                <TextBlock Text="先核对已保存的规则；编辑或新建时，以应用的完整路径确定目标。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
                                 <TextBlock x:Name="RuleNoteText" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                                <Grid ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="780" ui:AdaptiveColumns.LeftWeight="4" ui:AdaptiveColumns.RightWeight="5" RowSpacing="14">
+                                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                    <StackPanel Spacing="8">
+                                        <TextBlock Text="已保存规则" Style="{StaticResource H3Style}" AutomationProperties.HeadingLevel="Level3"/>
+                                        <ui:DeskFlowPanel Spacing="12" RowSpacing="6">
+                                            <TextBlock Style="{StaticResource NoteStyle}" VerticalAlignment="Center" Text="尚未读取规则" x:Name="RuleCountText" TextWrapping="Wrap"/>
+                                            <Button Content="刷新" Click="LoadRules_Click" AutomationProperties.Name="刷新已保存规则" Style="{StaticResource SecondaryButtonStyle}"/>
+                                        </ui:DeskFlowPanel>
+                                        <ScrollViewer MaxHeight="312" HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch" VerticalScrollBarVisibility="Auto">
+                                            <StackPanel x:Name="RuleListPanel" Spacing="3"/>
+                                        </ScrollViewer>
+                                    </StackPanel>
+                                    <StackPanel Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" Spacing="10" Background="{ThemeResource DeskP2InsetBrush}" CornerRadius="8" Padding="12">
+                                        <TextBlock Text="规则目标与设置" Style="{StaticResource H3Style}" AutomationProperties.HeadingLevel="Level3"/>
+                                        <StackPanel x:Name="GenericRuleTargetPanel" Spacing="12">
+                                            <TextBox x:Name="StandaloneRulePathBox" Header="应用完整 EXE 路径" PlaceholderText="可粘贴当前未运行的应用路径" MaxLength="32760"/>
+                                            <Button Content="创建此应用的规则" Click="SetStandaloneRuleTarget_Click" HorizontalAlignment="Left" Style="{StaticResource SecondaryButtonStyle}"/>
+                                        </StackPanel>
+                                        <StackPanel Spacing="12" Visibility="Collapsed" x:Name="SavedRuleEditor">
+                                            <Border Background="{ThemeResource ControlFillColorDefaultBrush}" CornerRadius="8" Padding="12">
+                                                <StackPanel Spacing="4">
+                                                    <TextBlock x:Name="RuleTargetNameText" Text="尚未选择目标进程" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                                                    <TextBlock x:Name="RuleTargetPathText" Text="选择进程后即可创建规则。" TextWrapping="Wrap" IsTextSelectionEnabled="True" Style="{StaticResource NoteStyle}"/>
+                                                </StackPanel>
+                                            </Border>
+                                            <ContentControl x:Name="RuleEditorHost" HorizontalContentAlignment="Stretch">
+                                                <StackPanel x:Name="RuleEditorPanel" Spacing="12">
+                                                    <ComboBox x:Name="RuleCapabilityCombo" Header="能力" SelectedIndex="0" MinWidth="180" SelectionChanged="RuleCapabilityCombo_SelectionChanged" HorizontalAlignment="Stretch">
+                                                        <ComboBoxItem Content="CPU 优先级"/>
+                                                        <ComboBoxItem Content="效率模式（EcoQoS）"/>
+                                                        <ComboBoxItem Content="动态优先级提升"/>
+                                                        <ComboBoxItem Content="CPU 亲和性（g0:0x掩码）"/>
+                                                        <ComboBoxItem Content="CPU 集合（按组掩码）"/>
+                                                        <ComboBoxItem Content="I/O 优先级（Low/Normal 等）"/>
+                                                        <ComboBoxItem Content="内存优先级"/>
+                                                        <ComboBoxItem Content="GPU 调度优先级（0–4）"/>
+                                                    </ComboBox>
+                                                    <ComboBox x:Name="RuleValueCombo" Header="应用的设置" HorizontalAlignment="Stretch"/>
+                                                    <StackPanel x:Name="RuleMaskPanel" Spacing="8" Visibility="Collapsed">
+                                                        <TextBlock Text="直接选择本机逻辑 CPU，无需启动目标进程；也可手动编辑处理器组掩码。" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
+                                                        <StackPanel x:Name="RuleCpuGroupPanel" Spacing="12"/>
+                                                        <Button Content="使用所选 CPU" Click="UseRuleCpus_Click" HorizontalAlignment="Left" Style="{StaticResource SecondaryButtonStyle}"/>
+                                                        <TextBox x:Name="RuleValueBox" Header="处理器组掩码" PlaceholderText="例：g0:0xF" MaxLength="512"/>
+                                                    </StackPanel>
+                                                    <ToggleSwitch x:Name="RuleEnabledToggle" Header="启用规则" OnContent="启用" OffContent="停用" IsOn="True"/>
+                                                    <CheckBox x:Name="RuleAutoTakeoverCheck" Content="允许规则接管游戏模式控制的同一属性"/>
+                                                </StackPanel>
+                                            </ContentControl>
+                                            <Button x:Name="SaveRuleButton" Content="保存规则" Click="SaveRule_Click" Style="{StaticResource PrimaryButtonStyle}"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Grid>
                             </StackPanel>
                         </Border>
                     </ContentControl>

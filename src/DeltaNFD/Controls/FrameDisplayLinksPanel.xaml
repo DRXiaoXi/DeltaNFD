@@ -1,0 +1,17 @@
+<UserControl x:Class="DeltaNFD.Controls.FrameDisplayLinksPanel" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" HorizontalContentAlignment="Stretch" Foreground="{ThemeResource DeskP2TextBrush}">
+    <StackPanel Spacing="3">
+        <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="FrameLinksHeading" Text="颜色与显示联动" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level2"/>
+            <DropDownButton x:Name="FrameLinksSettings" Grid.Column="1" Content="设置联动" UseSystemFocusVisuals="True" VerticalAlignment="Center" AutomationProperties.Name="选择要设置的颜色与显示联动">
+                <DropDownButton.Flyout><MenuFlyout>
+                    <MenuFlyoutItem Text="分辨率" Tag="resolution" Click="OpenSetting_Click"/>
+                    <MenuFlyoutItem Text="桌面准星" Tag="crosshair" Click="OpenSetting_Click"/>
+                    <MenuFlyoutItem Text="ICC 校准曲线" Tag="calibration" Click="OpenSetting_Click"/>
+                </MenuFlyout></DropDownButton.Flyout>
+            </DropDownButton>
+        </Grid>
+        <TextBlock x:Name="FrameLinksSelection" Text="正在读取已保存的联动…" TextWrapping="Wrap" Foreground="{ThemeResource DeskP2TextBrush}" AutomationProperties.LiveSetting="Polite" IsTextSelectionEnabled="True"/>
+    </StackPanel>
+</UserControl>

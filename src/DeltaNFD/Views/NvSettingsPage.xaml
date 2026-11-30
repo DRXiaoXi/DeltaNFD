@@ -9,182 +9,232 @@
             <Setter Property="ui:HoverLift.Enabled" Value="False"/>
         </Style>
     </Page.Resources>
-    <ScrollViewer HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
-        <Grid HorizontalAlignment="Stretch">
-        <StackPanel MaxWidth="1440" Padding="24,16,24,28" Spacing="12">
-            <StackPanel Spacing="4">
-                <ui:PageHeader Title="显卡设置"/>
-                <TextBlock Text="{x:Bind TargetLabel}" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
-            </StackPanel>
-
-            <Border Style="{StaticResource NvidiaCardStyle}">
-                <StackPanel Spacing="8">
-                    <Grid RowSpacing="10" ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="720"
-                          ui:AdaptiveColumns.LeftWeight="1" ui:AdaptiveColumns.RightWeight="1">
-                        <Grid.RowDefinitions>
-                            <RowDefinition Height="Auto"/>
-                            <RowDefinition Height="Auto"/>
-                        </Grid.RowDefinitions>
-                        <StackPanel Spacing="4">
-                            <TextBlock Text="驱动环境" Style="{StaticResource H2Style}"
-                                       ui:HelpTip.Text="驱动配置数据库 = C:\ProgramData\NVIDIA Corporation\Drs\nvdrsdb0.bin 与 nvdrsdb1.bin。锁定为只读后，驱动更新、NVIDIA App 和其他工具都无法改写驱动配置。修改游戏驱动配置或更换驱动前请先解锁。整机 DLSS 指示器可单独保存。"/>
-                            <TextBlock Text="{x:Bind ViewModel.GpuSummaryText, Mode=OneWay}" Style="{StaticResource BodyStyle}" TextWrapping="Wrap"/>
-                            <TextBlock Text="{x:Bind ViewModel.LockStatusText, Mode=OneWay}" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap"/>
-                            <StackPanel Orientation="Horizontal" Spacing="8" Margin="0,2,0,0">
-                                <Button Content="锁定为只读" IsEnabled="{x:Bind CanLock, Mode=OneWay}" Click="LockButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                                <Button Content="解除只读" IsEnabled="{x:Bind CanUnlock, Mode=OneWay}" Click="UnlockButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
-                                <ProgressRing Width="20" Height="20" IsActive="{x:Bind ViewModel.LockBusy, Mode=OneWay}" Foreground="{StaticResource AppAccentBrush}"/>
-                            </StackPanel>
+    <Grid MaxWidth="1440" Padding="24,16,24,16" RowSpacing="12" HorizontalAlignment="Stretch">
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup x:Name="WorkspaceWidths">
+                <VisualState x:Name="WideWorkspace">
+                    <VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="1110"/></VisualState.StateTriggers>
+                    <VisualState.Setters>
+                        <Setter Target="NvReadoutColumn.Width" Value="256"/>
+                        <Setter Target="NvReadoutScroll.(Grid.Column)" Value="0"/>
+                        <Setter Target="NvReadoutScroll.(Grid.RowSpan)" Value="2"/>
+                        <Setter Target="NvReadoutScroll.MaxHeight" Value="10000"/>
+                        <Setter Target="NvReadoutScroll.Margin" Value="0,0,16,0"/>
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <StackPanel Spacing="12">
+            <ui:PageHeader x:Name="NvHeading" Title="显卡设置" SectionLabel="画面与驱动" Summary="游戏画面按主进程保存；整机选项会影响其他程序。"/>
+            <ui:DeskSectionPicker x:Name="NvWorkspace" Labels="游戏画面|驱动环境|整机选项" AutomationProperties.Name="显卡设置工作区"/>
+        </StackPanel>
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions><ColumnDefinition x:Name="NvReadoutColumn" Width="0"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+            <!-- Independent readout: a side rail on desktop, a short scrollable status strip at smaller widths. -->
+            <ScrollViewer x:Name="NvReadoutScroll" Grid.Column="1" MaxHeight="152" Margin="0,0,0,12"
+                          HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="显卡实时状态与操作结果">
+                <Border BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="1" CornerRadius="8"
+                        Background="{ThemeResource DeskP2InsetBrush}" Padding="14,12" VerticalAlignment="Top">
+                    <StackPanel Spacing="6">
+                        <InfoBar IsOpen="{x:Bind ViewModel.DrsFilesLocked, Mode=OneWay}" Severity="Warning" Title="数据库处于只读锁定状态"
+                                 Message="请先解除只读再改游戏驱动配置。DLSS 指示器仍可单独保存。" IsClosable="False"/>
+                        <InfoBar IsOpen="{x:Bind ShowNoNvidia, Mode=OneWay}" Severity="Error" Title="游戏驱动配置暂不可用"
+                                 Message="请查看上方的显卡与 NVAPI 检测结果。" IsClosable="False"/>
+                        <StackPanel x:Name="InterruptReadoutMirror" Spacing="4" Visibility="{x:Bind OtherSectionVisibility(NvWorkspace.SelectedIndex, 2), Mode=OneWay}">
+                            <InfoBar x:Name="InterruptWarningMirror" IsOpen="{x:Bind InterruptWarningSource.IsOpen, Mode=OneWay}" IsClosable="False" Severity="{x:Bind InterruptWarningSource.Severity, Mode=OneWay}"
+                                     Title="{x:Bind InterruptWarningSource.Title, Mode=OneWay}" Message="{x:Bind InterruptWarningSource.Message, Mode=OneWay}" AutomationProperties.Name="显卡中断优先级警告"/>
+                            <InfoBar x:Name="InterruptResultMirror" IsOpen="{x:Bind InterruptResultSource.IsOpen, Mode=OneWay}" IsClosable="False" Severity="{x:Bind InterruptResultSource.Severity, Mode=OneWay}"
+                                     Title="{x:Bind InterruptResultSource.Title, Mode=OneWay}" Message="{x:Bind InterruptResultSource.Message, Mode=OneWay}" AutomationProperties.Name="显卡中断优先级结果" AutomationProperties.LiveSetting="Polite"/>
                         </StackPanel>
-                        <Grid Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" ColumnSpacing="8" RowSpacing="6" VerticalAlignment="Center">
+                        <TextBlock Text="当前显卡" Style="{StaticResource H3Style}" AutomationProperties.HeadingLevel="Level2"/>
+                        <TextBlock Text="{x:Bind ViewModel.GpuSummaryText, Mode=OneWay}" Style="{StaticResource BodyStyle}" TextWrapping="Wrap"/>
+                        <TextBlock Text="{x:Bind TargetLabel}" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
+                        <TextBlock Text="{x:Bind ViewModel.LockStatusText, Mode=OneWay}" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap"/>
+                        <Button Content="刷新状态" Click="RefreshButton_Click"
+                                IsEnabled="{x:Bind ViewModel.CanRefresh, Mode=OneWay}" Style="{StaticResource SecondaryButtonStyle}"
+                                HorizontalAlignment="Left" VerticalAlignment="Center"/>
+                        <Grid ColumnSpacing="8">
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
+                            <ProgressRing Width="18" Height="18" VerticalAlignment="Top" IsActive="{x:Bind ViewModel.IsLoading, Mode=OneWay}" Foreground="{StaticResource AppAccentBrush}"/>
+                            <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.StatusText, Mode=OneWay}" Style="{StaticResource NoteStyle}"
+                                       TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                        </Grid>
+                        <StackPanel Spacing="2" Visibility="{x:Bind NvHeading.ShowSummary(ViewModel.DlssIndicatorResultText), Mode=OneWay}">
+                            <TextBlock Text="指示器保存结果" Style="{StaticResource CaptionStyle}"/>
+                            <TextBlock Text="{x:Bind ViewModel.DlssIndicatorResultText, Mode=OneWay}" Style="{StaticResource NoteStyle}"
+                                       TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                        </StackPanel>
+                        <StackPanel Spacing="2" Visibility="{x:Bind NvHeading.ShowSummary(ViewModel.DisplayContainerResult), Mode=OneWay}">
+                            <TextBlock Text="显示容器操作结果" Style="{StaticResource CaptionStyle}"/>
+                            <TextBlock Text="{x:Bind ViewModel.DisplayContainerResult, Mode=OneWay}" Style="{StaticResource NoteStyle}"
+                                       TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                        </StackPanel>
+                        <StackPanel Spacing="2" Visibility="{x:Bind NvHeading.ShowSummary(ViewModel.TelemetryResult), Mode=OneWay}">
+                            <TextBlock Text="遥测服务操作结果" Style="{StaticResource CaptionStyle}"/>
+                            <TextBlock Text="{x:Bind ViewModel.TelemetryResult, Mode=OneWay}" Style="{StaticResource NoteStyle}"
+                                       TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                        </StackPanel>
+                        <StackPanel Spacing="2" Visibility="{x:Bind NvHeading.ShowSummary(ViewModel.LocalSystemResult), Mode=OneWay}">
+                            <TextBlock Text="共用容器操作结果" Style="{StaticResource CaptionStyle}"/>
+                            <TextBlock Text="{x:Bind ViewModel.LocalSystemResult, Mode=OneWay}" Style="{StaticResource NoteStyle}"
+                                       TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </ScrollViewer>
+            <!-- Each workspace owns its scrolling and retains its live controls, including unsaved editing state. -->
+            <Grid x:Name="NvEditorCanvas" Grid.Row="1" Grid.Column="1">
+                <Border x:Name="NvGameOptions" ui:DeskSectionPicker.Index="0" ui:DeskSectionPicker.Owner="{Binding ElementName=NvWorkspace}">
+                    <Grid RowSpacing="8">
+                        <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                        <ScrollViewer HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="游戏画面设置清单">
+                            <StackPanel Spacing="8" Padding="0,0,8,10">
+                                <TextBlock Text="游戏驱动配置" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"
+                                           ui:HelpTip.Text="「应用更改」保存目标游戏的覆盖，对之后启动的游戏生效。「恢复默认」删除覆盖，交还给游戏内选项或驱动默认值。DLSS 超分模型、渲染比例及帧生成模型需要驱动 545 以上；Smooth Motion 还需显卡与驱动支持。V1 与 V2 不要同时开启。ReBAR V2 需驱动 616.56 及以上，推荐 621.01 及以上。硬件与 BIOS 也需支持并启用 ReBAR。"/>
+                                <TextBlock Text="先看每项的当前值，再选想调整的项目。点击「应用更改」才会保存。" Style="{StaticResource NoteStyle}"/>
+                                <ItemsControl ItemsSource="{x:Bind ViewModel.Rows}" IsEnabled="{x:Bind ViewModel.CanEditOptions, Mode=OneWay}">
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:NvSettingRowVm">
+                                            <Grid BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="0,0,0,1" Padding="2,10"
+                                                  RowSpacing="6" ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="590"
+                                                  ui:AdaptiveColumns.LeftWeight="5" ui:AdaptiveColumns.RightWeight="4">
+                                                <Grid.RowDefinitions>
+                                                    <RowDefinition Height="Auto"/>
+                                                    <RowDefinition Height="Auto"/>
+                                                </Grid.RowDefinitions>
+                                                <StackPanel Spacing="2" VerticalAlignment="Center">
+                                                    <TextBlock Text="{x:Bind Title}" TextWrapping="Wrap" Style="{StaticResource H3Style}" ui:HelpTip.Text="{Binding TitleHelpText}"/>
+                                                    <TextBlock Text="{x:Bind Description}" Visibility="{x:Bind ShowDescription}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
+                                                    <TextBlock Text="{x:Bind StateText, Mode=OneWay}" TextWrapping="Wrap" Style="{StaticResource CaptionStyle}"/>
+                                                </StackPanel>
+                                                <Grid Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" VerticalAlignment="Center" MaxWidth="460" HorizontalAlignment="Stretch">
+                                                    <ui:PageScrollComboBox Tag="{x:Bind Id}" AutomationProperties.Name="{x:Bind Title}"
+                                                                           HorizontalAlignment="Stretch" VerticalAlignment="Center" Visibility="{x:Bind ShowComboBox, Mode=OneWay}"
+                                                                           ItemsSource="{x:Bind OptionLabels}" SelectedIndex="{x:Bind SelectedIndex, Mode=OneWay}" SelectionChanged="RowCombo_SelectionChanged"/>
+                                                    <Grid ColumnSpacing="8" Visibility="{x:Bind IsScale, Mode=OneWay}">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <ToggleSwitch OnContent="覆盖" OffContent="默认" IsOn="{x:Bind ScaleOverride, Mode=TwoWay}" Toggled="ScaleToggle_Toggled" MinWidth="0" Margin="0"/>
+                                                        <Slider Grid.Column="1" MinWidth="0" VerticalAlignment="Center" Minimum="{x:Bind ScaleMin}" Maximum="{x:Bind ScaleMax}"
+                                                                StepFrequency="1" SnapsTo="StepValues" Value="{x:Bind SelectedScale, Mode=TwoWay}" IsEnabled="{x:Bind ScaleOverride, Mode=OneWay}" ValueChanged="ScaleSlider_ValueChanged"/>
+                                                        <TextBlock Grid.Column="2" Text="{x:Bind ScaleText, Mode=OneWay}" MinWidth="44" VerticalAlignment="Center" Style="{StaticResource MetricStyle}"/>
+                                                    </Grid>
+                                                </Grid>
+                                            </Grid>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                                <TextBlock Style="{StaticResource NoteStyle}" Text="用 V1 时将 V2 设为自动；V2 显式关闭会盖过 V1。" TextWrapping="Wrap" Margin="0,2,0,0"/>
+                            </StackPanel>
+                        </ScrollViewer>
+                        <Border Grid.Row="1" BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="0,1,0,0" Padding="0,10,0,0">
+                            <ui:DeskFlowPanel Spacing="8" RowSpacing="8">
+                                <Button Style="{StaticResource PrimaryButtonStyle}" Content="{x:Bind ViewModel.ApplyButtonText, Mode=OneWay}"
+                                            IsEnabled="{x:Bind ViewModel.ApplyEnabled, Mode=OneWay}" Click="ApplyButton_Click" HorizontalAlignment="Stretch"/>
+                                <Button Content="游戏设置恢复默认" Click="ResetButton_Click" IsEnabled="{x:Bind CanReset, Mode=OneWay}"
+                                            Style="{StaticResource SecondaryButtonStyle}" HorizontalAlignment="Stretch"/>
+                                <Button Content="防闪屏性重置" Click="ProfileResetButton_Click" IsEnabled="{x:Bind ViewModel.CanResetProfile, Mode=OneWay}"
+                                            Style="{StaticResource SecondaryButtonStyle}" HorizontalAlignment="Stretch"
+                                            ToolTipService.ToolTip="退出游戏后，备份并完整清除游戏驱动覆盖。适用于模型消失或闪烁。"/>
+                            </ui:DeskFlowPanel>
+                        </Border>
+                    </Grid>
+                </Border>
+                <ScrollViewer VerticalAlignment="Top" IsTabStop="False" ViewChanged="EditorScrolled" SizeChanged="EditorResized" MaxHeight="{x:Bind ViewportLimit(NvWorkspace.SelectedIndex, 1), Mode=OneWay}" IsHitTestVisible="{x:Bind IsActiveSection(NvWorkspace.SelectedIndex, 1), Mode=OneWay}" HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="驱动环境工作面">
+                    <StackPanel ui:DeskSectionPicker.Index="1" ui:DeskSectionPicker.Owner="{Binding ElementName=NvWorkspace}" Spacing="12" Padding="0,0,8,8">
+                        <TextBlock Text="驱动环境" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"/>
+                        <Grid ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="770" ui:AdaptiveColumns.LeftWeight="4" ui:AdaptiveColumns.RightWeight="5" RowSpacing="12">
+                            <Border x:Name="NvEnvironment" Style="{StaticResource NvidiaCardStyle}" VerticalAlignment="Top">
+                                <StackPanel Spacing="8">
+                                    <TextBlock Text="驱动配置数据库" Style="{StaticResource H2Style}"
+                                               ui:HelpTip.Text="驱动配置数据库 = C:\ProgramData\NVIDIA Corporation\Drs\nvdrsdb0.bin 与 nvdrsdb1.bin。锁定为只读后，驱动更新、NVIDIA App 和其他工具都无法改写驱动配置。修改游戏驱动配置或更换驱动前请先解锁。整机 DLSS 指示器可单独保存。"/>
+                                    <TextBlock Text="锁定会阻止驱动更新和其他工具改写配置。改游戏设置或更换驱动前，先解除只读。" Style="{StaticResource NoteStyle}"/>
+                                    <ui:DeskFlowPanel RowSpacing="6" Spacing="8" Margin="0,2,0,0">
+                                        <Button Content="锁定为只读" IsEnabled="{x:Bind CanLock, Mode=OneWay}" Click="LockButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                                        <Button Content="解除只读" IsEnabled="{x:Bind CanUnlock, Mode=OneWay}" Click="UnlockButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                                        <ProgressRing Width="20" Height="20" IsActive="{x:Bind ViewModel.LockBusy, Mode=OneWay}" Foreground="{StaticResource AppAccentBrush}"/>
+                                    </ui:DeskFlowPanel>
+                                </StackPanel>
+                            </Border>
+                            <ui:NvRebarComplianceCard Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" VerticalAlignment="Top"/>
+                        </Grid>
+                    </StackPanel>
+                </ScrollViewer>
+                <ScrollViewer VerticalAlignment="Top" IsTabStop="False" ViewChanged="EditorScrolled" SizeChanged="EditorResized" MaxHeight="{x:Bind ViewportLimit(NvWorkspace.SelectedIndex, 2), Mode=OneWay}" IsHitTestVisible="{x:Bind IsActiveSection(NvWorkspace.SelectedIndex, 2), Mode=OneWay}" HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" AutomationProperties.Name="整机显示和服务选项">
+                    <StackPanel ui:DeskSectionPicker.Index="2" ui:DeskSectionPicker.Owner="{Binding ElementName=NvWorkspace}" Spacing="10" Padding="0,0,8,12">
+                        <TextBlock Text="整机选项" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2"/>
+                        <TextBlock Text="以下设置不只影响当前游戏。没有遇到相应问题，可以保留现状。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
+                        <Grid x:Name="NvGlobalOptions" RowSpacing="10" ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="660"
+                              ui:AdaptiveColumns.LeftWeight="1" ui:AdaptiveColumns.RightWeight="1">
                             <Grid.RowDefinitions>
                                 <RowDefinition Height="Auto"/>
                                 <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
+                                <RowDefinition Height="Auto"/>
                             </Grid.RowDefinitions>
-                            <Button Content="刷新状态" Click="RefreshButton_Click" IsEnabled="{x:Bind ViewModel.CanRefresh, Mode=OneWay}" Style="{StaticResource SecondaryButtonStyle}" HorizontalAlignment="Stretch"/>
-                            <Button Grid.Column="1" Content="游戏设置恢复默认" Click="ResetButton_Click" IsEnabled="{x:Bind CanReset, Mode=OneWay}"
-                                    Style="{StaticResource SecondaryButtonStyle}" HorizontalAlignment="Stretch"/>
-                            <Button Grid.Row="1" Content="防闪屏性重置" Click="ProfileResetButton_Click" IsEnabled="{x:Bind ViewModel.CanResetProfile, Mode=OneWay}"
-                                    Style="{StaticResource SecondaryButtonStyle}" HorizontalAlignment="Stretch"
-                                    ToolTipService.ToolTip="退出游戏后，备份并完整清除游戏驱动覆盖。适用于模型消失或闪烁。"/>
-                            <Button Grid.Row="1" Grid.Column="1" Style="{StaticResource PrimaryButtonStyle}" Content="{x:Bind ViewModel.ApplyButtonText, Mode=OneWay}"
-                                    IsEnabled="{x:Bind ViewModel.ApplyEnabled, Mode=OneWay}" Click="ApplyButton_Click" HorizontalAlignment="Stretch"/>
+                            <Border Style="{StaticResource NvidiaCardStyle}">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="游戏内 DLSS 模型指示器" Style="{StaticResource H2Style}" TextWrapping="Wrap"
+                                               ui:HelpTip.Text="整机生效，独立保存。它只显示游戏已启用的 DLSS 相关信息，显示内容取决于游戏和 DLSS 版本。"/>
+                                    <TextBlock Text="保存后请重进游戏。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{x:Bind ViewModel.DlssIndicatorStateText, Mode=OneWay}" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap"/>
+                                    <ui:DeskFlowPanel RowSpacing="6" Spacing="8">
+                                        <ui:PageScrollComboBox AutomationProperties.Name="游戏内 DLSS 模型指示器" MinWidth="92"
+                                                               ItemsSource="{x:Bind ViewModel.DlssIndicatorChoices}"
+                                                               SelectedIndex="{x:Bind ViewModel.DlssIndicatorSelectedIndex, Mode=TwoWay}"
+                                                               IsEnabled="{x:Bind ViewModel.CanEditDlssIndicator, Mode=OneWay}"/>
+                                        <Button Content="保存指示器" Style="{StaticResource SecondaryButtonStyle}" Click="SaveDlssIndicator_Click"
+                                                IsEnabled="{x:Bind ViewModel.CanSaveDlssIndicator, Mode=OneWay}"/>
+                                    </ui:DeskFlowPanel>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" Style="{StaticResource NvidiaCardStyle}">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="NVIDIA 显示容器 · 日志写入" Style="{StaticResource H2Style}" TextWrapping="Wrap"
+                                               ui:HelpTip.Text="显示容器的开关独立于 NVIDIA App 容器。"/>
+                                    <TextBlock Text="停用期间 NVIDIA 控制面板可能打不开。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="621.14 / 621.24 持续写入 nvlog.nvlgstg 时可尝试停用。请先退出游戏。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{x:Bind ViewModel.DisplayContainerText, Mode=OneWay}" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap"/>
+                                    <Button Content="{x:Bind ViewModel.DisplayContainerButton, Mode=OneWay}" Click="DisplayContainer_Click"
+                                            IsEnabled="{x:Bind ViewModel.CanChangeDisplayContainer, Mode=OneWay}" Style="{StaticResource SecondaryButtonStyle}"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Row="2" ui:AdaptiveColumns.WideRow="1" Style="{StaticResource NvidiaCardStyle}">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="NVIDIA 遥测服务（旧版）" Style="{StaticResource H2Style}" TextWrapping="Wrap"
+                                               ui:HelpTip.Text="适用于安装了独立 NvTelemetryContainer 服务的旧版组件。"/>
+                                    <TextBlock Text="{x:Bind ViewModel.TelemetryText, Mode=OneWay}" Style="{StaticResource CaptionStyle}"
+                                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                                    <Button Content="{x:Bind ViewModel.TelemetryButton, Mode=OneWay}" Click="Telemetry_Click"
+                                            IsEnabled="{x:Bind ViewModel.CanChangeTelemetry, Mode=OneWay}" Style="{StaticResource SecondaryButtonStyle}"
+                                            AutomationProperties.HelpText="调整独立 NVIDIA 遥测服务"/>
+                                </StackPanel>
+                            </Border>
+                            <Border Grid.Row="3" ui:AdaptiveColumns.WideRow="1" ui:AdaptiveColumns.WideColumn="1" Style="{StaticResource NvidiaCardStyle}">
+                                <StackPanel Spacing="6">
+                                    <TextBlock Text="NVIDIA LocalSystem Container" Style="{StaticResource H2Style}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="停用共用容器可能影响 NVIDIA App 功能。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
+                                    <TextBlock Text="{x:Bind ViewModel.LocalSystemText, Mode=OneWay}" Style="{StaticResource CaptionStyle}"
+                                               TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                                    <Button Content="{x:Bind ViewModel.LocalSystemButton, Mode=OneWay}" Click="LocalSystemContainer_Click"
+                                            IsEnabled="{x:Bind ViewModel.CanChangeLocalSystem, Mode=OneWay}" Style="{StaticResource SecondaryButtonStyle}"
+                                            AutomationProperties.HelpText="停用或恢复 NVIDIA LocalSystem Container 服务"/>
+                                </StackPanel>
+                            </Border>
                         </Grid>
-                    </Grid>
-                    <Grid ColumnSpacing="8">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <ProgressRing Width="18" Height="18" VerticalAlignment="Top" IsActive="{x:Bind ViewModel.IsLoading, Mode=OneWay}" Foreground="{StaticResource AppAccentBrush}"/>
-                        <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.StatusText, Mode=OneWay}" Style="{StaticResource NoteStyle}"
-                                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-                    </Grid>
-                    <InfoBar IsOpen="{x:Bind ViewModel.DrsFilesLocked, Mode=OneWay}" Severity="Warning" Title="数据库处于只读锁定状态"
-                             Message="请先解除只读再改游戏驱动配置。DLSS 指示器仍可单独保存。" IsClosable="False"/>
-                    <InfoBar IsOpen="{x:Bind ShowNoNvidia, Mode=OneWay}" Severity="Error" Title="游戏驱动配置暂不可用"
-                             Message="请查看上方的显卡与 NVAPI 检测结果。" IsClosable="False"/>
-                </StackPanel>
-            </Border>
 
-            <ui:NvRebarComplianceCard/>
-
-            <Border Style="{StaticResource NvidiaCardStyle}">
-                <StackPanel Spacing="4">
-                    <TextBlock Text="游戏驱动配置" Style="{StaticResource H2Style}"
-                               ui:HelpTip.Text="「应用更改」保存目标游戏的覆盖，对之后启动的游戏生效。「恢复默认」删除覆盖，交还给游戏内选项或驱动默认值。DLSS 超分模型、渲染比例及帧生成模型需要驱动 545 以上；Smooth Motion 还需显卡与驱动支持。V1 与 V2 不要同时开启。ReBAR V2 需驱动 616.56 及以上，推荐 621.01 及以上。硬件与 BIOS 也需支持并启用 ReBAR。"/>
-                    <ItemsControl ItemsSource="{x:Bind ViewModel.Rows}" IsEnabled="{x:Bind ViewModel.CanEditOptions, Mode=OneWay}">
-                        <ItemsControl.ItemTemplate>
-                            <DataTemplate x:DataType="vm:NvSettingRowVm">
-                                <Grid Style="{StaticResource FeatureTileGridStyle}" Padding="12,6" Margin="0,2"
-                                      RowSpacing="6" ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="590"
-                                      ui:AdaptiveColumns.LeftWeight="3" ui:AdaptiveColumns.RightWeight="2">
-                                    <Grid.RowDefinitions>
-                                        <RowDefinition Height="Auto"/>
-                                        <RowDefinition Height="Auto"/>
-                                    </Grid.RowDefinitions>
-                                    <StackPanel Spacing="2" VerticalAlignment="Center">
-                                        <TextBlock Text="{x:Bind Title}" TextWrapping="Wrap" Style="{StaticResource H3Style}" ui:HelpTip.Text="{Binding TitleHelpText}"/>
-                                        <TextBlock Text="{x:Bind Description}" Visibility="{x:Bind ShowDescription}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
-                                        <TextBlock Text="{x:Bind StateText, Mode=OneWay}" TextWrapping="Wrap" Style="{StaticResource CaptionStyle}"/>
-                                    </StackPanel>
-                                    <Grid Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" VerticalAlignment="Center" MaxWidth="340">
-                                        <ui:PageScrollComboBox Tag="{x:Bind Id}" AutomationProperties.Name="{x:Bind Title}"
-                                                               HorizontalAlignment="Stretch" VerticalAlignment="Center" Visibility="{x:Bind ShowComboBox, Mode=OneWay}"
-                                                               ItemsSource="{x:Bind OptionLabels}" SelectedIndex="{x:Bind SelectedIndex, Mode=OneWay}" SelectionChanged="RowCombo_SelectionChanged"/>
-                                        <Grid ColumnSpacing="8" Visibility="{x:Bind IsScale, Mode=OneWay}">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto"/>
-                                                <ColumnDefinition Width="*"/>
-                                                <ColumnDefinition Width="Auto"/>
-                                            </Grid.ColumnDefinitions>
-                                            <ToggleSwitch OnContent="覆盖" OffContent="默认" IsOn="{x:Bind ScaleOverride, Mode=TwoWay}" Toggled="ScaleToggle_Toggled" MinWidth="0" Margin="0"/>
-                                            <Slider Grid.Column="1" MinWidth="0" VerticalAlignment="Center" Minimum="{x:Bind ScaleMin}" Maximum="{x:Bind ScaleMax}"
-                                                    StepFrequency="1" SnapsTo="StepValues" Value="{x:Bind SelectedScale, Mode=TwoWay}" IsEnabled="{x:Bind ScaleOverride, Mode=OneWay}" ValueChanged="ScaleSlider_ValueChanged"/>
-                                            <TextBlock Grid.Column="2" Text="{x:Bind ScaleText, Mode=OneWay}" MinWidth="44" VerticalAlignment="Center" Style="{StaticResource MetricStyle}"/>
-                                        </Grid>
-                                    </Grid>
-                                </Grid>
-                            </DataTemplate>
-                        </ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                    <TextBlock Style="{StaticResource NoteStyle}" Text="用 V1 时将 V2 设为自动；V2 显式关闭会盖过 V1。" TextWrapping="Wrap" Margin="0,2,0,0"/>
-                </StackPanel>
-            </Border>
-
-            <Grid RowSpacing="10" ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="660"
-                  ui:AdaptiveColumns.LeftWeight="1" ui:AdaptiveColumns.RightWeight="1">
-                <Grid.RowDefinitions>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                    <RowDefinition Height="Auto"/>
-                </Grid.RowDefinitions>
-                <Border Style="{StaticResource NvidiaCardStyle}">
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="游戏内 DLSS 模型指示器" Style="{StaticResource H2Style}" TextWrapping="Wrap"
-                                   ui:HelpTip.Text="整机生效，独立保存。它只显示游戏已启用的 DLSS 相关信息，显示内容取决于游戏和 DLSS 版本。"/>
-                        <TextBlock Text="保存后请重进游戏。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
-                        <TextBlock Text="{x:Bind ViewModel.DlssIndicatorStateText, Mode=OneWay}" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap"/>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <ui:PageScrollComboBox AutomationProperties.Name="游戏内 DLSS 模型指示器" MinWidth="92"
-                                                   ItemsSource="{x:Bind ViewModel.DlssIndicatorChoices}"
-                                                   SelectedIndex="{x:Bind ViewModel.DlssIndicatorSelectedIndex, Mode=TwoWay}"
-                                                   IsEnabled="{x:Bind ViewModel.CanEditDlssIndicator, Mode=OneWay}"/>
-                            <Button Content="保存指示器" Style="{StaticResource SecondaryButtonStyle}" Click="SaveDlssIndicator_Click"
-                                    IsEnabled="{x:Bind ViewModel.CanSaveDlssIndicator, Mode=OneWay}"/>
-                        </StackPanel>
-                        <TextBlock Text="{x:Bind ViewModel.DlssIndicatorResultText, Mode=OneWay}" Style="{StaticResource NoteStyle}"
-                                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+                        <ui:DisplayInterruptPriorityCard x:Name="InterruptDeviceEditor"/>
                     </StackPanel>
-                </Border>
-                <Border Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" Style="{StaticResource NvidiaCardStyle}">
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="NVIDIA 显示容器 · 日志写入" Style="{StaticResource H2Style}" TextWrapping="Wrap"
-                                   ui:HelpTip.Text="显示容器的开关独立于 NVIDIA App 容器。"/>
-                        <TextBlock Text="停用期间 NVIDIA 控制面板可能打不开。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
-                        <TextBlock Text="621.14 / 621.24 持续写入 nvlog.nvlgstg 时可尝试停用。请先退出游戏。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
-                        <TextBlock Text="{x:Bind ViewModel.DisplayContainerText, Mode=OneWay}" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap"/>
-                        <Button Content="{x:Bind ViewModel.DisplayContainerButton, Mode=OneWay}" Click="DisplayContainer_Click"
-                                IsEnabled="{x:Bind ViewModel.CanChangeDisplayContainer, Mode=OneWay}" Style="{StaticResource SecondaryButtonStyle}"/>
-                        <TextBlock Text="{x:Bind ViewModel.DisplayContainerResult, Mode=OneWay}" Style="{StaticResource NoteStyle}"
-                                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-                    </StackPanel>
-                </Border>
-                <Border Grid.Row="2" ui:AdaptiveColumns.WideRow="1" Style="{StaticResource NvidiaCardStyle}">
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="NVIDIA 遥测服务（旧版）" Style="{StaticResource H2Style}" TextWrapping="Wrap"
-                                   ui:HelpTip.Text="适用于安装了独立 NvTelemetryContainer 服务的旧版组件。"/>
-                        <TextBlock Text="{x:Bind ViewModel.TelemetryText, Mode=OneWay}" Style="{StaticResource CaptionStyle}"
-                                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-                        <Button Content="{x:Bind ViewModel.TelemetryButton, Mode=OneWay}" Click="Telemetry_Click"
-                                IsEnabled="{x:Bind ViewModel.CanChangeTelemetry, Mode=OneWay}" Style="{StaticResource SecondaryButtonStyle}"
-                                AutomationProperties.HelpText="调整独立 NVIDIA 遥测服务"/>
-                        <TextBlock Text="{x:Bind ViewModel.TelemetryResult, Mode=OneWay}" Style="{StaticResource NoteStyle}"
-                                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-                    </StackPanel>
-                </Border>
-                <Border Grid.Row="3" ui:AdaptiveColumns.WideRow="1" ui:AdaptiveColumns.WideColumn="1" Style="{StaticResource NvidiaCardStyle}">
-                    <StackPanel Spacing="6">
-                        <TextBlock Text="NVIDIA LocalSystem Container" Style="{StaticResource H2Style}" TextWrapping="Wrap"/>
-                        <TextBlock Text="停用共用容器可能影响 NVIDIA App 功能。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
-                        <TextBlock Text="{x:Bind ViewModel.LocalSystemText, Mode=OneWay}" Style="{StaticResource CaptionStyle}"
-                                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-                        <Button Content="{x:Bind ViewModel.LocalSystemButton, Mode=OneWay}" Click="LocalSystemContainer_Click"
-                                IsEnabled="{x:Bind ViewModel.CanChangeLocalSystem, Mode=OneWay}" Style="{StaticResource SecondaryButtonStyle}"
-                                AutomationProperties.HelpText="停用或恢复 NVIDIA LocalSystem Container 服务"/>
-                        <TextBlock Text="{x:Bind ViewModel.LocalSystemResult, Mode=OneWay}" Style="{StaticResource NoteStyle}"
-                                   TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-                    </StackPanel>
-                </Border>
+                </ScrollViewer>
             </Grid>
-
-            <ui:DisplayInterruptPriorityCard/>
-        </StackPanel>
         </Grid>
-    </ScrollViewer>
+    </Grid>
 </Page>

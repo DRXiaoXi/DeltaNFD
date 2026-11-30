@@ -60,35 +60,100 @@ internal static class FrameModeFlow
         return "退出后停止帧格专属功能（电源锁定、游戏节能与忽略定时器请求停止，开关设置保留）；「DWM 监控」为独立开关，保持你的设置不变。";
     }
 
-    /// <summary>总开关拨动后的完整流程（调用方负责 suppress 与开关回拨）。</summary>
-    public static async Task RunToggleAsync(IFrameService frame, ToggleSwitch toggle)
-    {
-        var root = toggle.XamlRoot;
-        if (root is null)
-        {
-            return;
-        }
+    // The UI and MCP share one in-flight confirmation, not a queue of clicks. The service's
+    // existing operation lock and backend readiness checks still guard the actual work.
+    private static int _direction; // 0 = idle, 1 = activate, 2 = deactivate
+    internal static string BusyText => Volatile.Read(ref _direction) switch
+    { 1 => "正在处理开启请求…", 2 => "正在处理关闭请求…", _ => "" };
+    internal static string LastIssue { get; private set; } = "";
+    internal static event Action? SwitchChanged;
+    internal const string OfflineMessage = "脱机模式或恢复流程中，普通帧格已锁定。";
 
-        if (toggle.IsOn)
+    // An IFrameService adapter has no display-preference contract. Never consult the player's files for it.
+    private static async Task<FrameDisplayFollowSummary?> ReadDisplayFollowAsync(IFrameService frame) =>
+        frame is FrameService ? await Task.Run(FrameDisplayFollowSummary.Read) : null;
+
+    private static string DisplayFollowNote(FrameDisplayFollowSummary? saved, bool starting)
+    {
+        if (saved is null) return "";
+        var text = "\n\n颜色与显示 · 帧格联动偏好（不是屏幕当前状态）\n" + saved.SelectionText;
+        if (!starting) return text + "\n退出只关闭或还原帧格持有的显示项，手动应用项保留。";
+        if (saved.ResolutionOptions.Enabled)
+            text += "\n主显示器试切使用全屏拉伸；超时未确认会尝试还原。";
+        return text + "\n手动应用项保留。";
+    }
+
+    public static Task RunActivateAsync(XamlRoot root, IFrameService frame) => RunToggleAsync(root, frame, true);
+    public static Task RunDeactivateAsync(XamlRoot root, IFrameService frame) => RunToggleAsync(root, frame, false);
+
+    internal static async Task RunToggleAsync(XamlRoot root, IFrameService frame, bool requested, Func<bool>? ownsRequest = null)
+    {
+        int stateChanged = 0;
+        void TrackState(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
         {
-            await RunActivateAsync(root, frame);
+            if ((e.PropertyName is null or "" or nameof(IFrameService.FrameModeEnabled)) && frame.FrameModeEnabled == requested)
+                Interlocked.Exchange(ref stateChanged, 1);
         }
-        else
+        bool IsCurrent() => Volatile.Read(ref stateChanged) == 0 && root.Content is FrameworkElement { IsLoaded: true }
+            && (ownsRequest?.Invoke() ?? true) && requested != frame.FrameModeEnabled;
+        if (!IsCurrent() || Interlocked.CompareExchange(ref _direction, requested ? 1 : 2, 0) != 0) return;
+        frame.PropertyChanged += TrackState;
+        try
         {
-            await RunDeactivateAsync(root, frame);
+            LastIssue = "";
+            NotifySwitchChanged();
+            async Task<bool> CanContinueAsync()
+            {
+                if (!IsCurrent()) return false;
+                // The offline state file may be locked by recovery. Never wait on its mutex on the UI thread.
+                if (await Task.Run(static () => OfflineModeGuard.BlocksNormalAutomation))
+                {
+                    ReportIssue(OfflineMessage);
+                    return false;
+                }
+                return IsCurrent();
+            }
+            if (!await CanContinueAsync()) return;
+            if (requested) await RunActivateCoreAsync(root, frame, CanContinueAsync);
+            else await RunDeactivateCoreAsync(root, frame, CanContinueAsync);
+        }
+        catch (Exception ex)
+        {
+            var action = requested ? "开启" : "退出";
+            ReportIssue("帧格" + action + "未完成：" + ex.Message);
+            await ReportFailureAsync(root, action, ex);
+        }
+        finally
+        {
+            frame.PropertyChanged -= TrackState;
+            Volatile.Write(ref _direction, 0);
+            NotifySwitchChanged();
         }
     }
 
-    public static async Task RunActivateAsync(XamlRoot root, IFrameService frame)
+    private static void NotifySwitchChanged()
     {
-        try { await RunActivateCoreAsync(root, frame); }
-        catch (Exception ex) { await ReportFailureAsync(root, "开启", ex); }
+        foreach (Action observer in SwitchChanged?.GetInvocationList() ?? [])
+            try { observer(); } catch (Exception ex) { Log.Warn("帧格开关显示刷新失败：" + ex.Message); }
     }
 
-    private static async Task RunActivateCoreAsync(XamlRoot root, IFrameService frame)
+    private static void ReportIssue(string text)
+    {
+        LastIssue = text;
+        NotifySwitchChanged();
+    }
+
+    private static void ReportResult(string action, OperationResult result)
+    {
+        if (!result.Success || result.IsPartial || result.OutcomeUnknown)
+            ReportIssue(action + (result.OutcomeUnknown ? "结果待核对：" : result.IsPartial ? "部分完成：" : "未完成：") + result.Message);
+    }
+
+    private static async Task RunActivateCoreAsync(XamlRoot root, IFrameService frame, Func<Task<bool>> canContinue)
     {
         if (AppSettingsStore.Read().FrameStartupRecoveryPending)
         {
+            ReportIssue("上次帧格设置尚待核对，本次未开启。");
             App.MainWindow?.RefreshFrameRecoveryNotice();
             return;
         }
@@ -98,6 +163,7 @@ internal static class FrameModeFlow
             frame.GpuSpoofApplyMode == GpuSpoofApplyMode.DeviceRestart &&
             await frame.IsPathDrivingDisplayAsync(frame.GpuSpoofRegistryPath) != false)
         {
+            ReportIssue("目标显卡正在驱动显示器或归属待核对，已阻止重载。");
             await ShowMessageAsync(root, "无法使用「不重启生效」",
                 "目标显卡正在驱动你的显示器（或无法确认显示器归属），重载显卡会造成无法恢复的黑屏。\n\n" +
                 "请改用「重启生效」模式：伪装写入后重启电脑即可生效，不会黑屏。");
@@ -105,19 +171,30 @@ internal static class FrameModeFlow
         }
 
         var displayFrame = frame as FrameService;
-        var confirmation = BuildActivateConfirmText(frame);
-        if (displayFrame is { DisplayResolutionOptions.Enabled: true })
-            confirmation += "\n主显示器将试切自定义分辨率并全屏拉伸，切换后需在 15 秒内确认。";
+        var saved = await ReadDisplayFollowAsync(frame);
+        if (!await canContinue()) return;
+        var resolution = saved?.ResolutionOptions;
+        var confirmation = BuildActivateConfirmText(frame) + DisplayFollowNote(saved, starting: true);
         if (!await ConfirmAsync(root, "开启一键帧格模式？", confirmation))
         {
             return;
         }
 
-        if (!await EnsureReviewedAsync(root, frame.GpuSpoofEnabled && frame.IsGpuSpoofInFrame)) return;
+        if (!await canContinue()) return;
+        if (!await EnsureReviewedAsync(root, frame.GpuSpoofEnabled && frame.IsGpuSpoofInFrame, canContinue))
+        { if (LastIssue.Length == 0) ReportIssue("旧操作尚待核对，本次未开启。"); return; }
+        var current = await ReadDisplayFollowAsync(frame);
+        if (!await canContinue()) return;
+        if (current?.ResolutionOptions != resolution)
+        { ReportIssue("分辨率联动设置已变化，请核对尺寸后重新开启。"); return; }
+        if (current != saved)
+        { ReportIssue("显示联动设置已变化，请核对后重新开启帧格。"); return; }
 
         var result = displayFrame is null ? await frame.ActivateFrameModeAsync()
             : await displayFrame.ActivateFrameModeAsync(automatic: false,
-                confirmResolution: (width, height, deadline) => ConfirmResolutionAsync(root, width, height, deadline));
+                confirmResolution: (width, height, deadline) => ConfirmResolutionAsync(root, width, height, deadline),
+                expectedResolution: resolution, expectedDisplayLinks: saved);
+        ReportResult("开启", result);
         if (!result.Success && BackendAttention.Snapshot().Any(n => n.Module == DeltaNFD.Backends.BackendModules.CpuFrame))
         {
             App.MainWindow?.RefreshFrameRecoveryNotice();
@@ -165,25 +242,25 @@ internal static class FrameModeFlow
         }
     }
 
-    public static async Task RunDeactivateAsync(XamlRoot root, IFrameService frame)
-    {
-        try { await RunDeactivateCoreAsync(root, frame); }
-        catch (Exception ex) { await ReportFailureAsync(root, "退出", ex); }
-    }
-
-    private static async Task RunDeactivateCoreAsync(XamlRoot root, IFrameService frame)
+    private static async Task RunDeactivateCoreAsync(XamlRoot root, IFrameService frame, Func<Task<bool>> canContinue)
     {
         var confirmation = await BuildDeactivateConfirmTextAsync(frame);
-        if (frame is FrameService { DisplayResolutionOptions.Enabled: true })
-            confirmation += "\n如已应用自定义分辨率，退出时会恢复原显示模式。";
+        var saved = await ReadDisplayFollowAsync(frame);
+        if (!await canContinue()) return;
+        // Stop is governed by live ownership, not by the saved choices. A bad/changed preference must not strand a lease.
+        confirmation += DisplayFollowNote(saved, starting: false);
         if (!await ConfirmAsync(root, "退出一键帧格模式？", confirmation))
         {
             return;
         }
 
-        if (!await EnsureReviewedAsync(root, frame.IsGpuSpoofInFrame)) return;
+        if (!await canContinue()) return;
+        if (!await EnsureReviewedAsync(root, frame.IsGpuSpoofInFrame, canContinue))
+        { if (LastIssue.Length == 0) ReportIssue("旧操作尚待核对，本次未退出。"); return; }
+        if (!await canContinue()) return;
 
         var result = await frame.DeactivateFrameModeAsync();
+        ReportResult("退出", result);
         if (!result.Success)
         {
             await ShowResultAsync(root, "退出失败", result, frame.IsGpuSpoofInFrame);
@@ -207,7 +284,7 @@ internal static class FrameModeFlow
         }
     }
 
-    private static async Task<bool> EnsureReviewedAsync(XamlRoot root, bool includesGpu)
+    private static async Task<bool> EnsureReviewedAsync(XamlRoot root, bool includesGpu, Func<Task<bool>> canContinue)
     {
         var blocker = FrameBackendReadiness.DescribeBlocker(includesGpu);
         if (blocker.Length == 0) return true;
@@ -223,7 +300,7 @@ internal static class FrameModeFlow
             PrimaryButtonText = "核对并处理旧记录", CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
         }.ShowWithBackendRecoveryAsync(hasReviewAction: true);
-        if (choice != ContentDialogResult.Primary) return false;
+        if (choice != ContentDialogResult.Primary || !await canContinue()) return false;
         await BackendReviewFlow.RunAsync(root, FrameBackendReadiness.RequiredModules(includesGpu));
         blocker = FrameBackendReadiness.DescribeBlocker(includesGpu);
         if (blocker.Length == 0) return true;
@@ -238,9 +315,9 @@ internal static class FrameModeFlow
         catch (Exception dialogError) { Log.Error("帧格失败提示无法显示", dialogError); }
     }
 
-    private static async Task<bool> ConfirmResolutionAsync(XamlRoot root, int width, int height, long deadline)
+    internal static async Task<bool> ConfirmResolutionAsync(XamlRoot root, int width, int height, long deadline, CancellationToken cancellation = default)
     {
-        if (root.Content is not FrameworkElement { IsLoaded: true } content || Stopwatch.GetTimestamp() >= deadline)
+        if (cancellation.IsCancellationRequested || root.Content is not FrameworkElement { IsLoaded: true } content || Stopwatch.GetTimestamp() >= deadline)
             return false;
 
         var countdown = new TextBlock { TextWrapping = TextWrapping.Wrap };
@@ -266,9 +343,10 @@ internal static class FrameModeFlow
         try
         {
             var confirmation = dialog.ShowAsync();
+            using var cancelClose = cancellation.Register(() => content.DispatcherQueue.TryEnqueue(() => dialog.Hide()));
             UpdateCountdown();
             timer.Start();
-            return await confirmation == ContentDialogResult.Primary;
+            return await confirmation == ContentDialogResult.Primary && !cancellation.IsCancellationRequested && Stopwatch.GetTimestamp() < deadline;
         }
         finally { timer.Stop(); }
     }

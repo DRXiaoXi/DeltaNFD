@@ -51,7 +51,12 @@ namespace DeltaNFD.Services
     }
     internal record DriveReport(char Letter, bool IsMechanical = false, bool IsGameDrive = false, bool IsSystemDrive = true, bool IsSolidState = true, string MediaLabel = "SSD");
     internal static class SystemInspectionCache
-    { internal static Task<List<DriveReport>> Drives() => Task.FromResult(new List<DriveReport> { new('C') }); }
+    {
+        internal static Task<List<DriveReport>> Drives() => Task.FromResult(new List<DriveReport> { new('C') });
+        internal static Task<PagefileInfo> Pagefile() => ServiceLocator.Pagefile.GetInfoAsync();
+        internal static Task<(int, int)> OtherBackups() => Task.FromResult((0, 0));
+        internal static Task<ulong?> InstalledMemory() => Task.FromResult<ulong?>(32UL << 30);
+    }
     internal static class OptimizationScan
     {
         internal static event Action? Changed { add {} remove {} }

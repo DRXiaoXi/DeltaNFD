@@ -6,21 +6,22 @@ namespace DeltaNFD.ViewModels;
 public partial class DashboardViewModel : ObservableObject
 {
     private readonly Microsoft.UI.Dispatching.DispatcherQueue? _dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
-    private readonly ISystemOptimizer _optimizer = ServiceLocator.SystemOptimizer;
+    // 首页状态展示不创建系统优化器；仅显式旧命令取得服务。
+    private ISystemOptimizer Optimizer => ServiceLocator.SystemOptimizer;
     /// <summary>帧格服务：供主界面「一键帧格模式」卡片直接绑定。</summary>
     public IFrameService Frame { get; } = ServiceLocator.Frame;
 
-    // ---- 优化检测（全量扫描系统优化项目，预读项目实际状态；结果顺延到系统优化页） ----
+    // 首页仅显示已发布的读数；展开或刷新首页都不启动系统优化检查。
     private bool isScanning;
     public bool IsScanning { get => isScanning; set => SetProperty(ref isScanning, value); }
-    private string scanProgressText = "正在检测…";
+    private string scanProgressText = "尚未检查。打开「系统优化」后才会读取项目和备份。";
     public string ScanProgressText { get => scanProgressText; set => SetProperty(ref scanProgressText, value); }
     private string scanCompletedText = "";
     public string ScanCompletedText { get => scanCompletedText; set => SetProperty(ref scanCompletedText, value); }
     // ---- 组件健康检测（与着色器 / ACE / 运行库服务的扫描结果同步） ----
-    private string shaderStatusText = "检测中…";
+    private string shaderStatusText = "尚未检测";
     public string ShaderStatusText { get => shaderStatusText; set => SetProperty(ref shaderStatusText, value); }
-    private DashboardHealthState shaderHealthState = DashboardHealthState.Checking;
+    private DashboardHealthState shaderHealthState = DashboardHealthState.Information;
     public DashboardHealthState ShaderHealthState
     {
         get => shaderHealthState;
@@ -49,18 +50,18 @@ public partial class DashboardViewModel : ObservableObject
         }
     }
     public string ShaderActionText => ShaderCacheNeedsAttention ? "缓存修复与预热" : "去处理";
-    private bool shaderActionAllowed = true;
+    private bool shaderActionAllowed;
     public bool ShaderActionAllowed
     {
         get => shaderActionAllowed;
         set { if (SetProperty(ref shaderActionAllowed, value)) OnPropertyChanged(nameof(ShaderActionVisible)); }
     }
-    public bool ShaderActionVisible => ShaderActionAllowed && (ShaderHealthState is DashboardHealthState.Warning
-        or DashboardHealthState.Abnormal or DashboardHealthState.Failed or DashboardHealthState.Disabled);
+    public bool ShaderActionVisible => CanUseCurrentHealthActions && !_healthCustomTarget && ShaderActionAllowed
+        && (ShaderHealthState is DashboardHealthState.Warning or DashboardHealthState.Abnormal or DashboardHealthState.Failed or DashboardHealthState.Disabled);
 
-    private string aceStatusText = "检测中…";
+    private string aceStatusText = "尚未检测";
     public string AceStatusText { get => aceStatusText; set => SetProperty(ref aceStatusText, value); }
-    private DashboardHealthState aceHealthState = DashboardHealthState.Checking;
+    private DashboardHealthState aceHealthState = DashboardHealthState.Information;
     public DashboardHealthState AceHealthState
     {
         get => aceHealthState;
@@ -74,9 +75,9 @@ public partial class DashboardViewModel : ObservableObject
         }
     }
     partial void OnAceHealthStateChanged(DashboardHealthState value);
-    private string runtimeStatusText = "检测中…";
+    private string runtimeStatusText = "";
     public string RuntimeStatusText { get => runtimeStatusText; set => SetProperty(ref runtimeStatusText, value); }
-    private DashboardHealthState runtimeHealthState = DashboardHealthState.Normal;
+    private DashboardHealthState runtimeHealthState = DashboardHealthState.Information;
     public DashboardHealthState RuntimeHealthState
     {
         get => runtimeHealthState;
@@ -118,14 +119,31 @@ public partial class DashboardViewModel : ObservableObject
         }
     }
     partial void OnIsHealthScanningChanged(bool value);
-    public bool CanRefreshHealth => !IsHealthScanning && Services.Backends.PageBackendSessions.Manager.DeltaRunning == false;
+    public bool CanRefreshHealth => HealthRefreshAvailable;
     public bool RuntimeUiEnabled => ReleaseFeatures.RuntimeUiEnabled;
     public bool IsLimitedTestBuild => !RuntimeUiEnabled;
-    public bool RuntimeAlertVisible => RuntimeUiEnabled && RuntimeHealthState == DashboardHealthState.Warning;
+    public bool RuntimeAlertVisible => RuntimeUiEnabled && HealthTargetMatches && RuntimeHealthState == DashboardHealthState.Warning;
     public string RuntimeActionText => "查看运行库";
-    public string HealthSummary => Services.Backends.PageBackendSessions.Manager.DeltaRunning != false
-        ? DashboardMemoryHealth.PausedSummary(MemoryHealthState, HealthPauseReason)
-        : DashboardHealthPresentation.Summary(IsHealthScanning, ShaderHealthState, AceHealthState, RuntimeAlertVisible ? RuntimeHealthState : DashboardHealthState.Normal, MemoryHealthState);
+    public string HealthSummary
+    {
+        get
+        {
+            if (Services.Backends.PageBackendSessions.Manager.DeltaRunning != false)
+                return DashboardMemoryHealth.PausedSummary(MemoryHealthState, HealthPauseReason);
+            if (_healthStep == PlayerDeskCheckStep.WaitingForReader)
+                return DashboardMemoryHealth.PausedSummary(MemoryHealthState, "组件将在上一轮读取结束后检测。");
+            if (!IsHealthScanning && (!_healthCheckedAt.HasValue || !HealthTargetMatches))
+                return DashboardMemoryHealth.PausedSummary(MemoryHealthState, _healthCustomTarget && !RuntimeUiEnabled
+                    ? "当前目标没有适用的组件检测。" : "当前目标尚无组件检测记录。");
+            // A missing/failed runtime read is not a low-version alert or a normal finding.
+            if (RuntimeAlertVisible)
+                return DashboardHealthPresentation.Summary(IsHealthScanning, ShaderHealthState, AceHealthState, RuntimeHealthState, MemoryHealthState);
+            if (!IsHealthScanning && ShaderHealthState == DashboardHealthState.Normal && AceHealthState == DashboardHealthState.Normal
+                && MemoryHealthState == DashboardHealthState.Normal && RuntimeHealthState != DashboardHealthState.Normal)
+                return "着色器、ACE 与内存未见异常";
+            return DashboardHealthPresentation.Summary(IsHealthScanning, ShaderHealthState, AceHealthState, MemoryHealthState);
+        }
+    }
 
     private string targetName = "三角洲";
     public string TargetName { get => targetName; set => SetProperty(ref targetName, value); }
@@ -135,25 +153,20 @@ public partial class DashboardViewModel : ObservableObject
     public string TargetPathText { get => targetPathText; set => SetProperty(ref targetPathText, value); }
     private string lastHealthCheckText = "尚未检测";
     public string LastHealthCheckText { get => lastHealthCheckText; set => SetProperty(ref lastHealthCheckText, value); }
-    private bool _displayedCustomTarget;
     public void RefreshTargetDisplay()
     {
         var target = ServiceLocator.GameTarget.Current;
+        SetHealthTarget(target.Generation, target.IsCustom, static () => ServiceLocator.GameTarget.Current.Generation);
+        if (ServiceLocator.GameTarget.Current.Generation != target.Generation) return;
         TargetName = target.DisplayName;
         TargetModeText = target.IsCustom ? "自定义目标" : "三角洲模式";
         TargetPathText = target.IsCustom ? target.ExecutablePath : "三角洲默认主进程";
-        if (target.IsCustom)
-        {
-            ShaderHealthState = AceHealthState = DashboardHealthState.NotApplicable;
-            ShaderStatusText = AceStatusText = GameTargetService.DeltaOnlyMessage;
-        }
-        else if (_displayedCustomTarget)
-        {
-            ShaderHealthState = AceHealthState = DashboardHealthState.Information;
-            ShaderStatusText = AceStatusText = "目标已变化，等待重新检测。";
-        }
+    }
 
-        _displayedCustomTarget = target.IsCustom;
+    partial void NotifyHealthActionVisibility()
+    {
+        OnPropertyChanged(nameof(ShaderActionVisible));
+        OnPropertyChanged(nameof(RuntimeAlertVisible));
     }
 
     partial void OnShaderHealthStateChanged(DashboardHealthState value)
@@ -161,13 +174,19 @@ public partial class DashboardViewModel : ObservableObject
         if (value is DashboardHealthState.Checking or DashboardHealthState.Disabled) ShaderActionAllowed = true;
         OnPropertyChanged(nameof(ShaderActionVisible));
         OnPropertyChanged(nameof(HealthSummary));
+        UpdateDeskPresentation();
     }
-    partial void OnAceHealthStateChanged(DashboardHealthState value) => OnPropertyChanged(nameof(HealthSummary));
+    partial void OnAceHealthStateChanged(DashboardHealthState value)
+    {
+        OnPropertyChanged(nameof(HealthSummary));
+        UpdateDeskPresentation();
+    }
     partial void OnRuntimeHealthStateChanged(DashboardHealthState value)
     {
         OnPropertyChanged(nameof(RuntimeAlertVisible));
         OnPropertyChanged(nameof(HealthSummary));
         OnPropertyChanged(nameof(RuntimeActionText));
+        UpdateDeskPresentation();
     }
     partial void OnRuntimePolicyBlockedChanged(bool value) => OnPropertyChanged(nameof(RuntimeActionText));
 
@@ -175,7 +194,7 @@ public partial class DashboardViewModel : ObservableObject
     {
         // Retired preference cannot suppress the new minimum-version reminder.
         if (RuntimeHealthState is DashboardHealthState.Disabled or DashboardHealthState.Checking)
-            RuntimeHealthState = DashboardHealthState.Normal;
+            RuntimeHealthState = DashboardHealthState.Information;
     }
 
     partial void OnIsHealthScanningChanged(bool value)
@@ -200,22 +219,20 @@ public partial class DashboardViewModel : ObservableObject
         _ = InitializeAsync();
     }
 
-    /// <summary>
-     
-    /// 启动（或续接）优化全量扫描：主页展示优化项目状态，扫描缓存顺延到系统优化页（HANDOFF §25）。
-     
-    /// 订阅静态扫描事件；VM 随页面重建，Detach 由页面 Unloaded 调用防泄漏。
-     
-    /// </summary>
-    public void StartOptimizationScan()
+    private bool _showOptimizationStatus;
+    public void AttachOptimizationStatus()
     {
+        _showOptimizationStatus = true;
         OptimizationScan.Changed -= OnScanChanged;
         OptimizationScan.Changed += OnScanChanged;
-        OnScanChanged();
-        _ = OptimizationScan.RunIfNotScannedAsync();
+        OnScanChanged(); // 只读内存中的展示快照，包括从未检查的状态。
     }
 
-    public void DetachScanListener() => OptimizationScan.Changed -= OnScanChanged;
+    public void DetachOptimizationStatus()
+    {
+        _showOptimizationStatus = false;
+        OptimizationScan.Changed -= OnScanChanged;
+    }
     private void OnScanChanged()
     {
         if (_dispatcher is not null && !_dispatcher.HasThreadAccess)
@@ -224,15 +241,23 @@ public partial class DashboardViewModel : ObservableObject
             return;
         }
 
-        IsScanning = OptimizationScan.IsScanning;
-        ScanProgressText = OptimizationScan.ProgressText + (OptimizationScan.Error.Length > 0 ? "；" + OptimizationScan.Error : "");
-        ScanCompletedText = OptimizationScan.CompletedTime is null ? "" : $"最近预读 {OptimizationScan.CompletedTime:HH:mm:ss}";
+        if (!_showOptimizationStatus) return;
+        var state = OptimizationScan.Snapshot;
+        IsScanning = state.Phase == OptimizationLoadPhase.Loading;
+        ScanProgressText = state.Phase switch
+        {
+            OptimizationLoadPhase.Failed => "系统优化检查未完成。进入系统优化可查看原因并重试。",
+            OptimizationLoadPhase.Ready when !state.FreshAt(DateTimeOffset.UtcNow) => "上次检查已过期。进入系统优化后重新读取。",
+            _ => state.Message,
+        };
+        ScanCompletedText = state.CompletedAt is { } completed ? $"最近检查 {completed.LocalDateTime:HH:mm:ss}" : "";
     }
 
     private Task InitializeAsync() => Task.CompletedTask;
     private async Task LoadShaderHealthAsync(int generation)
     {
-        if (ServiceLocator.GameTarget.IsCustom)
+        if (!CanApplyHealth(generation)) return;
+        if (_healthCustomTarget)
         {
             ShaderHealthState = DashboardHealthState.NotApplicable;
             ShaderStatusText = GameTargetService.DeltaOnlyMessage;
@@ -250,7 +275,8 @@ public partial class DashboardViewModel : ObservableObject
 
     private async Task LoadAceHealthAsync(int generation)
     {
-        if (ServiceLocator.GameTarget.IsCustom)
+        if (!CanApplyHealth(generation)) return;
+        if (_healthCustomTarget)
         {
             AceHealthState = DashboardHealthState.NotApplicable;
             AceStatusText = GameTargetService.DeltaOnlyMessage;
@@ -261,15 +287,19 @@ public partial class DashboardViewModel : ObservableObject
         var scan = await ServiceLocator.Ace.ScanAsync();
         if (!CanApplyHealth(generation))
             return;
-        var core = await ServiceLocator.Ace.CheckCoreFilesAsync();
-        if (!CanApplyHealth(generation))
-            return;
-        // 必须先判"已暂停"：三角洲运行中时后端跳过检测（未读取任何 ACE 信息），
-        // 空的 Services/Paths 若照常往下走会被误读成"本机很干净"。
-        if (scan.BlockedByGame || core.Level == AceCoreCheckLevel.Blocked)
+        // A positive observation from either existing read takes the same pause/rollback path as the heartbeat.
+        if (scan.BlockedByGame)
         {
-            AceHealthState = DashboardHealthState.NotApplicable;
-            AceStatusText = "三角洲进程运行中，已暂停 ACE 检测（未读取 ACE 组件）；退出游戏后重新检测。";
+            Services.Backends.PageBackendSessions.Manager.ObserveDelta(true);
+            return;
+        }
+        SetHealthStep(generation, PlayerDeskCheckStep.AceCore);
+        if (!CanApplyHealth(generation)) return;
+        var core = await ServiceLocator.Ace.CheckCoreFilesAsync();
+        if (!CanApplyHealth(generation)) return;
+        if (core.Level == AceCoreCheckLevel.Blocked)
+        {
+            Services.Backends.PageBackendSessions.Manager.ObserveDelta(true);
             return;
         }
 
@@ -294,6 +324,12 @@ public partial class DashboardViewModel : ObservableObject
             return;
         }
 
+        if (core.Level is not (AceCoreCheckLevel.None or AceCoreCheckLevel.Normal))
+        {
+            AceHealthState = DashboardHealthState.Information;
+            AceStatusText = "ACE 数量检测返回了未识别的状态，结果待确认。";
+            return;
+        }
         AceHealthState = DashboardHealthState.Normal;
         var runningAceProcesses = scan.RunningProcesses.Except(scan.BlockingProcesses, StringComparer.OrdinalIgnoreCase).ToList();
         if (!scan.AnythingFound && runningAceProcesses.Count == 0 && core.Games.Count == 0 && core.SysCount == 0)
@@ -309,12 +345,12 @@ public partial class DashboardViewModel : ObservableObject
 
     private async Task LoadRuntimeHealthAsync(int generation)
     {
+        if (!CanApplyHealth(generation)) return;
         var versions = await DeltaNFD.Inspection.RuntimeVersionInspection.ReadAsync();
         if (!CanApplyHealth(generation)) return;
-        RuntimeHealthState = versions.RequiresUpdate ? DashboardHealthState.Warning : DashboardHealthState.Normal;
-        RuntimeStatusText = versions.RequiresUpdate
-            ? "C++ 运行库低于 14.44：" + versions.OlderVersions + "；可在运行库页选择 14.44 / 14.52 基线。"
-            : "";
+        var notice = PlayerDeskHealthPresentation.RuntimeNotice(versions);
+        RuntimeStatusText = notice.Text;
+        RuntimeHealthState = notice.State;
         if (versions.Issues.Count > 0) Log.Warn("运行库版本读取：" + string.Join("；", versions.Issues));
     }
 
@@ -331,9 +367,9 @@ public partial class DashboardViewModel : ObservableObject
         var progress = new Progress<string>(s =>
         {
             OptimizeStatusText = s;
-            OptimizeProgress = Math.Min(100, OptimizeProgress + 100.0 / _optimizer.FullOptimizeStepCount);
+            OptimizeProgress = Math.Min(100, OptimizeProgress + 100.0 / Optimizer.FullOptimizeStepCount);
         });
-        await _optimizer.RunFullOptimizeAsync(progress);
+        await Optimizer.RunFullOptimizeAsync(progress);
         OptimizeProgress = 100;
         OptimizeStatusText = "优化完成";
         IsOptimizing = false;

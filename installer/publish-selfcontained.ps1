@@ -73,6 +73,9 @@ $required = @(
     "Backends/DeltaNFD.FileUpdater.exe",
     "Backends/DeltaNFD.UpdateCore.dll",
     "Tools/DeploymentControl.ps1",
+    "Tools/DirectXMediaImport.exe",
+    "Tools/directx-payload-manifest.json",
+    "Tools/DirectXMediaImport.md",
     "Assets/UpdateConfig.json",
     "Assets/Vc14Baseline14.44/vc_redist.x64.exe",
     "Assets/Vc14Baseline14.44/vc_redist.x86.exe",
@@ -132,13 +135,10 @@ foreach ($catalogInfo in $fileRepairCatalogs) {
         }
     }
 }
-$directXCatalog = Get-Content -LiteralPath (Join-Path $repo 'src/DeltaNFD.Execution/Execution/NonCppRuntime.catalog.json') -Raw | ConvertFrom-Json
-foreach ($entry in @($directXCatalog.Files | Where-Object { -not $_.OsManaged })) {
-    $path = Join-Path $out ('Assets/DirectXRepair/' + $entry.RelativePath)
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -ne $entry.Length -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $entry.Sha256) {
-        throw ('DirectX source missing/hash mismatch: ' + $entry.RelativePath)
-    }
-}
+python (Join-Path $repo 'tools/check-directx-media.py') --repo $repo --layout $out
+if ($LASTEXITCODE -ne 0) { throw 'DirectX local-importer/no-redistribution layout check failed.' }
+$dxImport = 'Tools/DirectXMediaImport.exe'
+if ((Get-FileHash -LiteralPath (Join-Path $out $dxImport) -Algorithm SHA256).Hash -ne (Get-FileHash -LiteralPath (Join-Path $buildOut $dxImport) -Algorithm SHA256).Hash) { throw 'Standalone DirectX importer differs from the verified build output.' }
 if ($officialCatalog.Count -ne 10) { throw 'Expected ten Microsoft C++ originals' }
 foreach ($officialPackage in $officialCatalog) {
     foreach ($officialFile in $officialPackage.Files) {

@@ -10,7 +10,7 @@ internal static class Program
     {
         if (args is [FrameDisplaySession.Argument])
         {
-            Environment.ExitCode = new FrameDisplaySession(new FrameDisplayMode())
+            Environment.ExitCode = new FrameDisplaySession(DisplayTools.RecordedDisplay.Create())
                 .RunAsync(Console.In, Console.Out).GetAwaiter().GetResult();
             return;
         }

@@ -1,6 +1,5 @@
 using CommunityToolkit.Mvvm.ComponentModel;
 using DeltaNFD.Services;
-using Microsoft.UI.Xaml;
 
 namespace DeltaNFD.ViewModels;
 
@@ -9,38 +8,53 @@ public partial class SettingsViewModel : ObservableObject
     private readonly IAppControlService _appControl = ServiceLocator.AppControl;
 
     private int selectedThemeIndex;
+    private int selectedMaterialIndex;
+    private bool backgroundImageEnabled;
+
+    // Only the explicit editor-intent handlers use these setters. A snapshot is presented read-only below.
     public int SelectedThemeIndex
     {
         get => selectedThemeIndex;
         set
         {
-            if (EqualityComparer<int>.Default.Equals(selectedThemeIndex, value)) return;
-            OnPropertyChanging(nameof(SelectedThemeIndex));
-            selectedThemeIndex = value;
-            OnSelectedThemeIndexChanged(value);
-            OnPropertyChanged(nameof(SelectedThemeIndex));
+            if (value is < 0 or > 2 || value == selectedThemeIndex) return;
+            AppSettingsStore.UpdateRequired(s => s.AppThemeIndex = value);
+            SetProperty(ref selectedThemeIndex, value);
+            App.RefreshDeskAppearance();
         }
     }
-    partial void OnSelectedThemeIndexChanged(int value);
 
-    /// <summary>背景图片模式（false = Mica 云母背景 + 界面锁定深色主题）。</summary>
-    private bool backgroundImageEnabled = true;
+    public int SelectedMaterialIndex
+    {
+        get => selectedMaterialIndex;
+        set
+        {
+            if (value is < 0 or > 2 || value == selectedMaterialIndex) return;
+            AppSettingsStore.UpdateRequired(s => s.DeskMaterialIndex = value);
+            SetProperty(ref selectedMaterialIndex, value);
+            App.RefreshDeskAppearance();
+        }
+    }
+
     public bool BackgroundImageEnabled
     {
         get => backgroundImageEnabled;
         set
         {
-            if (EqualityComparer<bool>.Default.Equals(backgroundImageEnabled, value)) return;
-            OnPropertyChanging(nameof(BackgroundImageEnabled));
-            backgroundImageEnabled = value;
-            OnBackgroundImageEnabledChanged(value);
-            OnPropertyChanged(nameof(BackgroundImageEnabled));
+            if (value == backgroundImageEnabled) return;
+            BackgroundManager.SetBackgroundImageEnabled(value);
+            SetProperty(ref backgroundImageEnabled, value);
         }
     }
-    partial void OnBackgroundImageEnabledChanged(bool value);
 
-    /// <summary>明暗主题下拉是否可选：背景图片模式开启时锁定深色，禁止选择。</summary>
-    public bool ThemeSelectionEnabled => !BackgroundImageEnabled;
+    // Restore only the presentation fields: opening or revisiting settings must not write the file,
+    // especially for an older profile with an image and a saved light/system preference.
+    internal void ReadAppearancePreferences(AppSettings settings)
+    {
+        SetProperty(ref selectedThemeIndex, settings.AppThemeIndex is >= 0 and <= 2 ? settings.AppThemeIndex : 2, nameof(SelectedThemeIndex));
+        SetProperty(ref selectedMaterialIndex, settings.DeskMaterialIndex is >= 0 and <= 2 ? settings.DeskMaterialIndex : 0, nameof(SelectedMaterialIndex));
+        SetProperty(ref backgroundImageEnabled, settings.BackgroundImageEnabled, nameof(BackgroundImageEnabled));
+    }
 
     private bool autoStart;
     public bool AutoStart
@@ -129,17 +143,10 @@ public partial class SettingsViewModel : ObservableObject
     public SettingsViewModel()
     {
         var settings = AppSettingsStore.Read();
-        BackgroundImageEnabled = settings.BackgroundImageEnabled;
+        ReadAppearancePreferences(settings);
         _suppressSilentStartupChanged = true;
         SilentStartup = settings.SilentStartupEnabled;
         _suppressSilentStartupChanged = false;
-
-        // 初始化时不重复应用主题：先挂起变更再赋初值（从设置文件恢复；
-        // 背景图片模式开启时显示为深色但不动用户保存的明暗偏好）
-        _suppressThemeChanged = true;
-        SelectedThemeIndex = BackgroundImageEnabled ? 1 : Math.Clamp(settings.AppThemeIndex, 0, 2);
-        _sharedThemeIndex = SelectedThemeIndex;
-        _suppressThemeChanged = false;
 
         // 异步读取真实状态（自启任务 / 设置文件）
         _ = InitializeAsync();
@@ -161,52 +168,6 @@ public partial class SettingsViewModel : ObservableObject
         }
         catch (Exception ex) { GeneralStatusText = "读取自启动状态失败：" + ex.Message; }
         finally { AutoStartBusy = false; }
-    }
-
-    private static int _sharedThemeIndex;
-
-    private bool _suppressThemeChanged;
-
-    partial void OnBackgroundImageEnabledChanged(bool value)
-    {
-        BackgroundManager.SetBackgroundImageEnabled(value);
-        OnPropertyChanged(nameof(ThemeSelectionEnabled));
-
-        // 背景图片模式开启 → 界面锁定深色（不覆盖用户保存的明暗偏好）；
-        // 关闭 → 恢复用户保存的明暗主题
-        _suppressThemeChanged = true;
-        SelectedThemeIndex = value ? 1 : Math.Clamp(AppSettingsStore.Read().AppThemeIndex, 0, 2);
-        _suppressThemeChanged = false;
-        _sharedThemeIndex = SelectedThemeIndex;
-        App.SetAppTheme(value ? ElementTheme.Dark : SelectedThemeIndex switch
-        {
-            0 => ElementTheme.Light,
-            1 => ElementTheme.Dark,
-            _ => ElementTheme.Default,
-        });
-    }
-
-    partial void OnSelectedThemeIndexChanged(int value)
-    {
-        if (_suppressThemeChanged)
-        {
-            return;
-        }
-
-        _sharedThemeIndex = value;
-
-        // 背景图片模式开启时主题被锁定为深色：不持久化锁定值，保留用户偏好
-        if (!BackgroundImageEnabled)
-        {
-            AppSettingsStore.Update(s => s.AppThemeIndex = value);
-        }
-
-        App.SetAppTheme(value switch
-        {
-            0 => ElementTheme.Light,
-            1 => ElementTheme.Dark,
-            _ => ElementTheme.Default,
-        });
     }
 
     partial void OnAutoStartChanged(bool value)

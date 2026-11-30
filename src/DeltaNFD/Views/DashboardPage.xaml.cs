@@ -1,9 +1,11 @@
 using DeltaNFD.ViewModels;
 using DeltaNFD.Services;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
+using Windows.UI;
 
 namespace DeltaNFD.Views;
 
@@ -19,11 +21,63 @@ public sealed partial class DashboardPage : Page
         NavigationCacheMode = NavigationCacheMode.Required;
         Loaded += Page_Loaded;
         Unloaded += Page_Unloaded;
-        ActualThemeChanged += (_, _) => Bindings.Update();
     }
 
     private bool _attached;
     private int _timerGeneration;
+    private bool _manualRefreshPending;
+    private MainWindow? _deskWindow;
+
+    private void DashboardLayoutRoot_SizeChanged(object sender, SizeChangedEventArgs e) => UpdateDeskLayout(e.NewSize.Width);
+
+    private void UpdateDeskLayout(double pageWidth)
+    {
+        if (pageWidth <= 0) return;
+        // Account for the navigation pane (including compact/overlay mode) and the effective DPI.
+        VisualStateManager.GoToState(this, pageWidth >= 880 ? "Wide" : "Compact", false);
+        VisualStateManager.GoToState(this, pageWidth >= 620 ? "RoomyHeader" : pageWidth >= 430 ? "IllustratedHeader" : "NarrowHeader", false);
+    }
+
+    // The image fades to the actual hero surface. A theme replaces the brush; an accent edit mutates
+    // its Color in place. Observe both local properties instead of taking a snapshot or reloading the page.
+    private SolidColorBrush? _heroTone;
+    private long _heroPlateToken, _heroToneToken;
+
+    private void AttachArtworkTone()
+    {
+        _heroPlateToken = HeroPlate.RegisterPropertyChangedCallback(Panel.BackgroundProperty, (_, _) => FollowArtworkTone());
+        FollowArtworkTone();
+    }
+
+    private void FollowArtworkTone()
+    {
+        var next = HeroPlate.Background as SolidColorBrush;
+        if (!ReferenceEquals(next, _heroTone))
+        {
+            if (_heroTone is not null) _heroTone.UnregisterPropertyChangedCallback(SolidColorBrush.ColorProperty, _heroToneToken);
+            _heroTone = next;
+            if (next is not null)
+                _heroToneToken = next.RegisterPropertyChangedCallback(SolidColorBrush.ColorProperty, (_, _) => PaintArtworkFeather());
+        }
+        PaintArtworkFeather();
+    }
+
+    private void PaintArtworkFeather()
+    {
+        if (_heroTone is not { } tone) return;
+        var c = tone.Color;
+        ArtworkFeather.GradientStops[0].Color = c;
+        ArtworkFeather.GradientStops[1].Color = Color.FromArgb(126, c.R, c.G, c.B);
+        ArtworkFeather.GradientStops[2].Color = Color.FromArgb(0, c.R, c.G, c.B);
+    }
+
+    private void DetachArtworkTone()
+    {
+        HeroPlate.UnregisterPropertyChangedCallback(Panel.BackgroundProperty, _heroPlateToken);
+        if (_heroTone is not null) _heroTone.UnregisterPropertyChangedCallback(SolidColorBrush.ColorProperty, _heroToneToken);
+        _heroTone = null;
+    }
+
     private async Task RefreshTimerAsync(bool force = false)
     {
         var generation = _timerGeneration;
@@ -43,11 +97,20 @@ public sealed partial class DashboardPage : Page
             TimerWarning.IsOpen = true; TimerWarning.Title = "计时器检测未完成"; TimerWarning.Message = ex.Message; TimerWarning.Severity = InfoBarSeverity.Warning;
         }
     }
-    private void TimerRecovery_Click(object sender, RoutedEventArgs e) => Frame.Navigate(typeof(TimerRecoveryPage));
+    private void TimerRecovery_Click(object sender, RoutedEventArgs e)
+    {
+        if (CanOpen("system")) Frame.Navigate(typeof(TimerRecoveryPage));
+    }
+
     private void Page_Loaded(object sender, RoutedEventArgs e)
     {
         if (_attached) return;
         _attached = true; _timerGeneration++;
+        AttachArtworkTone();
+        _deskWindow = App.MainWindow;
+        if (_deskWindow is not null) _deskWindow.PlayerDeskAvailabilityChanged += OnDeskAvailabilityChanged;
+        UpdateDeskLayout(DashboardLayoutRoot.ActualWidth);
+        UpdateDeskAvailability();
         _ = RefreshTimerAsync();
         _ = RefreshLowMemoryAsync(true);
         ServiceLocator.GameTarget.Changed += OnTargetChanged;
@@ -55,14 +118,18 @@ public sealed partial class DashboardPage : Page
         ViewModel.RefreshRuntimeDetectionPreference();
         ViewModel.AttachHealth();
         ViewModel.AttachMemoryHealth();
-        ViewModel.StartOptimizationScan();
+        ViewModel.AttachOptimizationStatus();
     }
 
     private void Page_Unloaded(object sender, RoutedEventArgs e)
     {
+        if (_attached) DetachArtworkTone();
         _attached = false; _timerGeneration++;
+        _manualRefreshPending = false;
+        if (_deskWindow is not null) _deskWindow.PlayerDeskAvailabilityChanged -= OnDeskAvailabilityChanged;
+        _deskWindow = null;
         ServiceLocator.GameTarget.Changed -= OnTargetChanged;
-        ViewModel.DetachScanListener();
+        ViewModel.DetachOptimizationStatus();
         ViewModel.DetachHealth();
         ViewModel.DetachMemoryHealth();
     }
@@ -70,100 +137,124 @@ public sealed partial class DashboardPage : Page
     private void OnTargetChanged(GameTarget target) => DispatcherQueue.TryEnqueue(() =>
     { if (_attached) ViewModel.RefreshTargetDisplay(); });
 
-    public string StateLabel(DashboardHealthState state) => DashboardHealthPresentation.Label(state);
+    public string TargetCaption(string mode) => $"当前游戏 · {mode}";
+    public string TargetButtonLabel(string name) => $"当前游戏：{name}。打开游戏目标设置";
+    public string HeroStatusLine(string game, bool frameEnabled, string stamp) =>
+        $"{game}   ·   帧格{(frameEnabled ? "已开启" : "未开启")}   ·   {stamp}";
+
+    public string StateLabel(DashboardHealthState state) => state switch
+    {
+        DashboardHealthState.Normal => "无需处理",
+        DashboardHealthState.Information => "待确认",
+        _ => DashboardHealthPresentation.Label(state),
+    };
+
+    public string RuntimeBadge(bool current) => current ? "版本偏低" : "上次提醒";
+    public string ShaderAdviceTitle(bool checkCache) => checkCache ? "核对着色器缓存设置" : "查看着色器检测详情";
+    public Visibility SuggestionVisibility(bool suggested, bool current) =>
+        suggested && current ? Visibility.Visible : Visibility.Collapsed;
 
     private async void RefreshHealthButton_Click(object sender, RoutedEventArgs e)
     {
-        await RefreshTimerAsync(true);
-        await RefreshLowMemoryAsync(true);
-        await ViewModel.RefreshHealthAsync();
-    }
-
-    /// <summary>主页状态颜色：检查中/不适用为灰色，信息为蓝色，提醒为黄色，异常/失败为红色。</summary>
-    public Brush StatusBrush(DashboardHealthState state)
-    {
-        if (new Windows.UI.ViewManagement.AccessibilitySettings().HighContrast)
-            return new SolidColorBrush(new Windows.UI.ViewManagement.UISettings().GetColorValue(Windows.UI.ViewManagement.UIColorType.Foreground));
-        var light = ActualTheme == ElementTheme.Light;
-        var color = state switch
+        if (!_attached || _manualRefreshPending || !ViewModel.CanRefreshHealth || _deskWindow?.StartupGameDirectoryCheckCompleted != true) return;
+        var generation = _timerGeneration;
+        _manualRefreshPending = true;
+        try
         {
-            DashboardHealthState.Normal => light ? (22, 114, 69) : (112, 218, 157),
-            DashboardHealthState.Information => light ? (21, 101, 170) : (126, 192, 255),
-            DashboardHealthState.Warning => light ? (138, 91, 0) : (246, 200, 95),
-            DashboardHealthState.Abnormal or DashboardHealthState.Failed => light ? (169, 35, 35) : (255, 146, 146),
-            _ => light ? (82, 96, 107) : (183, 189, 197),
-        };
-        return new SolidColorBrush(Windows.UI.Color.FromArgb(255, (byte)color.Item1, (byte)color.Item2, (byte)color.Item3));
+            await Task.WhenAll(ViewModel.RefreshHealthAsync(), RefreshTimerAsync(true), RefreshLowMemoryAsync(true));
+        }
+        finally
+        {
+            if (generation == _timerGeneration) _manualRefreshPending = false;
+        }
     }
 
-    public Windows.UI.Text.FontWeight WeightFor(DashboardHealthState state) =>
-        state is DashboardHealthState.Warning or DashboardHealthState.Abnormal or DashboardHealthState.Failed
-            ? Microsoft.UI.Text.FontWeights.Bold
-            : Microsoft.UI.Text.FontWeights.Normal;
+    // Keep ThemeResource setters on the element: switching to a contrast theme recolors even a cached badge.
+    // No process-wide WinRT settings event is required to load a desktop page.
+    public Style MemoryBadgeStyle(DashboardHealthState state) => ComponentBadgeStyle(state, true);
+    public Style ComponentBadgeStyle(DashboardHealthState state, bool current)
+    {
+        var key = current ? state switch
+        {
+            DashboardHealthState.Normal => "DeskNormalBadge",
+            DashboardHealthState.Information => "DeskInformationBadge",
+            DashboardHealthState.Warning => "DeskWarningBadge",
+            DashboardHealthState.Abnormal or DashboardHealthState.Failed => "DeskErrorBadge",
+            _ => "DeskBadgeText",
+        } : "DeskBadgeText";
+        return (Style)Resources[key];
+    }
 
-    public Visibility ActionVisibility(DashboardHealthState state) =>
-        state is DashboardHealthState.Warning or DashboardHealthState.Abnormal or DashboardHealthState.Failed or DashboardHealthState.Disabled
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+    public Visibility CurrentActionVisibility(DashboardHealthState state, bool current) =>
+        SuggestionVisibility(state is DashboardHealthState.Warning or DashboardHealthState.Abnormal
+            or DashboardHealthState.Failed or DashboardHealthState.Disabled, current);
 
-    /// <summary>缓存大小问题直达隐藏处理页；其他着色器问题仍进入维护页。</summary>
+    private (bool Enabled, string Reason) Availability(string tag) =>
+        _attached && _deskWindow is { } window ? window.GetPlayerDeskAvailability(tag) : (false, "工作台尚未准备好");
+
+    private bool CanOpen(string tag) => Availability(tag).Enabled;
+
+    private void OnDeskAvailabilityChanged()
+    {
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(() => { if (_attached) UpdateDeskAvailability(); });
+            return;
+        }
+        if (_attached) UpdateDeskAvailability();
+    }
+
+    private void UpdateDeskAvailability()
+    {
+        var frame = Availability("frame");
+        var rtss = Availability("rtss");
+        var shader = Availability("shader");
+        static void ShowRoute(Control control, (bool Enabled, string Reason) route, string description, TextBlock? detail = null)
+        {
+            var help = string.IsNullOrWhiteSpace(route.Reason) ? description : route.Reason;
+            control.IsEnabled = route.Enabled;
+            AutomationProperties.SetHelpText(control, help);
+            if (detail is not null) detail.Text = help;
+        }
+        ShowRoute(FrameToolButton, frame, "选择随游戏运行的功能", FrameToolDetail);
+        ShowRoute(RtssToolButton, rtss, "调整三角洲的 RTSS 锁帧设置", RtssToolDetail);
+        ShowRoute(ShaderToolButton, shader, "查看着色器缓存和预热指引", ShaderToolDetail);
+        ShowRoute(MemoryAdviceButton, frame, "查看自动内存回收与帧格配置");
+        ShowRoute(ShaderAdviceButton, shader, "查看本次检测的建议");
+        ShowRoute(AceActionButton, Availability("ace"), "查看游戏组件详情");
+        ShowRoute(RuntimeActionButton, Availability("runtime"), "查看运行库版本");
+    }
+
+    /// <summary>用本轮建议及当前入口权限双重核对，再进入缓存详情或维护页。</summary>
     private void ShaderAction_Click(object sender, RoutedEventArgs e)
     {
+        if (!ViewModel.CanUseCurrentHealthActions || !ViewModel.ShaderActionVisible || !CanOpen("shader")) return;
         if (ViewModel.ShaderCacheNeedsAttention)
             Frame.Navigate(typeof(ShaderRecoveryPage), "dashboard");
         else
             App.MainWindow?.NavigateByTag("shader");
     }
 
-    /// <summary>异常项「去处理」：按按钮 Tag 跳转到对应功能页。</summary>
+    private void ComponentLink_Click(object sender, RoutedEventArgs e)
+    {
+        if (!ViewModel.CanUseCurrentHealthActions || sender is not Button { Tag: string tag }) return;
+        var stillSuggested = tag switch
+        {
+            "ace" => CurrentActionVisibility(ViewModel.AceHealthState, true) == Visibility.Visible,
+            "runtime" => ViewModel.RuntimeAlertVisible,
+            _ => false,
+        };
+        if (stillSuggested && CanOpen(tag)) App.MainWindow?.NavigateByTag(tag);
+    }
+
     private void JumpButton_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is Button { Tag: string tag })
-        {
-            App.MainWindow?.NavigateByTag(tag);
-        }
+        if (sender is Button { Tag: string tag } && CanOpen(tag)) App.MainWindow?.NavigateByTag(tag);
     }
 
     private void MemoryRecoveryButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_attached && ViewModel.MemoryRecoverySuggested) App.MainWindow?.NavigateToFrameMemory();
+        if (_attached && ViewModel.MemoryRecoverySuggested && CanOpen("frame")) App.MainWindow?.NavigateToFrameMemory();
     }
 
-    /// <summary>程序化回写总开关时置 true，防止 Toggled 处理器重复弹窗。</summary>
-    private bool _suppressFrameToggle;
-
-    private async void FrameModeToggle_Toggled(object sender, RoutedEventArgs e)
-    {
-        if (_suppressFrameToggle)
-        {
-            return;
-        }
-
-        if (sender is not ToggleSwitch toggle)
-        {
-            return;
-        }
-
-        // 程序化回写（激活/退出成功后绑定刷新）时开关与状态一致，直接忽略
-        if (toggle.IsOn == ViewModel.Frame.FrameModeEnabled)
-        {
-            return;
-        }
-
-        _suppressFrameToggle = true;
-        try
-        {
-            await FrameModeFlow.RunToggleAsync(ViewModel.Frame, toggle);
-        }
-        finally
-        {
-            // 流程取消或失败：把开关拨回真实状态
-            if (toggle.IsOn != ViewModel.Frame.FrameModeEnabled)
-            {
-                toggle.IsOn = ViewModel.Frame.FrameModeEnabled;
-            }
-
-            _suppressFrameToggle = false;
-        }
-    }
 }

@@ -1,0 +1,62 @@
+<UserControl x:Class="DeltaNFD.Controls.ScreenTools"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:ui="using:DeltaNFD.Controls"
+    HorizontalContentAlignment="Stretch" VerticalContentAlignment="Top">
+    <StackPanel Spacing="12">
+        <StackPanel x:Name="MarkPanel" Spacing="12">
+            <TextBlock Text="桌面准星" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level2"/>
+            <TextBlock Text="在主显示器正中央显示一个固定的点或十字。准星不拦截点击，不随鼠标移动；适用于普通窗口和无边框窗口。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <Border Background="{ThemeResource DeskP2InsetBrush}" CornerRadius="8" Padding="12">
+                <StackPanel Spacing="6" HorizontalAlignment="Center">
+                    <Image x:Name="MarkSample" Width="65" Height="65" HorizontalAlignment="Center" Stretch="Fill" AutomationProperties.AccessibilityView="Raw"/>
+                    <TextBlock Text="样式预览" Style="{ThemeResource CaptionTextBlockStyle}" TextAlignment="Center"/>
+                </StackPanel>
+            </Border>
+            <ui:DeskFlowPanel Spacing="12" RowSpacing="8">
+                <ComboBox x:Name="MarkShape" Header="形状" MinWidth="112" SelectedIndex="0" SelectionChanged="MarkShape_Changed">
+                    <ComboBoxItem Content="圆点"/><ComboBoxItem Content="十字"/>
+                </ComboBox>
+                <TextBox x:Name="MarkColor" Header="颜色（十六进制）" Text="#58E7BE" Width="136" TextChanging="MarkColor_Changing"/>
+                <Button Content="选取颜色…" VerticalAlignment="Bottom">
+                    <Button.Flyout><Flyout><ColorPicker x:Name="MarkPicker" IsAlphaEnabled="False" ColorChanged="MarkPicker_Changed" AutomationProperties.Name="准星颜色"/></Flyout></Button.Flyout>
+                </Button>
+            </ui:DeskFlowPanel>
+            <Slider x:Name="MarkSize" Header="尺寸（像素）" Minimum="3" Maximum="63" StepFrequency="2" Value="9" HorizontalAlignment="Stretch" ValueChanged="MarkSlider_Changed"/>
+            <Slider x:Name="MarkStroke" Header="十字线宽（像素）" Minimum="1" Maximum="9" StepFrequency="2" Value="3" HorizontalAlignment="Stretch" ValueChanged="MarkSlider_Changed"/>
+            <TextBlock x:Name="MarkSizeSummary" Style="{ThemeResource CaptionTextBlockStyle}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            <ui:DeskFlowPanel Spacing="8" RowSpacing="8">
+                <Button x:Name="MarkApply" Content="显示此准星" Click="MarkApply_Click" Style="{ThemeResource AccentButtonStyle}"/>
+                <Button x:Name="MarkRestore" Content="立即隐藏准星" Click="MarkRestore_Click"/>
+            </ui:DeskFlowPanel>
+            <TextBlock x:Name="MarkStatus" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
+            <Border BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="0,1,0,0" Margin="0,2,0,0"/>
+            <CheckBox x:Name="MarkFollow" Content="随一键帧格显示准星" Click="MarkFollow_Click"/>
+            <TextBlock x:Name="MarkFollowState" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            <TextBlock Text="勾选或取消会立即保存联动。只修改样式时，点下方按钮更新已保存的样式。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <Button x:Name="MarkSave" Content="保存准星样式" HorizontalAlignment="Left" Click="MarkSave_Click"/>
+        </StackPanel>
+        <StackPanel x:Name="ResolutionPanel" Spacing="12" Visibility="Collapsed">
+            <TextBlock Text="主屏分辨率" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level2"/>
+            <TextBlock x:Name="CurrentMode" Text="正在读取主显示器…" TextWrapping="Wrap" Style="{ThemeResource BodyStrongTextBlockStyle}"/>
+            <TextBlock Text="试切时保留显示器输出时序，使用 GPU 全屏拉伸。看不到画面时请等待：15 秒未确认会自动恢复，不会保存为 Windows 默认模式。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <ui:DeskFlowPanel Spacing="12" RowSpacing="8">
+                <TextBox x:Name="ModeWidth" Header="宽度（像素）" Width="136" MaxLength="5" InputScope="Number" PlaceholderText="例如 1440"/>
+                <TextBox x:Name="ModeHeight" Header="高度（像素）" Width="136" MaxLength="5" InputScope="Number" PlaceholderText="例如 1080"/>
+            </ui:DeskFlowPanel>
+            <ui:DeskFlowPanel Spacing="8" RowSpacing="8">
+                <Button x:Name="ModeApply" Content="试切 15 秒" Click="ModeApply_Click" Style="{ThemeResource AccentButtonStyle}"/>
+                <Button x:Name="ModeRestore" Content="恢复 / 核对原模式" Click="ModeRestore_Click"/>
+                <Button x:Name="ModeRefresh" Content="刷新状态" Click="ModeRefresh_Click"/>
+            </ui:DeskFlowPanel>
+            <TextBlock x:Name="ModeStatus" AutomationProperties.LiveSetting="Polite" TextWrapping="Wrap"/>
+            <Button x:Name="ModeAccept" Content="核对并保留当前模式…" Click="ModeAccept_Click" Visibility="Collapsed" HorizontalAlignment="Left"/>
+            <Border BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="0,1,0,0" Margin="0,2,0,0"/>
+            <CheckBox x:Name="ModeFollow" Content="开启一键帧格时试切此分辨率" Click="ModeFollow_Click"/>
+            <TextBlock x:Name="ModeFollowState" Style="{ThemeResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+            <TextBlock Text="勾选或取消会立即保存联动。只修改宽高时，点下方按钮保存。下次随帧格试切仍需在 15 秒内确认；停用帧格不影响手动保留的模式。" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+            <Button x:Name="ModeSave" Content="保存分辨率" Click="ModeSave_Click" HorizontalAlignment="Left"/>
+        </StackPanel>
+        <TextBlock x:Name="Feedback" AutomationProperties.LiveSetting="Polite" IsTextSelectionEnabled="True" TextWrapping="Wrap"/>
+        <Button x:Name="FollowReadRetry" Content="重新读取联动设置" Click="FollowReadRetry_Click" Visibility="Collapsed" HorizontalAlignment="Left"/>
+    </StackPanel>
+</UserControl>

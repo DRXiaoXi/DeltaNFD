@@ -11,6 +11,7 @@ internal interface IFrameDisplayMode
     uint Height { get; }
     bool SameMode(IFrameDisplayMode other);
     bool MatchesStretch(IFrameDisplayMode actual);
+    bool IsImmediateDriverOutcome(IFrameDisplayMode actual) => Target==actual.Target && Width==actual.Width && Height==actual.Height;
 }
 
 internal interface IFrameDisplay
@@ -147,6 +148,18 @@ internal sealed partial class FrameDisplayMode : IFrameDisplay
             var activeSignal = config.Modes[path.TargetIndex].Signal.ActiveSize;
             return path.Target.Scaling == Stretched
                 && activeSignal != RotatedSize(path.Target.Rotation, config.Width, config.Height);
+        }
+
+        public bool IsImmediateDriverOutcome(IFrameDisplayMode actual)
+        {
+            if (actual is not Snapshot read || !SameActivePaths(read) || Width!=read.Width || Height!=read.Height) return false;
+            // A driver may normalize the requested primary signal/scaling. All other paths, rotation, refresh,
+            // desktop image and source formats still have to describe the just-submitted configuration.
+            var normalizedPaths=(PathInfo[])Paths.Clone(); var normalizedModes=(ModeInfo[])Modes.Clone();
+            var right=read.Paths[read.Selected];
+            normalizedPaths[Selected].Target.Scaling=right.Target.Scaling;
+            normalizedModes[Paths[Selected].TargetIndex].Signal=read.Modes[right.TargetIndex].Signal;
+            return new Snapshot(normalizedPaths,normalizedModes,Targets,Selected).Matches(read,comparePositions:false);
         }
 
         internal bool SameActivePaths(Snapshot other)

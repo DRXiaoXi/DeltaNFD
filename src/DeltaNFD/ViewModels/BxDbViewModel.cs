@@ -153,6 +153,14 @@ public partial class BxItemVm : ObservableObject
     {
         ActualState = state;
         ActualOn = state == BxState.On;
+        if (state is BxState.Unknown or BxState.NotApplicable)
+        {
+            HasUserIntent = false;
+            IsOn = false;
+            SelectedGearIndex = -1; // No previously chosen value stands in for an unreadable observation.
+        }
+        OnPropertyChanged(nameof(ShowToggle));
+        OnPropertyChanged(nameof(ShowGearSelector));
         OnPropertyChanged(nameof(CanEdit));
         OnPropertyChanged(nameof(ShowSecurityRestore));
         OnPropertyChanged(nameof(PendingChange));
@@ -178,7 +186,8 @@ public partial class BxItemVm : ObservableObject
     public bool HasGears => GearOptions.Count >= 2;
 
     /// <summary>开关是否显示（多档位条目用下拉框代替）。</summary>
-    public bool ShowToggle => !HasGears;
+    public bool ShowToggle => !HasGears && ActualState != BxState.Unknown;
+    public bool ShowGearSelector => HasGears && ActualState != BxState.Unknown;
 
     /// <summary>当前选中的档位（-1 = 未选择）。</summary>
     private int selectedGearIndex;
@@ -217,10 +226,11 @@ public partial class BxItemVm : ObservableObject
             foreach (var opt in info.Options) GearOptions.Add(opt);
 
             _actualGearIndex = info.CurrentIndex;
-            SelectedGearIndex = preservedIndex >= 0 ? preservedIndex : info.CurrentIndex;
-            HasUserIntent = preservedIndex >= 0 && SelectedGearIndex != ActualGearIndex;
+            SelectedGearIndex = ActualState is BxState.Unknown or BxState.NotApplicable ? -1 : preservedIndex >= 0 ? preservedIndex : info.CurrentIndex;
+            HasUserIntent = preservedIndex >= 0 && SelectedGearIndex >= 0 && SelectedGearIndex != ActualGearIndex;
             RefreshStateText(ActualState);
             OnPropertyChanged(nameof(HasGears));
+            OnPropertyChanged(nameof(ShowGearSelector));
             OnPropertyChanged(nameof(ShowToggle));
             OnPropertyChanged(nameof(PendingChange));
         }
@@ -264,6 +274,7 @@ public partial class BxItemVm : ObservableObject
         }
 
         StateText = UnavailableReason is not null ? "不适用"
+            : ActualState == BxState.Unknown ? "待核对（未能读取完整状态）"
             : (DeepTweak == SystemTweak.HardwareGpuScheduling || Item is not null && BxCatalog.IsHagsItem(Item))
                 && DeltaNFD.Inspection.SystemSwitchInspection.LastHags is { } hags ? hags.Detail
                 : DescribeState(ActualState, Mode, DisplayName);
@@ -424,43 +435,56 @@ public partial class BxDbViewModel : ObservableObject
         }
 
         OnPropertyChanged(nameof(IsLegacySection));
-        _ = LoadItemsAsync();
+        if (!_preparingSection) _ = LoadSelectedSectionAsync();
+    }
+
+    private bool _preparingSection;
+    private async Task LoadSelectedSectionAsync()
+    {
+        var generation = _loadGeneration + 1;
+        try { await LoadItemsAsync(); }
+        catch (Exception ex) when (generation != _loadGeneration) { Log.Info("已切换优化分区，忽略旧读取结果：" + ex.Message); }
+        catch (Exception ex) { StatusText = "读取这个分区失败：" + ex.Message; ReportReadFailure?.Invoke(StatusText); }
     }
 
     /// <summary>当前是否为 UP推荐 栏目（底部附虚拟内存设置卡）。</summary>
     public bool IsLegacySection => SelectedSection?.Section.Id == "pending";
 
-    public BxDbViewModel()
+    internal async Task PreparePageAsync()
     {
-        foreach (var section in BxCatalog.Sections)
+        // Rows from every workspace belong to the old observation. Never submit an off-screen
+        // intent based on an unreadable or changed setting after a full refresh.
+        var discarded = AllRows.Any(row => row.HasUserIntent);
+        ++_loadGeneration;
+        _sectionRows.Clear(); Items.Clear();
+        RefreshPendingFlags();
+        if (Sections.Count == 0)
+            foreach (var section in BxCatalog.Sections) Sections.Add(new BxSectionChipVm { Section = section });
+        _preparingSection = true;
+        try
         {
-            Sections.Add(new BxSectionChipVm { Section = section });
+            SelectedSection ??= Sections[0]; // Do not launch a second, fire-and-forget section read.
+            await LoadItemsAsync();
+            if (discarded) StatusText += "；已清除上次检查中未应用的选择。";
         }
-
-        // 「pending」= 第一栏目 UP推荐：推荐条目与适合当前内存容量的深度优化合并，
-        // 共用「应用更改」统一应用（HANDOFF §25）
-
-        _ = UpdateBackupSummaryAsync();
-        SelectedSection = Sections[0];
+        finally { _preparingSection = false; }
     }
 
     /// <summary>异步读取备份仓库只读缓存；读取失败按「待核对」显示，不冒充零。</summary>
     public async Task UpdateBackupSummaryAsync()
     {
         var bxStatus = await _bx.GetBackupStatusAsync();
-        int otherCount;
-        try { otherCount = TweakBackupStore.Default.GetAllStrict().Count; }
-        catch (Exception ex) { BackupSummary = "深度优化/虚拟内存备份待核对：" + ex.Message; return; }
         if (!bxStatus.Readable)
         {
             BackupSummary = "扩展库备份待核对：" + bxStatus.Error;
+            if (_preparingSection) throw new IOException(BackupSummary);
             return;
         }
 
         var bxCount = bxStatus.Count;
-        int startupCount;
-        try { startupCount = await Task.Run(() => DeltaNFD.Inspection.StartupItemInspection.Store().ReadAll().Count); }
-        catch (Exception ex) { BackupSummary = "自启动项目备份待核对：" + ex.Message; return; }
+        int otherCount, startupCount;
+        try { (otherCount, startupCount) = await SystemInspectionCache.OtherBackups(); }
+        catch (Exception ex) { BackupSummary = ex.Message; if (_preparingSection) throw; return; }
         BackupSummary = bxCount + otherCount + startupCount == 0
             ? "尚未改动任何项——首次改动前会自动备份原始状态；APPX 和 OneDrive 移除不在一键恢复范围"
             : $"已记录 {bxCount + otherCount + startupCount} 项原始状态（扩展库 {bxCount}，深度优化/虚拟内存 {otherCount}，自启动 {startupCount}）；APPX 和 OneDrive 移除需手动重装";
@@ -468,29 +492,10 @@ public partial class BxDbViewModel : ObservableObject
 
     /// <summary>加载序号：切换子栏目时自增，旧一轮加载的结果直接丢弃（修复加载中被切走后新栏目不加载的问题）。</summary>
     private int _loadGeneration;
-    private readonly Microsoft.UI.Dispatching.DispatcherQueue? _readDispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
-    private bool _listeningForPreload;
-    public void AttachPreload()
-    {
-        _listeningForPreload = true;
-        OptimizationScan.Changed -= OnPreloadChanged; OptimizationScan.Changed += OnPreloadChanged;
-        OnPreloadChanged();
-    }
-    public void DetachPreload() { _listeningForPreload = false; OptimizationScan.Changed -= OnPreloadChanged; }
-    private void OnPreloadChanged()
-    {
-        if (_readDispatcher is not null && !_readDispatcher.HasThreadAccess) { _readDispatcher.TryEnqueue(OnPreloadChanged); return; }
-        if (!_listeningForPreload || IsApplyingBatch) return;
-        foreach (var row in Items)
-        {
-            if (row.Item is { } item && OptimizationScan.TryGetItemState(item.SectionId, item.Name, out var state)) Fill(row, state);
-            else if (row.Group is { } group && OptimizationScan.TryGetGroupState(group.Id, out var groupState)) Fill(row, groupState);
-            else if (row.DeepTweak is { } tweak && OptimizationScan.TryGetTweakStatus(tweak, out var deep) && deep is not null)
-                Fill(row, deep.StateKnown ? deep.IsOptimized ? BxState.On : BxState.Off : BxState.Unknown);
-        }
-    }
+    internal Func<bool>? PageAdmission { get; set; }
+    internal Action<string>? ReportReadFailure { get; set; }
 
-    /// <summary>加载当前子栏目的全部条目与状态（主页扫描有缓存时直接顺延，避免重复查询）。</summary>
+    /// <summary>加载当前子栏目的全部条目与状态（按需检查有缓存时直接顺延，避免重复查询）。</summary>
     public async Task LoadItemsAsync()
     {
         if (IsApplyingBatch) return;
@@ -555,7 +560,7 @@ public partial class BxDbViewModel : ObservableObject
                     Fill(row, state);
                 }
 
-                StatusText = $"就绪 · {rows.Count} 组";
+                StatusText = SectionReadSummary(rows, "组");
                 return;
             }
 
@@ -565,6 +570,8 @@ public partial class BxDbViewModel : ObservableObject
                 _sectionRows.Remove(section.Id);
                 ReplaceItems(new List<BxItemVm>());
                 StatusText = "数据库加载失败（Assets\\TweakDb 缺失）";
+                if (_preparingSection) throw new InvalidDataException(StatusText);
+                ReportReadFailure?.Invoke(StatusText);
                 return;
             }
 
@@ -668,7 +675,7 @@ public partial class BxDbViewModel : ObservableObject
             {
                 deepStatuses = await _tweaks.GetStatusesAsync();
                 // HAGS 已从 UP 推荐移除；其独立配置入口保留在「基本设置」。
-                var totalMemory = DeltaNFD.Inspection.PhysicalMemoryInspection.InstalledBytes();
+                var totalMemory = await SystemInspectionCache.InstalledMemory();
                 foreach (var status in deepStatuses.Where(s => LowMemoryPolicy.ShowUpTweak(s.Tweak, totalMemory)))
                 {
                     itemRows.Add(NewRow(new BxItemVm
@@ -715,7 +722,7 @@ public partial class BxDbViewModel : ObservableObject
                 Fill(row, OptimizationScan.Uncertain(status) ? BxState.Unknown : status.IsOptimized ? BxState.On : BxState.Off);
             }
 
-            // Bx 条目：主页扫描有缓存时顺延（跳过批量查询），缺失的条目单独查询并回填缓存
+            // Bx 条目：按需检查有缓存时顺延（跳过批量查询），缺失的条目单独查询并回填缓存
             var bxRows = itemRows.Where(r => r.DeepTweak is null).ToList();
             var cachedRows = new List<BxItemVm>();
             var queryItems = new List<BxItem>();
@@ -779,7 +786,7 @@ public partial class BxDbViewModel : ObservableObject
                 }
             }
 
-            StatusText = $"就绪 · {itemRows.Count} 项";
+            StatusText = SectionReadSummary(itemRows, "项");
         }
         finally
         {
@@ -792,6 +799,12 @@ public partial class BxDbViewModel : ObservableObject
             RefreshPendingFlags();
             await UpdateBackupSummaryAsync();
         }
+    }
+
+    private static string SectionReadSummary(IReadOnlyCollection<BxItemVm> rows, string unit)
+    {
+        var unknown = rows.Count(row => row.ActualState == BxState.Unknown);
+        return $"已读取 {rows.Count} {unit}" + (unknown > 0 ? $"，其中 {unknown} {unit}状态待核对。" : "。");
     }
 
     /// <summary>取 CMD 操作“开启”侧的命令文本（用于明细展示）。</summary>
@@ -865,7 +878,7 @@ public partial class BxDbViewModel : ObservableObject
     /// <summary>开关拨动：仅记录用户意图，不写系统。真正应用由 ApplyChangesAsync 统一执行。</summary>
     public async Task ToggleAsync(BxItemVm row, bool isOn)
     {
-        if (IsApplyingBatch) return;
+        if (PageAdmission?.Invoke() == false || IsApplyingBatch) return;
         if (!row.CanEdit)
         {
             row.IsOn = row.ActualOn;
@@ -891,7 +904,7 @@ public partial class BxDbViewModel : ObservableObject
     /// <summary>多档位条目档位切换：仅记录用户意图（页面 SelectionChanged 调用）。</summary>
     public void GearChanged(BxItemVm row, int selectedIndex)
     {
-        if (IsApplyingBatch || !row.CanEdit || !row.HasGears || selectedIndex < 0 || selectedIndex >= row.GearOptions.Count) return;
+        if (PageAdmission?.Invoke() == false || IsApplyingBatch || !row.CanEdit || !row.HasGears || selectedIndex < 0 || selectedIndex >= row.GearOptions.Count) return;
         row.SelectedGearIndex = selectedIndex;
         row.HasUserIntent = selectedIndex != row.ActualGearIndex;
         if (row.HasUserIntent) ClearOtherHagsIntents(row);
@@ -1016,6 +1029,7 @@ public partial class BxDbViewModel : ObservableObject
     [RelayCommand]
     public async Task ApplyChangesAsync()
     {
+        if (PageAdmission?.Invoke() == false) return;
         if (Services.Backends.PageBackendSessions.SystemWriteBlocker is { } blocked) { StatusText = blocked; return; }
         if (IsBusy || IsApplyingBatch)
         {
@@ -1120,6 +1134,7 @@ public partial class BxDbViewModel : ObservableObject
                 return;
             }
 
+            if (PageAdmission?.Invoke() == false) return; // Confirmations may outlive the view that opened them.
             var preflight = await _defender.PreflightAsync(pending.Select(p => new DefenderBatchItem
                 { Name = p.DisplayName, Ops = DescribeOpsForGuard(p), TurnOn = intent[p].On }).ToList());
             needsCleanup = true;
@@ -1269,7 +1284,7 @@ public partial class BxDbViewModel : ObservableObject
 
     private async Task RefreshBatchRowsAsync(List<BxItemVm> pending)
     {
-        // 统一重读状态（真实状态回填 ActualOn，待应用标记自动消失；结果回写主页扫描缓存）：
+        // 统一重读状态（真实状态回填 ActualOn，待应用标记自动消失；结果回写按需检查缓存）：
         // 本轮应用的行（含其他子栏目）+ 当前栏目全部行；其他栏目未改动的行在下次进入时刷新
         var toRefresh = pending.Concat(Items).Concat(AllRows.Where(r => IsHagsRow(r) || IsMouseRow(r))).Distinct().ToList();
 
@@ -1328,6 +1343,7 @@ public partial class BxDbViewModel : ObservableObject
     [RelayCommand]
     public async Task RestoreAllAsync()
     {
+        if (PageAdmission?.Invoke() == false) return;
         if (Services.Backends.PageBackendSessions.SystemWriteBlocker is { } blocked) { StatusText = blocked; return; }
         if (IsBusy || IsApplyingBatch)
         {
@@ -1337,7 +1353,7 @@ public partial class BxDbViewModel : ObservableObject
         IsBusy = true;
         try
         {
-            if (ConfirmHook is null || !await ConfirmHook("一键恢复全部备份")) return;
+            if (ConfirmHook is null || !await ConfirmHook("一键恢复全部备份") || PageAdmission?.Invoke() == false) return;
             Log.Info("扩展库：一键恢复全部备份");
             StatusText = "正在一键恢复…";
             var bx = await _bx.RestoreAllAsync();

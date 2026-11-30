@@ -211,12 +211,13 @@ internal static class PageBackendSessionChecks
         var before = BackendSessions.Snapshot().Count;
         var timer = Stopwatch.StartNew();
         var first = OptimizationScan.RunIfNotScannedAsync();
-        Check(ReferenceEquals(first, OptimizationScan.RunIfNotScannedAsync()), "启动预读去重");
+        Check(ReferenceEquals(first, OptimizationScan.RunIfNotScannedAsync()), "显式检查共享一次在途读取");
         await first.WaitAsync(TimeSpan.FromMinutes(3));
-        Check(OptimizationScan.CompletedTime is not null && !OptimizationScan.IsScanning, "启动预读完成且不阻塞调用者");
+        Check(OptimizationScan.Snapshot.Phase == OptimizationLoadPhase.Ready && OptimizationScan.CompletedTime is not null && !OptimizationScan.IsScanning,
+            "显式检查成功后才发布完成时间：" + OptimizationScan.Snapshot.Error);
         foreach (var section in BxCatalog.Sections.Where(s => s.JsonFile is not null))
             foreach (var item in BxCatalog.Database.GetValueOrDefault(section.Id) ?? [])
-                Check(OptimizationScan.TryGetItemState(section.Id, item.Name, out _), "已预读：" + section.Id + "/" + item.Name);
+                Check(OptimizationScan.TryGetItemState(section.Id, item.Name, out _), "已按需读取：" + section.Id + "/" + item.Name);
         var status = await new BackendSystemTweakService().GetStatusesAsync();
         Check(status.Count > 0 && status.Where(s => !s.StateKnown).All(s => !s.IsOptimized), "未知深度状态不会视为已优化");
         if (!DeltaForceLocator.IsGameRunning())
@@ -229,11 +230,11 @@ internal static class PageBackendSessionChecks
             await new BackendRuntimeGuardService().GetStatusAsync();
             await new BackendRuntimeGuardService().Scan14Async();
         }
-        Check(BackendSessions.Snapshot().Count == before, "启动预读和组件体检未启动任何栏目后端");
+        Check(BackendSessions.Snapshot().Count == before, "显式优化检查和组件体检未启动任何栏目后端");
         var unexpected = Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Where(p => !p.EndsWith(".log", StringComparison.OrdinalIgnoreCase) && Path.GetFileName(p) != "isolated-test.marker").ToArray();
         Check(unexpected.Length == 0, "只读检测未生成配置、备份或修复记录：" + string.Join(",", unexpected));
         AuditInspectionAssembly();
-        Console.WriteLine($"真实前端只读检查通过：{_count} 项；预读与体检合计 {timer.Elapsed.TotalSeconds:0.00} 秒；证据 {root}");
+        Console.WriteLine($"真实前端只读检查通过：{_count} 项；显式检查与体检合计 {timer.Elapsed.TotalSeconds:0.00} 秒；证据 {root}");
     }
     private static string FindRepo()
     {

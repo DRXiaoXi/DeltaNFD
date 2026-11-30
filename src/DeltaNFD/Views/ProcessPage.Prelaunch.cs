@@ -7,23 +7,26 @@ namespace DeltaNFD.Views;
 public sealed partial class ProcessPage
 {
     private bool _memoryPrelaunchBusy, _syncMemoryPrelaunch, _memoryPrelaunchShown;
-    private TweakStatus? _memoryPrelaunchStatus;
+    private bool? _memoryPrelaunchDisabled;
 
-    private async Task<TweakStatus> ReadMemoryPrelaunchAsync() =>
-        (await ServiceLocator.SystemTweaks.GetStatusesAsync()).Single(s => s.Tweak == SystemTweak.Prefetch);
+    // 此辅助面板只需要预启动这一项，不枚举系统优化目录、HAGS 或虚拟化状态。
+    private static Task<(bool? Disabled, string Detail)> ReadMemoryPrelaunchAsync() =>
+        Inspection.InspectionScheduler.Run(async () =>
+            Inspection.PrefetchInspection.Read((await Inspection.SystemTweakInspection.QueryMmAgentAsync()).ApplicationPreLaunchOn));
 
-    private void DisplayMemoryPrelaunch(TweakStatus status)
+    private void DisplayMemoryPrelaunch((bool? Disabled, string Detail) status)
     {
-        _memoryPrelaunchStatus = status;
+        if (status.Disabled is not bool disabled) { MemoryPrelaunchUnknown(status.Detail); return; }
+        _memoryPrelaunchDisabled = disabled;
         // Keep the control available after a change so the user can restore the same backup.
-        _memoryPrelaunchShown |= !status.IsOptimized;
+        _memoryPrelaunchShown |= !disabled;
         MemoryPrelaunchPanel.Visibility = _memoryPrelaunchShown ? Visibility.Visible : Visibility.Collapsed;
         _syncMemoryPrelaunch = true;
         try
         {
             MemoryPrelaunchToggle.OnContent = "已关闭";
             MemoryPrelaunchToggle.OffContent = "尚未全部关闭";
-            MemoryPrelaunchToggle.IsOn = status.IsOptimized;
+            MemoryPrelaunchToggle.IsOn = disabled;
         }
         finally { _syncMemoryPrelaunch = false; }
         MemoryPrelaunchStatusText.Text = status.Detail;
@@ -31,7 +34,7 @@ public sealed partial class ProcessPage
 
     private void MemoryPrelaunchUnknown(string message)
     {
-        _memoryPrelaunchStatus = null;
+        _memoryPrelaunchDisabled = null;
         _memoryPrelaunchShown = true;
         MemoryPrelaunchPanel.Visibility = Visibility.Visible;
         MemoryPrelaunchToggle.OnContent = MemoryPrelaunchToggle.OffContent = "状态待确认";
@@ -54,7 +57,7 @@ public sealed partial class ProcessPage
         {
             _memoryPrelaunchBusy = false;
             MemoryPrelaunchRefreshButton.IsEnabled = true;
-            MemoryPrelaunchToggle.IsEnabled = _memoryPrelaunchStatus is not null;
+            MemoryPrelaunchToggle.IsEnabled = _memoryPrelaunchDisabled is not null;
         }
     }
 
@@ -62,7 +65,7 @@ public sealed partial class ProcessPage
 
     private async void MemoryPrelaunchToggle_Toggled(object sender, RoutedEventArgs e)
     {
-        if (_syncMemoryPrelaunch || _memoryPrelaunchBusy || _detachedFromWindow || _memoryPrelaunchStatus is null) return;
+        if (_syncMemoryPrelaunch || _memoryPrelaunchBusy || _detachedFromWindow || _memoryPrelaunchDisabled is null) return;
         var disable = MemoryPrelaunchToggle.IsOn;
         _memoryPrelaunchBusy = true;
         MemoryPrelaunchToggle.IsEnabled = MemoryPrelaunchRefreshButton.IsEnabled = false;
@@ -74,7 +77,7 @@ public sealed partial class ProcessPage
                 : await ServiceLocator.SystemTweaks.RestoreAsync(SystemTweak.Prefetch);
             OptimizationScan.Invalidate();
             DisplayMemoryPrelaunch(await ReadMemoryPrelaunchAsync());
-            MemoryPrelaunchStatusText.Text = result.Message + "\n" + _memoryPrelaunchStatus!.Detail
+            MemoryPrelaunchStatusText.Text = result.Message + "\n" + MemoryPrelaunchStatusText.Text
                 + (result.RequiresReboot ? "\n部分配置需重启后生效。" : "");
             if (!result.Success && !_detachedFromWindow && XamlRoot is not null)
                 await new ContentDialog { XamlRoot = XamlRoot, Title = "预启动设置未完成",
@@ -94,7 +97,7 @@ public sealed partial class ProcessPage
         {
             _memoryPrelaunchBusy = false;
             MemoryPrelaunchRefreshButton.IsEnabled = true;
-            MemoryPrelaunchToggle.IsEnabled = _memoryPrelaunchStatus is not null;
+            MemoryPrelaunchToggle.IsEnabled = _memoryPrelaunchDisabled is not null;
         }
     }
 }

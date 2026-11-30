@@ -48,7 +48,12 @@ internal static class NonCppRuntimeChecks
             Check(e.RegisterCount == 0, "non COM never registers");
             scan = await NonCppRuntimeMaintenance.PreviewAsync(e, [f], default);
             Check(!scan.Files.Single().NeedsRepair && scan.CanRepair, "healthy file retained and completed backup not blocker");
+            // New public installations carry no DX DLL. An existing backup is still independent of media.
+            Directory.Move(e.Assets, e.Assets + "-offline");
+            var missingMedia = await NonCppRuntimeMaintenance.PreviewAsync(e, [f], default);
+            Check(!missingMedia.CanRepair && missingMedia.RecoveryPending && missingMedia.Blocker.Contains("DirectXMediaImport.exe"), "missing user media has one actionable blocker while preserving the restore state");
             Check((await NonCppRuntimeMaintenance.RestoreAsync(e, [f], null, default)).Success && !File.Exists(e.Target(f)), "created file restored to missing");
+            Directory.Move(e.Assets + "-offline", e.Assets);
             File.WriteAllText(e.Target(f), "corrupt old bytes");
             scan = await NonCppRuntimeMaintenance.PreviewAsync(e, [f], default);
             Check(scan.CanRepair && scan.Files.Single().NeedsRepair, "invalid PE classified repairable");

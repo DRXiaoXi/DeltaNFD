@@ -123,13 +123,11 @@ internal static class DeploymentLayoutChecks
         var payload = Path.Combine(layoutAssets, "VCRedistRepair");
         Check(!Directory.Exists(Path.Combine(layoutAssets, "VCRedistRepair_unpacked")), "发布目录去掉旧 _unpacked 后缀");
         var dxRoot = Path.Combine(layoutAssets, "DirectXRepair");
-        var dxSource = Path.Combine(sourceAssets, "DirectXRepair");
-        if (Directory.Exists(dxSource))
-        {
-            foreach (var source in Directory.GetFiles(dxSource))
-                Check(File.Exists(Path.Combine(dxRoot, Path.GetFileName(source))) && SameHash(source, Path.Combine(dxRoot, Path.GetFileName(source))),
-                    "DirectX 资源与源一致：" + Path.GetFileName(source));
-        }
+        Check(!Directory.Exists(dxRoot) && !File.Exists(dxRoot), "公开目录不附带 DirectX 修复散件");
+        var importTools = Path.Combine(layout, "Tools");
+        Check(File.Exists(Path.Combine(importTools, "DirectXMediaImport.exe")), "独立的本地介质导入工具在位");
+        Check(SameHash(Path.Combine(repo, "installer", "directx-payload-manifest.json"), Path.Combine(importTools, "directx-payload-manifest.json")), "固定导入清单与源一致");
+        Check(SameHash(Path.Combine(repo, "docs", "DirectXMediaImport.md"), Path.Combine(importTools, "DirectXMediaImport.md")), "离线导入说明与源一致");
         if (Directory.Exists(Path.Combine(sourceAssets, "VCRedistRepair")))
         {
             Check(File.Exists(Path.Combine(payload, "Installer.cmd")), "VCRedistRepair\\Installer.cmd 已复制");

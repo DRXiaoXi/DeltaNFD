@@ -1,0 +1,84 @@
+<Page x:Class="DeltaNFD.Views.ToolStudioPage"
+      xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+      xmlns:local="using:DeltaNFD.Views"
+      NavigationCacheMode="Required" Foreground="{ThemeResource DeskP2TextBrush}">
+    <Page.Resources>
+        <Style x:Key="StudioBody" TargetType="TextBlock">
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Foreground" Value="{ThemeResource DeskP2MutedBrush}"/>
+            <Setter Property="FontSize" Value="14"/>
+        </Style>
+        <DataTemplate x:Key="StudioDirectoryRowTemplate" x:DataType="local:ToolStudioResultView">
+            <Border BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="0,0,0,1">
+                <Grid>
+                    <Button Tag="{x:Bind Tag}" Click="DirectoryOpen_Click" Visibility="{x:Bind OpenVisibility, Mode=OneWay}"
+                            AutomationProperties.Name="{x:Bind OpenLabel}" AutomationProperties.AutomationId="{x:Bind Id}" AutomationProperties.HelpText="{x:Bind Detail, Mode=OneWay}"
+                            Foreground="{ThemeResource DeskP2TextBrush}" Background="Transparent" BorderThickness="0" CornerRadius="4" Padding="10,8" MinHeight="44"
+                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" UseSystemFocusVisuals="True">
+                        <Grid ColumnSpacing="12" RowSpacing="2">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="2*"/><ColumnDefinition Width="3*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <TextBlock Grid.ColumnSpan="{x:Bind LabelSpan, Mode=OneWay}" Text="{x:Bind Title}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                            <TextBlock Grid.Row="{x:Bind DescRow, Mode=OneWay}" Grid.Column="{x:Bind DescColumn, Mode=OneWay}" Grid.ColumnSpan="{x:Bind LabelSpan, Mode=OneWay}"
+                                       Text="{x:Bind Detail, Mode=OneWay}" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                            <FontIcon Grid.Column="2" Grid.RowSpan="2" Glyph="&#xE76C;" FontSize="12" AutomationProperties.AccessibilityView="Raw"/>
+                        </Grid>
+                    </Button>
+                    <Grid Visibility="{x:Bind ReasonVisibility, Mode=OneWay}" Padding="10,8" ColumnSpacing="9" MinHeight="44">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE72E;" FontSize="14" Foreground="{ThemeResource DeskP2MutedBrush}" VerticalAlignment="Top" Margin="0,3,0,0" AutomationProperties.AccessibilityView="Raw"/>
+                        <StackPanel Grid.Column="1" Spacing="2">
+                            <TextBlock Text="{x:Bind Title}" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                            <TextBlock Text="{x:Bind Detail, Mode=OneWay}" Style="{StaticResource StudioBody}" FontSize="13"/>
+                        </StackPanel>
+                    </Grid>
+                </Grid>
+            </Border>
+        </DataTemplate>
+    </Page.Resources>
+
+    <ScrollViewer x:Name="StudioScroll" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch" VerticalScrollBarVisibility="Auto">
+        <!-- Measure the full viewport first; cap only the inner content on maximized windows. -->
+        <Grid HorizontalAlignment="Stretch">
+            <Grid x:Name="StudioRoot" MaxWidth="1200" Padding="28,22,28,30" RowSpacing="16" SizeChanged="StudioRoot_SizeChanged">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Grid ColumnSpacing="16" RowSpacing="4">
+                    <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                    <TextBlock x:Name="StudioHeading" Text="全部工具" FontSize="32" FontWeight="Bold" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level1"/>
+                    <Grid x:Name="TargetLabel" Grid.Column="1" MaxWidth="260" HorizontalAlignment="Right" VerticalAlignment="Center" ColumnSpacing="6">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                        <FontIcon Glyph="&#xE7FC;" FontSize="15" Foreground="{ThemeResource DeskP2AccentBrush}" AutomationProperties.AccessibilityView="Raw"/>
+                        <TextBlock x:Name="TargetText" Grid.Column="1" Style="{StaticResource StudioBody}"/>
+                    </Grid>
+                    <TextBlock x:Name="StudioScope" Grid.Row="1" Grid.ColumnSpan="2" Text="按工具名称或用途查找，点一行即可打开。" Style="{StaticResource StudioBody}"/>
+                </Grid>
+
+                <Border x:Name="ToolIndexPanel" Grid.Row="1" Padding="16,14,16,8" CornerRadius="10" Background="{ThemeResource DeskP2CardBrush}" BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="1">
+                    <StackPanel Spacing="8">
+                        <Grid ColumnSpacing="8" RowSpacing="6">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <TextBox x:Name="ToolSearch" MaxLength="100" MinHeight="40" PlaceholderText="搜索工具名或用途，如「限帧」" TextChanged="ToolSearch_TextChanged" KeyDown="ToolSearch_KeyDown"
+                                     AutomationProperties.Name="搜索工具名、旧名称或用途" AutomationProperties.HelpText="Ctrl+K 搜索，回车移到结果，Esc 清除筛选。"/>
+                            <ComboBox x:Name="IndexFilter" Grid.Column="1" MinWidth="0" MinHeight="40" HorizontalAlignment="Stretch" SelectionChanged="IndexFilter_SelectionChanged" AutomationProperties.Name="按用途筛选工具"/>
+                        </Grid>
+                        <Grid ColumnSpacing="8" RowSpacing="2">
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                            <TextBlock x:Name="ResultCount" Margin="2,2" Style="{StaticResource StudioBody}" FontSize="13" VerticalAlignment="Center" AutomationProperties.LiveSetting="Polite"/>
+                            <Button x:Name="ClearFiltersButton" Grid.Column="1" Content="清除筛选" UseSystemFocusVisuals="True" Click="ClearFilters_Click" Visibility="Collapsed" AutomationProperties.Name="清除关键词和用途筛选"/>
+                        </Grid>
+                        <TextBlock x:Name="RouteFeedback" Style="{StaticResource StudioBody}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+                        <StackPanel x:Name="DirectoryRows"/>
+                        <StackPanel x:Name="EmptyPanel" Spacing="5" Padding="10,8,10,16" Visibility="Collapsed">
+                            <TextBlock Text="没有匹配的工具" FontSize="17" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="EmptyHint" Text="换个关键词，或清除筛选查看全部工具。" Style="{StaticResource StudioBody}"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Grid>
+    </ScrollViewer>
+</Page>

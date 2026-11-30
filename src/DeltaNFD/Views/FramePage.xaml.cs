@@ -105,8 +105,6 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
-    /// <summary>程序化回写总开关时置 true，防止 Toggled 处理器重复弹窗。</summary>
-    private bool _suppressFrameModeToggle;
     private bool _memoryGuidanceRequested;
 
     public void ShowAutomaticMemorySettings()
@@ -242,7 +240,6 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
             UpdateGameDot();
             RefreshFeaturePresentation();
             _ = LoadFrameBackgroundAsync();
-            _ = LoadDisplayResolutionAsync();
             ShowMemoryGuidanceIfReady();
         };
         Unloaded += (_, _) =>
@@ -259,9 +256,6 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
 
     private void OnFramePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(IFrameService.FrameModeEnabled) or nameof(FrameService.DisplayResolutionOptionsEditable))
-            _ = LoadDisplayResolutionAsync();
-
         if (e.PropertyName == nameof(IFrameService.IsGameRunning))
         {
             UpdateGameDot();
@@ -367,40 +361,9 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
         FrameSrv.FramePowerLockTargetGuid = item.Guid;
     }
 
-    private async void FrameModeToggle_Toggled(object sender, RoutedEventArgs e)
+    private async void FrameRequest_Finished(object? sender, EventArgs e)
     {
-        if (_suppressFrameModeToggle)
-        {
-            return;
-        }
-
-        if (sender is not ToggleSwitch toggle)
-        {
-            return;
-        }
-
-        // 程序化回写（激活/退出成功后绑定刷新）时开关与状态一致，直接忽略
-        if (toggle.IsOn == FrameSrv.FrameModeEnabled)
-        {
-            return;
-        }
-
-        _suppressFrameModeToggle = true;
-        try
-        {
-            await FrameModeFlow.RunToggleAsync(FrameSrv, toggle);
-        }
-        finally
-        {
-            // 流程取消或失败：把开关拨回真实状态
-            if (toggle.IsOn != FrameSrv.FrameModeEnabled)
-            {
-                toggle.IsOn = FrameSrv.FrameModeEnabled;
-            }
-
-            _suppressFrameModeToggle = false;
-            await LoadFrameBackgroundAsync();
-        }
+        if (IsLoaded) await LoadFrameBackgroundAsync();
     }
 
     private void UpdateGameDot() => GameDotBrush = FrameSrv.IsGameRunning ? GameRunningBrush : GameStoppedBrush;

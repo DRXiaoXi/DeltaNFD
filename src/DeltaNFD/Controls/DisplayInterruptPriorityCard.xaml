@@ -1,22 +1,51 @@
 <UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             x:Class="DeltaNFD.Controls.DisplayInterruptPriorityCard">
-    <Border Style="{StaticResource CardBorderStyle}">
-        <StackPanel Spacing="10">
-            <TextBlock Text="显卡中断优先级" Style="{StaticResource H2Style}" TextWrapping="Wrap"/>
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:ui="using:DeltaNFD.Controls"
+             x:Class="DeltaNFD.Controls.DisplayInterruptPriorityCard" Foreground="{ThemeResource DeskP2TextBrush}">
+    <UserControl.Resources>
+        <DataTemplate x:Key="DisplayActionText"><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate>
+    </UserControl.Resources>
+    <StackPanel Spacing="0">
+        <TextBlock Text="显卡中断优先级" Style="{StaticResource H2Style}" AutomationProperties.HeadingLevel="Level2" Margin="0,0,0,8"/>
+        <!-- Selection/readback is one surface. Neither selection nor refresh opens the write flow. -->
+        <Border Style="{StaticResource CardBorderStyle}" Padding="16">
+            <Grid x:Name="DeviceInspector" RowSpacing="12" ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="620"
+                  ui:AdaptiveColumns.LeftWeight="2" ui:AdaptiveColumns.RightWeight="3">
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <StackPanel Spacing="8">
+                    <TextBlock Text="查看当前值" Style="{StaticResource H3Style}" AutomationProperties.HeadingLevel="Level3"/>
+                    <ComboBox x:Name="Adapters" Header="选择显卡" DisplayMemberPath="Label" HorizontalAlignment="Stretch" MinWidth="0"
+                              AutomationProperties.Name="选择要查看的显卡" SelectionChanged="Adapter_SelectionChanged"/>
+                    <Button x:Name="RefreshAdapters" Content="刷新显卡状态" Style="{StaticResource SecondaryButtonStyle}" Click="Refresh_Click"
+                            HorizontalAlignment="Left" ContentTemplate="{StaticResource DisplayActionText}"/>
+                </StackPanel>
+                <Border x:Name="CurrentDeviceReadout" Grid.Row="1" ui:AdaptiveColumns.WideColumn="1"
+                        Padding="12" Background="{ThemeResource DeskP2InsetBrush}" BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="1" CornerRadius="6">
+                    <StackPanel Spacing="5">
+                        <TextBlock Text="当前登记值与设备实例" Style="{StaticResource H3Style}" AutomationProperties.HeadingLevel="Level3"/>
+                        <TextBlock x:Name="AdapterStatus" Style="{StaticResource BodyStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
+                        <TextBlock Text="默认表示没有显式设置优先级；未能读取不等于默认。" Style="{StaticResource NoteStyle}"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Border>
+
+        <!-- Restoring an existing backup is independent of whether this release offers new experiments. -->
+        <StackPanel x:Name="PriorityActions" Margin="0,12,0,0" Spacing="5">
+            <StackPanel Spacing="5" Visibility="{x:Bind ApplyHigh.Visibility, Mode=OneWay}">
+                <TextBlock Text="写入实验设置" Style="{StaticResource H3Style}" AutomationProperties.HeadingLevel="Level3"/>
+                <TextBlock Text="只针对选中的显卡；不确定是否需要时，保留原值即可。" Style="{StaticResource NoteStyle}"/>
+            </StackPanel>
             <InfoBar x:Name="ExperimentalWarning" Severity="Warning" Title="实验功能"
                      Message="提高中断优先级会影响使用此显卡的应用，可能导致游戏不稳定。应用或恢复后请手动重启电脑。"
                      IsClosable="False"/>
-            <ComboBox x:Name="Adapters" Header="选择显卡" DisplayMemberPath="Label" HorizontalAlignment="Stretch"
-                      SelectionChanged="Adapter_SelectionChanged"/>
-            <TextBlock x:Name="AdapterStatus" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"
-                       AutomationProperties.LiveSetting="Polite"/>
-            <StackPanel Spacing="8">
-                <Button x:Name="ApplyHigh" Content="备份并设为 High" Style="{StaticResource PrimaryButtonStyle}" Click="Apply_Click" IsEnabled="False"/>
-                <Button x:Name="RestoreOriginal" Content="按备份恢复原值" Style="{StaticResource SecondaryButtonStyle}" Click="Restore_Click" IsEnabled="False"/>
-                <Button x:Name="RefreshAdapters" Content="刷新显卡状态" Style="{StaticResource SecondaryButtonStyle}" Click="Refresh_Click"/>
-            </StackPanel>
-            <InfoBar x:Name="Result" IsClosable="True"/>
+            <ui:DeskFlowPanel Spacing="8" RowSpacing="6">
+                <Button x:Name="ApplyHigh" Content="备份并设为 High" Click="Apply_Click" IsEnabled="False" Style="{StaticResource SecondaryButtonStyle}"
+                        ContentTemplate="{StaticResource DisplayActionText}" AutomationProperties.HelpText="查看设备与风险，确认后才写入"/>
+                <Button x:Name="RestoreOriginal" Content="按备份恢复原值" Click="Restore_Click" IsEnabled="False" Style="{StaticResource SecondaryButtonStyle}"
+                        ContentTemplate="{StaticResource DisplayActionText}" AutomationProperties.HelpText="核对所选设备的备份，确认后恢复"/>
+            </ui:DeskFlowPanel>
+            <TextBlock Text="有对应备份时可恢复所选设备的原值；恢复后请手动重启电脑。" Visibility="{x:Bind RestoreOriginal.Visibility, Mode=OneWay}" Style="{StaticResource NoteStyle}"/>
         </StackPanel>
-    </Border>
+        <InfoBar x:Name="Result" IsClosable="True" AutomationProperties.LiveSetting="Polite"/>
+    </StackPanel>
 </UserControl>
