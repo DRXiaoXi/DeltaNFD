@@ -14,7 +14,11 @@ internal static class StableList
         IEqualityComparer<TKey>? comparer = null) where TKey : notnull
     {
         var incoming = new HashSet<TKey>(snapshots.Count, comparer);
-        for (var i = 0; i < snapshots.Count; i++) incoming.Add(sourceKey(snapshots[i]));
+        for (var i = 0; i < snapshots.Count; i++)
+        {
+            if (!incoming.Add(sourceKey(snapshots[i])))
+                throw new ArgumentException("Duplicate snapshot key.", nameof(snapshots));
+        }
         for (var i = rows.Count - 1; i >= 0; i--)
             if (!incoming.Contains(rowKey(rows[i]))) rows.RemoveAt(i);
         var existing = new Dictionary<TKey, T>(rows.Count, comparer);

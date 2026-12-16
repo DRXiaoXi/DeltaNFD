@@ -12,6 +12,8 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import tempfile
+import threading
+import time
 import urllib.request
 
 MANIFEST_SHA256 = "e4d70645be7e0e67f195da094eeb2dddc8b3d1469b1845642be5642479d4f029"
@@ -68,6 +70,26 @@ def prepare(root, cache, manifest_bytes, expected_sha=MANIFEST_SHA256, expected_
     if not selected or sum(i["sizeBytes"] for i in selected) > 512 * 1024 * 1024:
         raise ValueError("Unexpected resource inventory")
     cache.mkdir(parents=True, exist_ok=True)
+    cache_locks_guard = threading.Lock()
+    cache_locks = {}
+
+    def lock_for(sha):
+        with cache_locks_guard:
+            lock = cache_locks.get(sha)
+            if lock is None:
+                lock = threading.Lock()
+                cache_locks[sha] = lock
+            return lock
+
+    def replace_with_retry(src, dst):
+        for attempt in range(5):
+            try:
+                os.replace(src, dst)
+                return
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.1 * (attempt + 1))
 
     def restore(item):
         target = root / "src/DeltaNFD" / item["path"]
@@ -76,20 +98,21 @@ def prepare(root, cache, manifest_bytes, expected_sha=MANIFEST_SHA256, expected_
                 raise ValueError(f"Existing input differs; preserving it: {item['path']}")
             return False
         cached = cache / (item["sha256"] + ".gz")
-        if cached.exists():
-            data = cached.read_bytes()
-            if len(data) != item["downloadSize"] or digest(data) != item["downloadSha256"]:
-                raise ValueError(f"Cached object mismatch: {cached.name}")
-        else:
-            data = download(item["urls"], item["downloadSize"], item["downloadSha256"])
-            # Different paths can share an object. Never expose a partial cache file.
-            with tempfile.NamedTemporaryFile(dir=cache, delete=False, suffix=".tmp") as temporary:
-                temporary.write(data)
-                cache_temporary = Path(temporary.name)
-            try:
-                os.replace(cache_temporary, cached)
-            finally:
-                cache_temporary.unlink(missing_ok=True)
+        with lock_for(item["sha256"]):
+            if cached.exists():
+                data = cached.read_bytes()
+                if len(data) != item["downloadSize"] or digest(data) != item["downloadSha256"]:
+                    raise ValueError(f"Cached object mismatch: {cached.name}")
+            else:
+                data = download(item["urls"], item["downloadSize"], item["downloadSha256"])
+                # Different paths can share an object. Never expose a partial cache file.
+                with tempfile.NamedTemporaryFile(dir=cache, delete=False, suffix=".tmp") as temporary:
+                    temporary.write(data)
+                    cache_temporary = Path(temporary.name)
+                try:
+                    replace_with_retry(cache_temporary, cached)
+                finally:
+                    cache_temporary.unlink(missing_ok=True)
         with gzip.GzipFile(fileobj=io.BytesIO(data)) as decoder:
             decoded = decoder.read(item["sizeBytes"] + 1)
         if len(decoded) != item["sizeBytes"] or digest(decoded) != item["sha256"]:
@@ -101,7 +124,7 @@ def prepare(root, cache, manifest_bytes, expected_sha=MANIFEST_SHA256, expected_
         try:
             if target.exists():
                 raise ValueError(f"Input appeared during preparation: {item['path']}")
-            os.replace(temporary_path, target)
+            replace_with_retry(temporary_path, target)
         finally:
             temporary_path.unlink(missing_ok=True)
         return True
