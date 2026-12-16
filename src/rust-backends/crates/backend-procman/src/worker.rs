@@ -1,6 +1,6 @@
 use crate::capabilities::{
     enumerate_pids, is_ace_protected, is_protected_path, parse_group_masks_str, parse_io_priority,
-    parse_priority_class, read_cpu_set, read_eco_qos, read_gpu_priority,
+    parse_priority_class, parse_priority_class_for_restore, read_cpu_set, read_eco_qos, read_gpu_priority,
     read_io_priority, read_memory_priority, read_power_throttling, read_priority,
     read_priority_boost, read_process_cpu_time_100ns, read_system_time_100ns,
     set_cpu_set, set_gpu_priority, set_io_priority, set_memory_priority, set_priority,
@@ -718,7 +718,7 @@ fn restore_frame_priority_map(baks: &mut HashMap<(i32, i64), FramePriorityBackup
             continue;
         }
         if let Some(ref cpu) = b.orig_cpu {
-            if let Some(cls) = parse_priority_class(cpu) {
+            if let Some(cls) = parse_priority_class_for_restore(cpu) {
                 let _ = set_priority(b.pid, cls);
             }
         }

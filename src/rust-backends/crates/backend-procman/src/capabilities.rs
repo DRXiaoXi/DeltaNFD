@@ -355,8 +355,16 @@ pub fn parse_priority_class(name: &str) -> Option<u32> {
         "Normal" => Some(0x0000_0020),
         "AboveNormal" => Some(0x0000_8000),
         "High" => Some(0x0000_0080),
-        "RealTime" => Some(0x0000_0100),
         _ => None,
+    }
+}
+
+/// Restoration-only parser: allows restoring a process whose original priority before DeltaNFD
+/// touched it was already RealTime, while keeping RealTime blocked for all new set/rule requests.
+pub fn parse_priority_class_for_restore(name: &str) -> Option<u32> {
+    match name.trim() {
+        "RealTime" => Some(0x0000_0100),
+        other => parse_priority_class(other),
     }
 }
 
@@ -1206,6 +1214,13 @@ pub fn read_process_cpu_time_100ns(pid: i32) -> Option<u64> {
 mod soft_cpuset_tests {
     use super::*;
     use crate::topology::{cpu_set_id_map, cpu_set_masks_supported};
+
+    #[test]
+    fn realtime_priority_is_rejected_for_set_but_allowed_for_restore() {
+        assert_eq!(parse_priority_class("RealTime"), None);
+        assert_eq!(parse_priority_class("High"), Some(0x0000_0080));
+        assert_eq!(parse_priority_class_for_restore("RealTime"), Some(0x0000_0100));
+    }
 
     #[test]
     fn soft_cpu_sets_available_and_readable_on_current_process() {

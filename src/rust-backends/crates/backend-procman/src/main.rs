@@ -11,6 +11,7 @@ mod worker;
 use capabilities::{
     can_open_write, clear_affinity, enumerate_pids, is_ace_protected, is_protected_path,
     parse_gpu_preference_name, parse_group_masks_str, parse_io_priority, parse_priority_class,
+    parse_priority_class_for_restore,
     priority_class_name, read_affinity, read_cpu_set, read_eco_qos, read_gpu_preference,
     read_gpu_priority, read_io_priority, read_memory_priority, read_priority, read_priority_boost,
     read_working_set_bytes, set_affinity, set_cpu_set, set_gpu_preference, set_gpu_priority,
@@ -581,10 +582,15 @@ fn handle_set(ctx: &BackendCommandContext) -> BackendResult {
                 || set_priority(id.pid, raw),
             ));
         } else {
+            let msg = if p.trim().eq_ignore_ascii_case("RealTime") {
+                "不允许设置实时（RealTime）优先级。"
+            } else {
+                "无效的 CPU 优先级档位。"
+            };
             outcomes.push(ProcmanCapOutcome {
                 capability: CAP_PRIORITY.to_string(),
                 status: "rejected".to_string(),
-                message: "无效的 CPU 优先级档位。".to_string(),
+                message: msg.to_string(),
                 actual_value: String::new(),
                 requires_review: false,
             });
@@ -718,7 +724,7 @@ fn handle_set(ctx: &BackendCommandContext) -> BackendResult {
 
 fn restore_record(rec: &ChangeRecord) -> CapResult {
     match rec.capability.as_str() {
-        CAP_PRIORITY => match parse_priority_class(&rec.original_value) {
+        CAP_PRIORITY => match parse_priority_class_for_restore(&rec.original_value) {
             Some(c) => set_priority(rec.pid, c),
             None => CapResult::err("原 CPU 优先级格式无效。"),
         },
