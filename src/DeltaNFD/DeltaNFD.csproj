@@ -1,0 +1,421 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.17763.0</TargetPlatformMinVersion>
+    <PublishAot Condition="'$(PublishAot)' == ''">true</PublishAot>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <OptimizationPreference>Size</OptimizationPreference>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <EventSourceSupport Condition="'$(PublishAot)' == 'true'">false</EventSourceSupport>
+    <DebuggerSupport Condition="'$(PublishAot)' == 'true'">false</DebuggerSupport>
+    <MetadataUpdaterSupport Condition="'$(PublishAot)' == 'true'">false</MetadataUpdaterSupport>
+    <HttpActivityPropagationSupport Condition="'$(PublishAot)' == 'true'">false</HttpActivityPropagationSupport>
+    <UseSystemResourceKeys Condition="'$(PublishAot)' == 'true'">true</UseSystemResourceKeys>
+    <RootNamespace>DeltaNFD</RootNamespace>
+    <AssemblyName>DeltaNFD</AssemblyName>
+    <AssemblyTitle>Delta NFD</AssemblyTitle>
+    <Product>Delta No FPS Drops</Product>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+
+    <Platforms>x86;x64;ARM64</Platforms>
+    <Platform Condition="'$(Platform)' == ''">x64</Platform>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' and '$(Platform)' == 'x86'">win-x86</RuntimeIdentifier>
+    <!-- Standalone test project-reference restore can use the SDK's AnyCPU default. -->
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' and ('$(Platform)' == 'x64' or '$(Platform)' == 'AnyCPU')">win-x64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' and '$(Platform)' == 'ARM64'">win-arm64</RuntimeIdentifier>
+
+    <UseWinUI>true</UseWinUI>
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+
+    <!-- 非打包部署：无需 MSIX 签名，构建后直接运行 exe -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+
+    <DefaultLanguage>zh-CN</DefaultLanguage>
+    <Version>0.9603</Version>
+    <!-- 日志头/程序集读取的显示版本（与关于卡 VersionText 保持一致） -->
+    <InformationalVersion>Alpha0.96-RC3</InformationalVersion>
+    <RuntimeUiEnabled Condition="'$(RuntimeUiEnabled)' == ''">true</RuntimeUiEnabled>
+    <IncludeBundledRuntimes Condition="'$(IncludeBundledRuntimes)' == ''">true</IncludeBundledRuntimes>
+    <!-- 应用图标（exe / 任务栏 / 托盘共用；托盘经 ExtractIconExW 从 exe 提取） -->
+    <ApplicationIcon>Assets\DeltaNFD.ico</ApplicationIcon>
+  </PropertyGroup>
+
+  <!-- In the unpackaged self-contained build, defer only the default SDK registration.
+       Program still calls Microsoft's generated undocked-registration helper on paths that use WinRT.
+       Never replace an explicitly requested initializer, bootstrap, deployment, or compatibility policy. -->
+  <PropertyGroup Condition="'$(WindowsAppSDKSelfContained)' == 'true' and '$(WindowsPackageType)' == 'None'
+          and '$(WindowsAppSdkAutoInitialize)' == '' and '$(WindowsAppSdkUndockedRegFreeWinRTInitialize)' != 'false'
+          and '$(WindowsAppSdkBootstrapInitialize)' != 'true' and '$(WindowsAppSdkDeploymentManagerInitialize)' != 'true'
+          and '$(WindowsAppSdkCompatibilityInitialize)' != 'true' and '$(WindowsAppSDKRuntimePatchLevel1)' == ''
+          and '$(WindowsAppSDKRuntimePatchLevel2)' == '' and '$(WindowsAppSDKDisabledChanges)' == ''">
+    <WindowsAppSdkAutoInitialize>false</WindowsAppSdkAutoInitialize>
+    <DefineConstants>$(DefineConstants);DELTANFD_LATE_WINAPPSDK</DefineConstants>
+    <_DeltaLateWinAppSdkHelper>GenerateUndockedRegFreeWinRTCS</_DeltaLateWinAppSdkHelper>
+  </PropertyGroup>
+  <!-- XamlPreCompile compiles Program before the SDK's normal BeforeCompile hook. Reuse its
+       input-producing target early on this lane; MSBuild executes it only once in this project. -->
+  <Target Name="PrepareLateWinAppSdkForMarkup" BeforeTargets="MarkupCompilePass1"
+          Condition="'$(_DeltaLateWinAppSdkHelper)' != ''" DependsOnTargets="$(_DeltaLateWinAppSdkHelper)" />
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="DeltaNFD.UnitTests" />
+    <EmbeddedResource Include="..\DeltaNFD.Execution\Execution\NonCppRuntime.catalog.json" LogicalName="NonCppRuntime.catalog.json" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="RuntimeUiEnabled" Value="$(RuntimeUiEnabled)" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Base" Version="1.8.251216001" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Foundation" Version="1.8.260803002" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.InteractiveExperiences" Version="1.8.260708001" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="1.8.260803003" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.DWrite" Version="1.8.25122902" />
+    <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="1.8.260804001" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.28000.2705" />
+    <PackageReference Include="CommunityToolkit.Mvvm" Version="8.4.2" />
+    <!-- Native NVAPI calls use direct signed System32\nvapi64.dll nvapi_QueryInterface P/Invoke (NvApiNative.cs); never ship NVIDIA's driver DLL. -->
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\..\LICENSE" Link="DELTA-NFD-LICENSE.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\COPYRIGHT" Link="COPYRIGHT" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\THIRD-PARTY-NOTICES.md" Link="THIRD-PARTY-NOTICES.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\licenses\GPL-3.0.txt" Link="licenses\GPL-3.0.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\licenses\MCP-SDK-Apache-2.0.txt" Link="licenses\MCP-SDK-Apache-2.0.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- 前后端分离 C1：前端只引用无执行实现的合同程序集，绝不引用执行库。 -->
+  <ItemGroup>
+    <Content Include="..\..\docs\Win10-DPC.md" Link="Docs\Pendulum\Win10-DPC.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <!-- T6：共享基础设施（Native/Services）物理移入 DeltaNFD.Shared，前端改为项目引用。 -->
+  <ItemGroup>
+    <ProjectReference Include="..\DeltaNFD.Contracts\DeltaNFD.Contracts.csproj" />
+    <ProjectReference Include="..\DeltaNFD.AgentBridge\DeltaNFD.AgentBridge.csproj" />
+    <ProjectReference Include="..\DeltaNFD.Shared\DeltaNFD.Shared.csproj" />
+    <ProjectReference Include="..\DeltaNFD.UpdateCore\DeltaNFD.UpdateCore.csproj" />
+  </ItemGroup>
+
+  <!-- The WinUI-free helper is built separately below, with isolated restore/intermediate paths. -->
+
+  <!-- 隔离构建时也不要把旧 obj 目录中的生成代码当作项目源码。 -->
+  <ItemGroup>
+    <Compile Remove="obj\**\*.cs" />
+    <Page Remove="obj\**\*.xaml" />
+  </ItemGroup>
+
+  <!-- 扩展优化库 优化数据库（JSON，随程序输出） -->
+  <ItemGroup>
+    <Content Include="Assets\TweakDb\**\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- 背景图（随程序输出；自 OpenAlphaV0.83 起安装包必须内置，见 HANDOFF §33.7）。
+       注意：IncludeBundledBackground=false 只用于排查问题的临时构建，发布构建不要传。 -->
+  <ItemGroup>
+    <Content Include="Assets\background.*" Condition="'$(IncludeBundledBackground)' != 'false'" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- 应用图标（exe/任务栏/托盘）+ 应用内 logo（标题栏 / 关于卡） -->
+  <ItemGroup>
+  <Content Include="Assets\ColorStudio\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  <Content Include="Assets\DeltaNFD.png" CopyToOutputDirectory="PreserveNewest" />
+  <Content Include="Assets\FeedbackGroupQr.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- 设置页致谢头像 -->
+  <ItemGroup>
+    <Content Include="Assets\ShaderGuide\*.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="Assets\Acknowledgements\*.jpg" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\Acknowledgements\*.png" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- 自动更新来源与网络参数（发布后可在安装目录直接改，无需重编译） -->
+  <ItemGroup>
+    <Content Include="Assets\UpdateConfig.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\..\installer\DeploymentControl.ps1" Link="Tools\DeploymentControl.ps1" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <!-- Retired install baseline stays in source only for historical identity evidence. -->
+    <Content Remove="Assets\Vc14Baseline14.42\**\*;Assets\Vc14FileRepair14.42\**\*;Assets\Vc14Baseline14.51\**\*;Assets\Vc14FileRepair14.51\**\*" />
+    <None Remove="Assets\Vc14Baseline14.42\**\*;Assets\Vc14FileRepair14.42\**\*;Assets\Vc14Baseline14.51\**\*;Assets\Vc14FileRepair14.51\**\*" />
+    <Content Include="Assets\DirectXRepair\**\*" Condition="'$(IncludeBundledRuntimes)' != 'false'" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\Vc14Baseline14.44\*.exe" Condition="'$(IncludeBundledRuntimes)' != 'false'" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\Vc14Baseline14.52\*.exe" Condition="'$(IncludeBundledRuntimes)' != 'false'" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="Assets\Vc14OwnershipOriginals\*.exe" Condition="'$(IncludeBundledRuntimes)' != 'false'" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Remove="Assets\DirectXRepair\**\*;Assets\Vc14Baseline14.44\**\*;Assets\Vc14Baseline14.52\**\*;Assets\Vc14OwnershipOriginals\**\*" Condition="'$(IncludeBundledRuntimes)' == 'false'" />
+    <None Remove="Assets\DirectXRepair\**\*;Assets\Vc14Baseline14.44\**\*;Assets\Vc14Baseline14.52\**\*;Assets\Vc14OwnershipOriginals\**\*" Condition="'$(IncludeBundledRuntimes)' == 'false'" />
+    <Content Remove="Assets\RuntimeHighFps\**\*" />
+    <None Remove="Assets\RuntimeHighFps\**\*" />
+    <HighFpsPayload Include="Assets\RuntimeHighFps\**\*" Exclude="Assets\RuntimeHighFps\2005\**\*;Assets\RuntimeHighFps\2008\**\*;Assets\RuntimeHighFps\2010\**\*;Assets\RuntimeHighFps\2012\**\*;Assets\RuntimeHighFps\2013\**\*" />
+    <Content Remove="Assets\RuntimeCppOfficial\**\*" />
+    <None Remove="Assets\RuntimeCppOfficial\**\*" />
+    <OfficialCppPayload Include="Assets\RuntimeCppOfficial\**\*" />
+    <Content Remove="Assets\Vc14FileRepair14.44\**\*" />
+    <None Remove="Assets\Vc14FileRepair14.44\**\*" />
+    <Vc14RepairPayload144 Include="Assets\Vc14FileRepair14.44\**\*" />
+    <Content Remove="Assets\Vc14FileRepair14.52\**\*" />
+    <None Remove="Assets\Vc14FileRepair14.52\**\*" />
+    <Vc14RepairPayload152 Include="Assets\Vc14FileRepair14.52\**\*" />
+  </ItemGroup>
+
+  <!-- MSI 的 WinSxS 路径不能进入 WinUI PRI 的区域限定符索引。 -->
+  <Target Name="CopyHighFpsPayloadToBuild" AfterTargets="Build" Condition="'$(IsDesignTimeBuild)' != 'true' and '$(IncludeBundledRuntimes)' != 'false'">
+    <Copy SourceFiles="@(HighFpsPayload)" DestinationFiles="@(HighFpsPayload->'$(OutDir)Assets\RuntimeHighFps\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(OfficialCppPayload)" DestinationFiles="@(OfficialCppPayload->'$(OutDir)Assets\RuntimeCppOfficial\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(Vc14RepairPayload152)" DestinationFiles="@(Vc14RepairPayload152->'$(OutDir)Assets\Vc14FileRepair14.52\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(Vc14RepairPayload144)" DestinationFiles="@(Vc14RepairPayload144->'$(OutDir)Assets\Vc14FileRepair14.44\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+  <Target Name="CopyHighFpsPayloadToPublish" AfterTargets="Publish" Condition="'$(IncludeBundledRuntimes)' != 'false'">
+    <Copy SourceFiles="@(HighFpsPayload)" DestinationFiles="@(HighFpsPayload->'$(PublishDir)Assets\RuntimeHighFps\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(OfficialCppPayload)" DestinationFiles="@(OfficialCppPayload->'$(PublishDir)Assets\RuntimeCppOfficial\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(Vc14RepairPayload152)" DestinationFiles="@(Vc14RepairPayload152->'$(PublishDir)Assets\Vc14FileRepair14.52\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="@(Vc14RepairPayload144)" DestinationFiles="@(Vc14RepairPayload144->'$(PublishDir)Assets\Vc14FileRepair14.44\%(RecursiveDir)%(Filename)%(Extension)')" SkipUnchangedFiles="true" />
+  </Target>
+
+  <!-- 无省电电源计划（CPU实验室导入用，显示名「无省电释放模式」） -->
+  <ItemGroup>
+    <Content Include="Assets\NoPowerSave-Scheme.pow" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- Retired repair assets must not leak from an old local checkout into a new build. -->
+  <ItemGroup>
+    <Content Remove="Assets\DotNetRepair\**\*;Assets\VCRedistRepair\**\*;Assets\VCRedist2015-2022-*.exe;Assets\VCRedistRepair.exe" />
+    <None Remove="Assets\DotNetRepair\**\*;Assets\VCRedistRepair\**\*;Assets\VCRedist2015-2022-*.exe;Assets\VCRedistRepair.exe" />
+  </ItemGroup>
+
+<!-- 前后端分离 C2/C3：把各官方后端 EXE 随构建复制到输出目录 Backends\<模块>\ 下（BackendPaths 的部署约定）。
+     渐进式 Rust 原生后端切换开关（-p:UseRustBackendAce=true 等；传 -p:UseAllRustBackends=true 可一键全切）。 -->
+  <PropertyGroup>
+    <UseAllRustBackends Condition="'$(UseAllRustBackends)' == ''">true</UseAllRustBackends>
+    <UseRustBackendAce Condition="'$(UseRustBackendAce)' == ''">$(UseAllRustBackends)</UseRustBackendAce>
+    <UseRustBackendCpuFrame Condition="'$(UseRustBackendCpuFrame)' == ''">$(UseAllRustBackends)</UseRustBackendCpuFrame>
+    <UseRustBackendGpu Condition="'$(UseRustBackendGpu)' == ''">$(UseAllRustBackends)</UseRustBackendGpu>
+    <UseRustBackendProcman Condition="'$(UseRustBackendProcman)' == ''">$(UseAllRustBackends)</UseRustBackendProcman>
+    <UseRustBackendRuntime Condition="'$(UseRustBackendRuntime)' == ''">$(UseAllRustBackends)</UseRustBackendRuntime>
+    <UseRustBackendSystem Condition="'$(UseRustBackendSystem)' == ''">$(UseAllRustBackends)</UseRustBackendSystem>
+    <UseRustFileUpdater Condition="'$(UseRustFileUpdater)' == ''">$(UseAllRustBackends)</UseRustFileUpdater>
+    <UseRustMcpHost Condition="'$(UseRustMcpHost)' == ''">$(UseAllRustBackends)</UseRustMcpHost>
+    <RustBackendsRoot>$(MSBuildThisFileDirectory)..\rust-backends</RustBackendsRoot>
+    <CargoExe Condition="'$(CargoExe)' == '' and Exists('$(USERPROFILE)\.cargo\bin\cargo.exe')">$(USERPROFILE)\.cargo\bin\cargo.exe</CargoExe>
+    <CargoExe Condition="'$(CargoExe)' == ''">cargo</CargoExe>
+    <CargoOffline Condition="'$(CargoOffline)' == ''">false</CargoOffline>
+    <_CargoOfflineFlag Condition="'$(CargoOffline)' == 'true'"> --offline</_CargoOfflineFlag>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <OfficialBackend Include="$(MSBuildThisFileDirectory)..\DeltaNFD.FileUpdater\DeltaNFD.FileUpdater.csproj" Condition="'$(UseRustFileUpdater)' != 'true'">
+      <ModuleFolder>updater</ModuleFolder>
+    </OfficialBackend>
+    <OfficialBackend Include="$(MSBuildThisFileDirectory)..\DeltaNFD.Backend.Ace\DeltaNFD.Backend.Ace.csproj" Condition="'$(UseRustBackendAce)' != 'true'">
+      <ModuleFolder>ace</ModuleFolder>
+    </OfficialBackend>
+    <OfficialBackend Include="$(MSBuildThisFileDirectory)..\DeltaNFD.Backend.Gpu\DeltaNFD.Backend.Gpu.csproj" Condition="'$(UseRustBackendGpu)' != 'true'">
+      <ModuleFolder>gpu</ModuleFolder>
+    </OfficialBackend>
+    <OfficialBackend Include="$(MSBuildThisFileDirectory)..\DeltaNFD.Backend.Runtime\DeltaNFD.Backend.Runtime.csproj" Condition="'$(UseRustBackendRuntime)' != 'true'">
+      <ModuleFolder>runtime</ModuleFolder>
+    </OfficialBackend>
+    <OfficialBackend Include="$(MSBuildThisFileDirectory)..\DeltaNFD.Backend.SystemMaintenance\DeltaNFD.Backend.SystemMaintenance.csproj" Condition="'$(UseRustBackendSystem)' != 'true'">
+      <ModuleFolder>system</ModuleFolder>
+    </OfficialBackend>
+    <OfficialBackend Include="$(MSBuildThisFileDirectory)..\DeltaNFD.Backend.CpuFrame\DeltaNFD.Backend.CpuFrame.csproj" Condition="'$(UseRustBackendCpuFrame)' != 'true'">
+      <ModuleFolder>cpuframe</ModuleFolder>
+    </OfficialBackend>
+    <OfficialBackend Include="$(MSBuildThisFileDirectory)..\DeltaNFD.Backend.Procman\DeltaNFD.Backend.Procman.csproj" Condition="'$(UseRustBackendProcman)' != 'true'">
+      <ModuleFolder>procman</ModuleFolder>
+    </OfficialBackend>
+  </ItemGroup>
+
+  <ItemGroup>
+    <RustOfficialBackend Include="delta-backend-ace" Condition="'$(UseRustBackendAce)' == 'true'">
+      <ModuleFolder>ace</ModuleFolder>
+      <ExecutableName>DeltaNFD.Backend.Ace.exe</ExecutableName>
+    </RustOfficialBackend>
+    <RustOfficialBackend Include="delta-backend-cpuframe" Condition="'$(UseRustBackendCpuFrame)' == 'true'">
+      <ModuleFolder>cpuframe</ModuleFolder>
+      <ExecutableName>DeltaNFD.Backend.CpuFrame.exe</ExecutableName>
+    </RustOfficialBackend>
+    <RustOfficialBackend Include="delta-backend-gpu" Condition="'$(UseRustBackendGpu)' == 'true'">
+      <ModuleFolder>gpu</ModuleFolder>
+      <ExecutableName>DeltaNFD.Backend.Gpu.exe</ExecutableName>
+    </RustOfficialBackend>
+    <RustOfficialBackend Include="delta-backend-procman" Condition="'$(UseRustBackendProcman)' == 'true'">
+      <ModuleFolder>procman</ModuleFolder>
+      <ExecutableName>DeltaNFD.Backend.Procman.exe</ExecutableName>
+    </RustOfficialBackend>
+    <RustOfficialBackend Include="delta-backend-runtime" Condition="'$(UseRustBackendRuntime)' == 'true'">
+      <ModuleFolder>runtime</ModuleFolder>
+      <ExecutableName>DeltaNFD.Backend.Runtime.exe</ExecutableName>
+    </RustOfficialBackend>
+    <RustOfficialBackend Include="delta-backend-system" Condition="'$(UseRustBackendSystem)' == 'true'">
+      <ModuleFolder>system</ModuleFolder>
+      <ExecutableName>DeltaNFD.Backend.SystemMaintenance.exe</ExecutableName>
+    </RustOfficialBackend>
+    <RustOfficialBackend Include="delta-file-updater" Condition="'$(UseRustFileUpdater)' == 'true'">
+      <ModuleFolder>updater</ModuleFolder>
+      <ExecutableName>DeltaNFD.FileUpdater.exe</ExecutableName>
+    </RustOfficialBackend>
+  </ItemGroup>
+
+  <Target Name="CopyRustOfficialBackendsToBuildOutput" AfterTargets="Build"
+          Condition="'$(IsDesignTimeBuild)' != 'true' and '$(BuildOfficialBackendComponents)' != 'false' and '@(RustOfficialBackend)' != ''">
+    <Exec WorkingDirectory="$(RustBackendsRoot)"
+          Command="&quot;$(CargoExe)&quot; build --release$(_CargoOfflineFlag) @(RustOfficialBackend->'--bin %(Identity)', ' ')" />
+    <RemoveDir Directories="$(OutDir)Backends\%(RustOfficialBackend.ModuleFolder)" />
+    <MakeDir Directories="$(OutDir)Backends\%(RustOfficialBackend.ModuleFolder)" />
+    <Copy SourceFiles="$(RustBackendsRoot)\target\release\%(RustOfficialBackend.Identity).exe"
+          DestinationFiles="$(OutDir)Backends\%(RustOfficialBackend.ModuleFolder)\%(RustOfficialBackend.ExecutableName)"
+          SkipUnchangedFiles="false" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\installer\DeploymentControl.ps1"
+          DestinationFiles="$(OutDir)Backends\updater\DeploymentControl.ps1"
+          SkipUnchangedFiles="false"
+          Condition="'$(UseRustFileUpdater)' == 'true'" />
+  </Target>
+
+  <Target Name="PublishRustOfficialBackendsToPublish" AfterTargets="Publish"
+          Condition="'$(IsDesignTimeBuild)' != 'true' and '$(PublishSelfContainedComponents)' == 'true' and '@(RustOfficialBackend)' != ''">
+    <Exec WorkingDirectory="$(RustBackendsRoot)"
+          Command="&quot;$(CargoExe)&quot; build --release$(_CargoOfflineFlag) @(RustOfficialBackend->'--bin %(Identity)', ' ')" />
+    <RemoveDir Directories="$(PublishDir)Backends\%(RustOfficialBackend.ModuleFolder)" />
+    <MakeDir Directories="$(PublishDir)Backends\%(RustOfficialBackend.ModuleFolder)" />
+    <Copy SourceFiles="$(RustBackendsRoot)\target\release\%(RustOfficialBackend.Identity).exe"
+          DestinationFiles="$(PublishDir)Backends\%(RustOfficialBackend.ModuleFolder)\%(RustOfficialBackend.ExecutableName)"
+          SkipUnchangedFiles="false" />
+    <Copy SourceFiles="$(MSBuildThisFileDirectory)..\..\installer\DeploymentControl.ps1"
+          DestinationFiles="$(PublishDir)Backends\updater\DeploymentControl.ps1"
+          SkipUnchangedFiles="false"
+          Condition="'$(UseRustFileUpdater)' == 'true'" />
+  </Target>
+
+  <Target Name="CopyOfficialBackendsToBuildOutput" AfterTargets="Build"
+          Condition="'$(IsDesignTimeBuild)' != 'true' and '$(BuildOfficialBackendComponents)' != 'false' and '@(OfficialBackend)' != ''"
+          Outputs="$(OutDir)Backends\%(OfficialBackend.ModuleFolder)\.build-stamp">
+    <MSBuild Projects="%(OfficialBackend.Identity)"
+             Targets="Restore;Build"
+             Properties="Configuration=$(Configuration);Platform=x64;SelfContained=true;NuGetAudit=$(NuGetAudit)"
+             RemoveProperties="TargetFramework;RuntimeIdentifier;TargetPlatformVersion;TargetPlatformMinVersion;BaseIntermediateOutputPath;BaseOutputPath;MSBuildProjectExtensionsPath;IntermediateOutputPath;OutputPath;OutDir;PublishAot" />
+    <MSBuild Projects="%(OfficialBackend.Identity)"
+             Targets="GetTargetPath"
+             Properties="Configuration=$(Configuration);Platform=x64;SelfContained=true"
+             RemoveProperties="TargetFramework;RuntimeIdentifier;TargetPlatformVersion;TargetPlatformMinVersion;BaseIntermediateOutputPath;BaseOutputPath;MSBuildProjectExtensionsPath;IntermediateOutputPath;OutputPath;OutDir;PublishAot">
+      <Output TaskParameter="TargetOutputs" ItemName="_OfficialBackendTargetPath" />
+    </MSBuild>
+    <PropertyGroup>
+      <_OfficialBackendRoot>@(_OfficialBackendTargetPath->'%(RootDir)%(Directory)')</_OfficialBackendRoot>
+      <_OfficialBackendDest>$(OutDir)Backends\%(OfficialBackend.ModuleFolder)</_OfficialBackendDest>
+    </PropertyGroup>
+    <ItemGroup>
+      <_OfficialBackendFile Include="$(_OfficialBackendRoot)*" />
+    </ItemGroup>
+    <MakeDir Directories="$(_OfficialBackendDest)" Condition="'@(_OfficialBackendFile)' != ''" />
+    <Copy SourceFiles="@(_OfficialBackendFile)"
+          DestinationFolder="$(_OfficialBackendDest)"
+          SkipUnchangedFiles="true" Condition="'@(_OfficialBackendFile)' != ''" />
+  </Target>
+
+  <!--
+    自包含发布布局：只有显式传 -p:PublishSelfContainedComponents=true 时才把六个官方后端
+    发布到发布目录。每个子项目使用各自隔离的 ArtifactsPath（不用共享中间目录），
+    因此不会互相覆盖 assets/deps。默认关闭，不影响普通 build / 调试发布。
+  -->
+  <PropertyGroup>
+    <PublishSelfContainedComponents Condition="'$(PublishSelfContainedComponents)' == ''">false</PublishSelfContainedComponents>
+    <PublishComponentsArtifactsPath Condition="'$(PublishComponentsArtifactsPath)' == ''">$(BaseIntermediateOutputPath)official-components</PublishComponentsArtifactsPath>
+  </PropertyGroup>
+
+  <Target Name="PublishOfficialBackendsToPublish" AfterTargets="Publish"
+          Condition="'$(IsDesignTimeBuild)' != 'true' and '$(PublishSelfContainedComponents)' == 'true' and '@(OfficialBackend)' != ''">
+    <MSBuild Projects="%(OfficialBackend.Identity)"
+             Targets="Restore;Publish"
+             BuildInParallel="false"
+             Properties="Configuration=$(Configuration);Platform=x64;SelfContained=true;UseArtifactsOutput=true;ArtifactsPath=$(PublishComponentsArtifactsPath);PublishDir=$(PublishDir)Backends\%(OfficialBackend.ModuleFolder)\;NuGetAudit=$(NuGetAudit)"
+             RemoveProperties="TargetFramework;TargetPlatformVersion;TargetPlatformMinVersion;BaseIntermediateOutputPath;BaseOutputPath;MSBuildProjectExtensionsPath;IntermediateOutputPath;OutputPath;OutDir;PublishAot" />
+  </Target>
+
+  <!-- Offline mode removed: no helper is built, copied or published. -->
+
+  <!-- Unpackaged WinUI resources are not included by the .NET publish item list.
+       Generate them in this build's paths and publish the exact generated files. -->
+  <Target Name="IncludeWinUiResourcesInPublish" AfterTargets="ComputeResolvedFilesToPublishList"
+          DependsOnTargets="CopyGeneratedXaml;_GenerateProjectPriFile"
+          Condition="'$(UseWinUI)' == 'true' and '$(IsDesignTimeBuild)' != 'true'">
+    <ItemGroup>
+      <_WinUiPublishXbf Include="@(GeneratedXamlDest)" Condition="'%(GeneratedXamlDest.Extension)' == '.xbf'" />
+    </ItemGroup>
+    <Error Condition="'@(_WinUiPublishXbf)' == ''" Text="WinUI publish has no generated XBF resources; publication is blocked." />
+    <Error Condition="!Exists('%(_WinUiPublishXbf.Identity)')" Text="WinUI resource missing: %(_WinUiPublishXbf.Identity)" />
+    <Error Condition="'$(ProjectPriFullPath)' == '' or !Exists('$(ProjectPriFullPath)')" Text="WinUI resource index missing: $(ProjectPriFullPath)" />
+    <ItemGroup>
+      <ResolvedFileToPublish Include="@(_WinUiPublishXbf)" Exclude="@(ResolvedFileToPublish)">
+        <RelativePath>$([MSBuild]::MakeRelative('$(TargetDir)', '%(_WinUiPublishXbf.FullPath)'))</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+      <ResolvedFileToPublish Include="$(ProjectPriFullPath)" Exclude="@(ResolvedFileToPublish)">
+        <RelativePath>$(ProjectPriFileName)</RelativePath>
+        <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+
+  <!-- Drop unreferenced WinAppSDK ML/deployment payloads, leaked referenced PDBs, and non-zh/en MUI locales.
+       Zero WinUI/WindowsAppRuntime binaries import them and WindowsAppSDK.manifest has no <file> entry for them. -->
+  <Target Name="ExcludeUnusedWinAppSdkMlPayloads" AfterTargets="ComputeResolvedFilesToPublishList"
+          Condition="'$(WindowsAppSDKSelfContained)' == 'true'">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="'%(Extension)' == '.pdb'
+                                     or '%(Filename)%(Extension)' == 'onnxruntime.dll'
+                                     or '%(Filename)%(Extension)' == 'onnxruntime_providers_shared.dll'
+                                     or '%(Filename)%(Extension)' == 'DirectML.dll'
+                                     or '%(Filename)%(Extension)' == 'WindowsAppSdk.AppxDeploymentExtensions.Desktop.dll'
+                                     or ($([System.String]::Copy('%(Filename)%(Extension)').StartsWith('Microsoft.Windows.AI.')) and '%(Extension)' == '.winmd')
+                                     or ($([System.String]::Copy('%(Filename)%(Extension)').StartsWith('Microsoft.Windows.Vision')) and '%(Extension)' == '.winmd')
+                                     or '%(Filename)%(Extension)' == 'Microsoft.Windows.Widgets.winmd'
+                                     or ('%(Extension)' == '.mui'
+                                         and !$([System.String]::Copy('%(RelativePath)').StartsWith('zh-CN\', System.StringComparison.OrdinalIgnoreCase))
+                                         and !$([System.String]::Copy('%(RelativePath)').StartsWith('zh-TW\', System.StringComparison.OrdinalIgnoreCase))
+                                         and !$([System.String]::Copy('%(RelativePath)').StartsWith('en-us\', System.StringComparison.OrdinalIgnoreCase)))" />
+    </ItemGroup>
+  </Target>
+
+  <Target Name="BuildMcpHostToOutput" AfterTargets="Build"
+          Condition="'$(IsDesignTimeBuild)' != 'true' and '$(BuildMcpHost)' != 'false'">
+    <Exec Condition="'$(UseRustMcpHost)' == 'true'"
+          WorkingDirectory="$(RustBackendsRoot)"
+          Command="&quot;$(CargoExe)&quot; build --release$(_CargoOfflineFlag) -p mcp-host" />
+    <MakeDir Condition="'$(UseRustMcpHost)' == 'true'" Directories="$(TargetDir)Tools\Mcp" />
+    <Copy Condition="'$(UseRustMcpHost)' == 'true'"
+          SourceFiles="$(RustBackendsRoot)\target\release\delta-mcp-host.exe"
+          DestinationFiles="$(TargetDir)Tools\Mcp\DeltaNFD.Mcp.exe"
+          SkipUnchangedFiles="true" />
+    <Exec Condition="'$(UseRustMcpHost)' != 'true'"
+          Command="dotnet publish &quot;$(MSBuildThisFileDirectory)..\DeltaNFD.Mcp\DeltaNFD.Mcp.csproj&quot; -c $(Configuration) -r win-x64 -p:PublishAot=false -p:SelfContained=false -o &quot;$(TargetDir)Tools\Mcp&quot; --nologo -v:minimal" />
+  </Target>
+  <Target Name="PublishMcpHostToOutput" AfterTargets="Publish"
+          Condition="'$(IsDesignTimeBuild)' != 'true' and '$(BuildMcpHost)' != 'false'">
+    <PropertyGroup>
+      <_McpPublishRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(PublishDir)'))</_McpPublishRoot>
+      <_McpPublishOut>$(_McpPublishRoot)Tools\Mcp</_McpPublishOut>
+    </PropertyGroup>
+    <RemoveDir Directories="$(_McpPublishOut)" />
+    <Exec Condition="'$(UseRustMcpHost)' == 'true'"
+          WorkingDirectory="$(RustBackendsRoot)"
+          Command="&quot;$(CargoExe)&quot; build --release$(_CargoOfflineFlag) -p mcp-host" />
+    <MakeDir Condition="'$(UseRustMcpHost)' == 'true'" Directories="$(_McpPublishOut)" />
+    <Copy Condition="'$(UseRustMcpHost)' == 'true'"
+          SourceFiles="$(RustBackendsRoot)\target\release\delta-mcp-host.exe"
+          DestinationFiles="$(_McpPublishOut)\DeltaNFD.Mcp.exe"
+          SkipUnchangedFiles="true" />
+    <Exec Condition="'$(UseRustMcpHost)' != 'true'"
+          Command="dotnet publish &quot;$(MSBuildThisFileDirectory)..\DeltaNFD.Mcp\DeltaNFD.Mcp.csproj&quot; -c $(Configuration) -r win-x64 -p:PublishAot=true -o &quot;$(_McpPublishOut)&quot; --nologo -v:minimal" />
+  </Target>
+
+  <ItemGroup><ProjectReference Include="../DeltaNFD.Inspection/DeltaNFD.Inspection.csproj" /></ItemGroup>
+  <Import Project="..\..\native\FrameMini\FrameMini.targets" />
+</Project>

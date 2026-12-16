@@ -1,0 +1,94 @@
+<UserControl x:Class="DeltaNFD.Controls.NvidiaColorPanel"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:DeltaNFD.Controls" Foreground="{ThemeResource DeskP2TextBrush}">
+    <UserControl.Resources>
+        <Style x:Key="NvHeading" TargetType="TextBlock"><Setter Property="FontSize" Value="21"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="AutomationProperties.HeadingLevel" Value="Level2"/></Style>
+        <Style x:Key="NvSection" TargetType="TextBlock"><Setter Property="FontSize" Value="16"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="AutomationProperties.HeadingLevel" Value="Level3"/></Style>
+        <Style x:Key="NvNote" TargetType="TextBlock"><Setter Property="FontSize" Value="13"/><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="Foreground" Value="{ThemeResource DeskP2MutedBrush}"/></Style>
+        <Style x:Key="NvNumber" TargetType="NumberBox"><Setter Property="Width" Value="85"/><Setter Property="MinWidth" Value="0"/><Setter Property="VerticalAlignment" Value="Bottom"/><Setter Property="SpinButtonPlacementMode" Value="Compact"/><Setter Property="PlaceholderText" Value="多值"/></Style>
+        <Style x:Key="NvUnit" TargetType="TextBlock" BasedOn="{StaticResource NvNote}"><Setter Property="VerticalAlignment" Value="Bottom"/><Setter Property="Margin" Value="0,0,0,8"/></Style>
+    </UserControl.Resources>
+    <StackPanel Spacing="10">
+        <Border Background="{ThemeResource DeskP2CardBrush}" BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="1" CornerRadius="12">
+            <Grid x:Name="WorkspaceGrid" SizeChanged="Workspace_SizeChanged">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition x:Name="DeviceCol" Width="0"/></Grid.ColumnDefinitions>
+                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                <Border x:Name="EditorPane" Padding="20,17,20,20">
+                    <StackPanel Spacing="12">
+                        <StackPanel Spacing="3">
+                            <TextBlock Text="桌面颜色草稿" Style="{StaticResource NvHeading}"/>
+                            <TextBlock Text="调整下方参数不会改变屏幕。这是 NVIDIA 方案，不是 ICC 配置。" Style="{StaticResource NvNote}"/>
+                        </StackPanel>
+                        <StackPanel x:Name="EditorFields" Spacing="8">
+                            <ComboBox x:Name="ChannelSelector" Header="颜色通道" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="Channel_Changed" AutomationProperties.Name="编辑颜色通道">
+                                <ComboBoxItem Content="全部通道（RGB）"/><ComboBoxItem Content="红色（R）"/><ComboBoxItem Content="绿色（G）"/><ComboBoxItem Content="蓝色（B）"/>
+                            </ComboBox>
+                            <TextBlock x:Name="ChannelHint" Style="{StaticResource NvNote}" Text="三个通道联调；改动一项不会覆盖其他项。"/>
+                            <Grid ColumnSpacing="7" RowSpacing="4">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <Slider x:Name="BrightnessSlider" Header="亮度" Minimum="0" Maximum="100" Value="50" StepFrequency="1" ValueChanged="Slider_Changed" AutomationProperties.Name="草稿亮度，百分比"/>
+                                <NumberBox x:Name="BrightnessNumber" Grid.Column="1" Style="{StaticResource NvNumber}" Minimum="0" Maximum="100" Value="50" SmallChange="1" ValueChanged="Number_Changed" AutomationProperties.Name="输入亮度，百分比"/><TextBlock Grid.Column="2" Text="%" Style="{StaticResource NvUnit}"/>
+                                <Slider x:Name="ContrastSlider" Grid.Row="1" Header="对比度" Minimum="0" Maximum="100" Value="50" StepFrequency="1" ValueChanged="Slider_Changed" AutomationProperties.Name="草稿对比度，百分比"/>
+                                <NumberBox x:Name="ContrastNumber" Grid.Row="1" Grid.Column="1" Style="{StaticResource NvNumber}" Minimum="0" Maximum="100" Value="50" SmallChange="1" ValueChanged="Number_Changed" AutomationProperties.Name="输入对比度，百分比"/><TextBlock Grid.Row="1" Grid.Column="2" Text="%" Style="{StaticResource NvUnit}"/>
+                                <Slider x:Name="GammaSlider" Grid.Row="2" Header="伽马" Minimum="0.30" Maximum="2.80" Value="1" StepFrequency="0.01" SmallChange="0.01" LargeChange="0.1" ValueChanged="Slider_Changed" AutomationProperties.Name="草稿伽马"/>
+                                <NumberBox x:Name="GammaNumber" Grid.Row="2" Grid.Column="1" Style="{StaticResource NvNumber}" Minimum="0.30" Maximum="2.80" Value="1" SmallChange="0.01" LargeChange="0.1" ValueChanged="Number_Changed" AutomationProperties.Name="输入伽马，0.30 至 2.80"/>
+                            </Grid>
+                            <Border Height="1" Background="{ThemeResource DeskP2StrokeBrush}" Margin="0,4"/>
+                            <TextBlock Text="整屏参数" Style="{StaticResource NvSection}"/>
+                            <Grid ColumnSpacing="7" RowSpacing="4">
+                                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                <Slider x:Name="VibranceSlider" Header="数字鲜艳度" Minimum="0" Maximum="100" Value="50" StepFrequency="1" ValueChanged="Slider_Changed" AutomationProperties.Name="草稿数字鲜艳度，整屏百分比"/>
+                                <NumberBox x:Name="VibranceNumber" Grid.Column="1" Style="{StaticResource NvNumber}" Minimum="0" Maximum="100" Value="50" SmallChange="1" ValueChanged="Number_Changed" AutomationProperties.Name="输入整屏数字鲜艳度，百分比"/><TextBlock Grid.Column="2" Text="%" Style="{StaticResource NvUnit}"/>
+                                <Slider x:Name="HueSlider" Grid.Row="1" Header="色调" Minimum="0" Maximum="359" Value="0" StepFrequency="1" SmallChange="1" LargeChange="15" ValueChanged="Slider_Changed" AutomationProperties.Name="草稿色调，整屏角度"/>
+                                <NumberBox x:Name="HueNumber" Grid.Row="1" Grid.Column="1" Style="{StaticResource NvNumber}" Minimum="0" Maximum="359" Value="0" SmallChange="1" LargeChange="15" ValueChanged="Number_Changed" AutomationProperties.Name="输入整屏色调，0 至 359 度"/><TextBlock Grid.Row="1" Grid.Column="2" Text="°" Style="{StaticResource NvUnit}"/>
+                            </Grid>
+                            <Button x:Name="ResetButton" Content="草稿恢复中性" Click="Reset_Click" AutomationProperties.HelpText="仅把方案参数设为中性，不恢复显示器原值。"/>
+                        </StackPanel>
+                        <Border Height="1" Background="{ThemeResource DeskP2StrokeBrush}"/>
+                        <StackPanel Spacing="7">
+                            <TextBox x:Name="NameBox" Header="方案名称" Text="中性" MaxLength="128" TextChanged="Name_Changed" AutomationProperties.Name="NVIDIA 方案名称"/>
+                            <TextBlock x:Name="NameError" Visibility="Collapsed" Style="{StaticResource NvNote}" AutomationProperties.LiveSetting="Polite"/>
+                            <controls:DeskFlowPanel Spacing="8" RowSpacing="6">
+                                <Button x:Name="ImportButton" Content="导入 JSON…" Click="Import_Click"/><Button x:Name="ExportButton" Content="导出 JSON…" Click="Export_Click"/>
+                                <Button x:Name="ShareButton" Content="送到工坊" Click="Share_Click" AutomationProperties.HelpText="只转入工坊的待提交区，不自动上传。"/>
+                            </controls:DeskFlowPanel>
+                            <TextBlock x:Name="DraftNotice" Style="{StaticResource NvNote}" FontWeight="SemiBold" IsTextSelectionEnabled="True" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+                <Border x:Name="DevicePane" Grid.Row="1" Padding="20,17,20,20" Background="{ThemeResource DeskP2InsetBrush}" BorderBrush="{ThemeResource DeskP2StrokeBrush}" BorderThickness="0,1,0,0" CornerRadius="0,0,11,11">
+                    <StackPanel Spacing="12">
+                        <StackPanel Spacing="6">
+                            <TextBlock Text="应用到显示器" Style="{StaticResource NvHeading}"/>
+                            <ComboBox x:Name="OutputSelector" Header="显示目标" HorizontalAlignment="Stretch" PlaceholderText="选择显示器" SelectionChanged="Output_Changed" AutomationProperties.Name="目标物理显示器"/>
+                            <TextBlock x:Name="OutputState" Text="进入栏目后读取显示器，不会写入设置。" Style="{StaticResource NvNote}" AutomationProperties.LiveSetting="Polite"/>
+                        </StackPanel>
+                        <StackPanel Spacing="5">
+                            <TextBlock Text="驱动能力与当前值" Style="{StaticResource NvSection}"/>
+                            <TextBlock x:Name="CapabilityText" Text="尚未读取驱动。" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                        </StackPanel>
+                        <controls:DeskFlowPanel Spacing="8" RowSpacing="6">
+                            <Button x:Name="ApplyButton" Content="应用可写项…" Style="{StaticResource DeskPrimaryButtonStyle}" Click="Apply_Click"/>
+                            <Button x:Name="RestoreButton" Content="恢复设备原值…" Click="Restore_Click"/>
+                            <Button x:Name="RefreshButton" Content="重新检测" Click="Refresh_Click"/><Button x:Name="ReadButton" Content="读数填入草稿" Click="Read_Click" AutomationProperties.HelpText="只填入已读取的值，保留没有读数的草稿参数。"/>
+                        </controls:DeskFlowPanel>
+                        <TextBlock x:Name="WriteHint" Style="{StaticResource NvNote}"/>
+                        <Border Height="1" Background="{ThemeResource DeskP2StrokeBrush}"/>
+                        <StackPanel Spacing="7">
+                            <TextBlock x:Name="ManualHeading" Text="手动参数清单" Style="{StaticResource NvSection}"/>
+                            <TextBlock x:Name="ManualPath" Text="可复制以下参数，供 NVIDIA 输出的显示器使用。" Style="{StaticResource NvNote}"/>
+                            <TextBlock x:Name="ManualValues" TextWrapping="Wrap" FontSize="13" IsTextSelectionEnabled="True"/>
+                            <controls:DeskFlowPanel Spacing="8" RowSpacing="6">
+                                <Button x:Name="CopyButton" Content="复制参数" Click="Copy_Click"/><Button x:Name="ManualButton" Content="打开 NVIDIA 控制面板" Click="Manual_Click"/>
+                            </controls:DeskFlowPanel>
+                        </StackPanel>
+                        <TextBlock x:Name="NoticeText" Style="{StaticResource NvNote}" FontWeight="SemiBold" IsTextSelectionEnabled="True" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+                    </StackPanel>
+                </Border>
+            </Grid>
+        </Border>
+    </StackPanel>
+</UserControl>

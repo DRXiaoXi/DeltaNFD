@@ -1,0 +1,49 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/delta-v1-backend-sdk",
+    "crates/delta-v1-contract-probe",
+    "crates/backend-ace",
+    "crates/backend-cpuframe",
+    "crates/backend-gpu",
+    "crates/backend-procman",
+    "crates/backend-runtime",
+    "crates/backend-system",
+    "crates/file-updater",
+    "crates/mcp-host",
+]
+
+[workspace.package]
+version = "0.9603.0"
+edition = "2021"
+license = "GPL-3.0-only"
+
+[workspace.dependencies]
+base64 = "0.22"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+uuid = { version = "1.0", features = ["v4"] }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_IO",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Pipes",
+    "Win32_System_Power",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Registry",
+    "Win32_System_Services",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_WindowsProgramming",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

@@ -1,0 +1,529 @@
+using System.Diagnostics;
+using Microsoft.Win32;
+using DeltaNFD.Services;
+using DeltaNFD.Services.TweakDb;
+
+namespace DeltaNFD.Inspection;
+/// <summary>Read-only inspection shared by the UI and backend. No system mutations.</summary>
+public sealed class ShaderInspection
+{
+    private readonly GameTargetService _target;
+    private readonly Func<ShaderDriverReading> _driverReader;
+    private const string DisplayClassPath = @"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}";
+    private const int MinDriverVersion = 57688;
+    private const int Driver621Version = 62100;
+    private const int GameVerAbnormalThreshold = 2;
+    public Task<ShaderStatus> GetStatusAsync() => DeltaNFD.Inspection.InspectionScheduler.Run(() =>
+    {
+        using var operation = _target.BeginOperation();
+        if (_target.IsCustom)
+            return new ShaderStatus
+            {
+                IsNvidia = false,
+                DriverState = ShaderDriverState.NotApplicable,
+                DriverAdvice = GameTargetService.DeltaOnlyMessage,
+                IsGameRunning = false,
+            };
+        var reading = _driverReader();
+        var gpuState = reading.State;
+        var driverVersion = reading.Version;
+        var isNvidia = gpuState == ShaderGpuDetectionState.Nvidia;
+        double psoSizeMb = 0;
+        var psoPaths = DeltaForceLocator.FindPsoCachePaths();
+        var psoPath = psoPaths.FirstOrDefault() ?? "";
+        foreach (var path in psoPaths)
+        {
+            psoSizeMb += GetDirectorySizeMb(path);
+        }
+
+        var(state, advice) = BuildDriverAdvice(gpuState, driverVersion);
+
+        return new ShaderStatus
+        {
+            IsNvidia = isNvidia,
+            GpuDetectionState = gpuState,
+            DriverVersion = driverVersion,
+            DriverVersionRaw = reading.Raw,
+            DriverVersionSource = reading.Source,
+            DriverAdapterName = reading.Adapter,
+            DriverState = state,
+            DriverAdvice = advice,
+            PsoCachePath = psoPath,
+            PsoCachePaths = psoPaths.ToList(),
+            PsoCacheSizeMb = Math.Round(psoSizeMb, 1),
+            IsGameRunning = DeltaForceLocator.IsGameRunning(),
+        };
+    });
+    internal ShaderDriverReading? ReadDefaultGameDriver()
+    {
+        using var operation = _target.BeginOperation();
+        return _target.IsCustom ? null : _driverReader();
+    }
+
+    public static ShaderDriverReading ReadCurrentDriver() => ReadNvidiaDriver();
+
+    private static ShaderDriverReading ReadNvidiaDriver()
+    {
+        var foundNvidiaNative = false;
+        var present = new List<(string Name, string Pnp, string Raw, string Version, bool Healthy)>();
+        var anyAdapter = false;
+        var enumComplete = false;
+        try
+        {
+            enumComplete = DeltaNFD.Native.NativeSystemProbe.TryEnumeratePresentDisplayAdapters(out var adapters);
+            anyAdapter = adapters.Count > 0;
+            foreach (var adapter in adapters)
+            {
+                if (!IsNvidiaAdapter(adapter.ProviderName, adapter.Name, adapter.PnpDeviceId))
+                    continue;
+                foundNvidiaNative = true;
+                if (!TryFormatDriverVersion(adapter.DriverVersion, out var version))
+                    continue;
+                present.Add((adapter.Name, adapter.PnpDeviceId, adapter.DriverVersion, version, adapter.Healthy));
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("显卡检测：SetupAPI 显卡枚举失败", ex);
+        }
+
+        if (present.Count > 0)
+        {
+            var chosen = present.Where(p => p.Healthy).OrderByDescending(p => ToVersionNumber(p.Version) ?? 0).FirstOrDefault();
+            if (chosen == default)
+                chosen = present.OrderByDescending(p => ToVersionNumber(p.Version) ?? 0).First();
+            return LogDriverReading(new ShaderDriverReading(ShaderGpuDetectionState.Nvidia, chosen.Version, chosen.Raw, "SetupAPI", chosen.Name, chosen.Pnp));
+        }
+
+        // SetupAPI 可用且明确列出了当前在位显示适配器、但没有 NVIDIA：不采用注册表里的残留/旧卡条目。
+        if (enumComplete && anyAdapter)
+        {
+            return foundNvidiaNative ? LogDriverReading(new ShaderDriverReading(ShaderGpuDetectionState.Nvidia, "", "", "SetupAPI", "")) : new ShaderDriverReading(ShaderGpuDetectionState.NotPresent, "");
+        }
+
+        var registry = ReadNvidiaFromRegistry(out var foundNvidiaRegistry);
+        if (registry is not null)
+            return LogDriverReading(new ShaderDriverReading(ShaderGpuDetectionState.Nvidia, registry.Value.Version, registry.Value.Raw, "注册表", registry.Value.Adapter));
+        return foundNvidiaNative || foundNvidiaRegistry ? new ShaderDriverReading(ShaderGpuDetectionState.Nvidia, "") : new ShaderDriverReading(ShaderGpuDetectionState.Unknown, "");
+    }
+
+    private static (string Version, string Raw, string Adapter)? ReadNvidiaFromRegistry(out bool foundNvidia)
+    {
+        foundNvidia = false;
+        (string Version, string Raw, string Adapter)? best = null;
+        var bestNumber = -1;
+        try
+        {
+            using var displayClass = Registry.LocalMachine.OpenSubKey(DisplayClassPath);
+            if (displayClass is null)
+                return null;
+            foreach (var subName in displayClass.GetSubKeyNames())
+            {
+                if (subName.Length != 4 || !subName.All(char.IsDigit))
+                    continue;
+                try
+                {
+                    using var key = displayClass.OpenSubKey(subName);
+                    if (key is null || !IsNvidiaAdapter(key.GetValue("ProviderName") as string, key.GetValue("DriverDesc") as string, key.GetValue("MatchingDeviceId") as string))
+                        continue;
+                    foundNvidia = true;
+                    var raw = key.GetValue("DriverVersion") as string ?? "";
+                    if (!TryFormatDriverVersion(raw, out var version))
+                        continue;
+                    var number = ToVersionNumber(version) ?? 0;
+                    if (number <= bestNumber)
+                        continue;
+                    bestNumber = number;
+                    best = (version, raw, key.GetValue("DriverDesc") as string ?? subName);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error($"显卡检测：读取显示适配器 {subName} 失败", ex);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("显卡检测：显示类注册表读取失败", ex);
+        }
+
+        return best;
+    }
+
+    private static readonly object DriverLogGate = new();
+    private static string _lastDriverLogKey = "";
+    private static ShaderDriverReading LogDriverReading(ShaderDriverReading reading)
+    {
+        var key = $"{reading.State}|{reading.Version}|{reading.Raw}|{reading.Source}|{reading.Adapter}";
+        lock (DriverLogGate)
+        {
+            if (key == _lastDriverLogKey)
+                return reading;
+            _lastDriverLogKey = key;
+        }
+
+        Log.Info($"显卡检测：适配器={reading.Adapter}；原始版本={reading.Raw}；显示版本={reading.Version}；来源={reading.Source}；状态={reading.State}");
+        return reading;
+    }
+
+    internal static bool IsNvidiaAdapter(string? provider, string? description, string? deviceId)
+    {
+        if (deviceId?.Contains("VEN_10DE", StringComparison.OrdinalIgnoreCase) == true)
+            return true;
+        if (deviceId?.Contains("VEN_", StringComparison.OrdinalIgnoreCase) == true)
+            return false;
+        return provider?.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) == true || description?.Contains("NVIDIA", StringComparison.OrdinalIgnoreCase) == true;
+    }
+
+    internal static bool TryFormatDriverVersion(string? raw, out string version)
+    {
+        version = "";
+        if (string.IsNullOrWhiteSpace(raw))
+            return false;
+        var digits = new string (raw.Where(char.IsDigit).ToArray());
+        if (digits.Length < 5 || !int.TryParse(digits[^5..^2], out var major) || !int.TryParse(digits[^2..], out var minor))
+            return false;
+        version = $"{major}.{minor:00}";
+        return true;
+    }
+
+    internal static (ShaderDriverState State, string Advice) BuildDriverAdvice(ShaderGpuDetectionState gpuState, string version)
+    {
+        if (gpuState == ShaderGpuDetectionState.Unknown)
+        {
+            return (ShaderDriverState.NotApplicable, "显卡信息读取失败，暂无法判定 N 卡驱动状态。");
+        }
+
+        if (gpuState == ShaderGpuDetectionState.NotPresent)
+        {
+            return (ShaderDriverState.NotApplicable, "未检测到 N 卡，无需驱动适配检查（AMD / Intel 显卡可忽略本项）。");
+        }
+
+        // "576.88" → 57688（与 WMI 末 5 位同构），便于比较
+        var parts = version.Split('.');
+        if (parts.Length != 2 || !int.TryParse(parts[0], out var major) || !int.TryParse(parts[1], out var minor)
+            || major is < 0 or > 9999 || minor is < 0 or > 99)
+        {
+            return (ShaderDriverState.NotApplicable, "驱动版本读取失败，请通过 GeForce App / nvidia.cn 确认驱动版本。");
+        }
+
+        var versionNumber = major * 100 + minor;
+        if (versionNumber < MinDriverVersion)
+        {
+            return (ShaderDriverState.TooOld, $"⚠ 驱动过老（{version}）：着色器渲染使用旧方法，不适合现在的三角洲。" + "建议升级到 576.88 或更新的驱动，并在升级后一键清除旧着色器文件重新编译。");
+        }
+
+        if (major == 591)
+            return (ShaderDriverState.ProblemSeries, $"⚠ 591 系问题驱动（{version}）：本工具将此系列列为三角洲兼容性问题驱动。建议更换其他系列的合适驱动；更换后清理旧着色器并重新预热。");
+        return (ShaderDriverState.Ok, $"✓ 已读取驱动版本（{version}），缓存状态请查看着色器健康检测。");
+    }
+
+    private const long NvphMinBytes = 256L * 1024 * 1024;
+    private const int NvphMinLargeCount = 2;
+
+    /// <summary>Win11 24H2 起始 build；低于此版本的系统不提供驱动托管缓存路径。</summary>
+    private const int Win11R24H2Build = 26100;
+    public Task<ShaderDiagnosis> DiagnoseAsync() => DeltaNFD.Inspection.InspectionScheduler.Run(() =>
+    {
+        using var operation = _target.BeginOperation();
+        return _target.IsCustom ? new ShaderDiagnosis
+        {
+            Level = ShaderDiagLevel.NotApplicable,
+            Summary = GameTargetService.DeltaOnlyMessage,
+            Details = [],
+            Advice = ""
+        }
+
+        : DiagnoseInstallations();
+    });
+
+    private ShaderDiagnosis DiagnoseInstallations()
+    {
+        var roots = DeltaForceLocator.FindRoots().ToArray();
+        if (roots.Length < 2) return DiagnoseAt(DeltaForceLocator.FindPsoCachePath(), inspectSystemCache: true);
+        var results = roots.Select(root => (Root: root, Result: DiagnoseAt(
+            DeltaForceLocator.FindPsoCachePaths([root]).FirstOrDefault() ?? "", inspectSystemCache: true))).ToArray();
+        static int Rank(ShaderDiagLevel level) => level switch
+        {
+            ShaderDiagLevel.Abnormal or ShaderDiagLevel.AbnormalDriverIssue => 5,
+            ShaderDiagLevel.Warning => 4, ShaderDiagLevel.Info => 3,
+            ShaderDiagLevel.NotApplicable => 2, _ => 1,
+        };
+        var worst = results.OrderByDescending(i => Rank(i.Result.Level)).First().Result;
+        return new ShaderDiagnosis
+        {
+            Level = worst.Level, Advice = worst.Advice,
+            CacheLayout = results.All(i => i.Result.CacheLayout == worst.CacheLayout) ? worst.CacheLayout : ShaderCacheLayout.Unspecified,
+            IsLayoutUncertain = results.Any(i => i.Result.IsLayoutUncertain),
+            Summary = $"已检测 {results.Length} 个所选安装目录：" + worst.Summary,
+            Details = results.SelectMany(i => new[] { "安装目录：" + i.Root, i.Result.Summary }.Concat(i.Result.Details)).ToList(),
+        };
+    }
+    internal ShaderDiagnosis DiagnoseAt(string psoPath, bool inspectSystemCache = false)
+    {
+        if (psoPath.Length == 0 || !Directory.Exists(psoPath))
+        {
+            return new ShaderDiagnosis
+            {
+                Level = ShaderDiagLevel.NotApplicable,
+                Summary = "未找到 PSOCache 目录（游戏尚未安装或未生成过着色器缓存）。",
+                Details = new List<string>(),
+                Advice = "进入一次游戏让着色器系统初始化后再来检测。",
+            };
+        }
+
+        // 一级子目录 = GameVer 文件夹（命名：着色器版本号_玩家显卡名_玩家显卡驱动版本）
+        var gameVerDirs = Directory.GetDirectories(psoPath);
+        var details = new List<string>
+        {
+            $"GameVer 文件夹：{gameVerDirs.Length} 个",
+            $"临时通用判定：GameVer 达到 {GameVerAbnormalThreshold} 个及以上即判异常；AMD / Intel / NVIDIA 均适用。",
+        };
+        foreach (var dir in gameVerDirs)
+        {
+            details.Add("· " + Path.GetFileName(dir));
+        }
+
+        // GameVer = 0：尚未生成
+        if (gameVerDirs.Length == 0)
+        {
+            return new ShaderDiagnosis
+            {
+                Level = ShaderDiagLevel.Info,
+                Summary = "PSOCache 下还没有 GameVer 文件夹（游戏尚未生成着色器缓存）。",
+                Details = details,
+                Advice = "进入游戏完成一次着色器预热后再来检测。",
+            };
+        }
+
+        // 临时通用判定：GameVer 达到阈值即判多版本残留，不依赖 NVIDIA 驱动 / NVPH 结构；AMD、Intel 同样适用。
+        if (gameVerDirs.Length >= GameVerAbnormalThreshold)
+        {
+            Log.Info($"着色器临时通用判定：GameVer={gameVerDirs.Length}，阈值={GameVerAbnormalThreshold}；判定异常（AMD/Intel/NVIDIA 通用）");
+            return new ShaderDiagnosis
+            {
+                Level = ShaderDiagLevel.Abnormal,
+                Summary = $"临时通用判定为着色器异常：检测到 {gameVerDirs.Length} 个 GameVer 版本文件夹，达到异常阈值（≥{GameVerAbnormalThreshold}；AMD / Intel / NVIDIA 通用）。",
+                Details = details,
+                Advice = "建议：一键清除旧着色器文件，然后进入游戏重新预热着色器。",
+            };
+        }
+
+        // GameVer = 1：进入 NVPH 深度检测（仅 N 卡 + 驱动 ≥576.88）
+        var driver = _driverReader();
+        var gpuState = driver.State;
+        var driverVersion = driver.Version;
+        if (gpuState != ShaderGpuDetectionState.Nvidia)
+        {
+            if (gpuState == ShaderGpuDetectionState.NotPresent)
+            {
+                Log.Info($"着色器临时通用判定：GameVer={gameVerDirs.Length}，阈值={GameVerAbnormalThreshold}；非 NVIDIA 显卡未达到异常阈值，NVPH 深度判定不适用");
+                return new ShaderDiagnosis
+                {
+                    Level = ShaderDiagLevel.Info,
+                    Summary = $"临时通用判定：当前检测到 {gameVerDirs.Length} 个 GameVer 版本文件夹，未达到异常阈值（≥{GameVerAbnormalThreshold}）；AMD / Intel 等非 NVIDIA 显卡暂按此规则判定。",
+                    Details = details,
+                    Advice = "当前未达到异常阈值。NVPH 文件结构深度检测仅面向 NVIDIA 显卡。",
+                };
+            }
+
+            return new ShaderDiagnosis
+            {
+                Level = ShaderDiagLevel.NotApplicable,
+                Summary = "显卡信息读取失败，暂无法判定 NVPH 结构。",
+                Details = details,
+                Advice = "请检查显卡驱动和设备管理器后重新检测。",
+            };
+        }
+
+        // ---------- NVPH 结构判定依赖驱动版本 ----------
+        var dxCache = FindDxCachePath(gameVerDirs[0]);
+        if (dxCache is null)
+        {
+            return new ShaderDiagnosis
+            {
+                Level = ShaderDiagLevel.Info,
+                Summary = "未找到 SM6\\DXCache 或 SM5\\DXCache 目录（尚未生成可检测的缓存）。",
+                Details = details,
+                Advice = "进入游戏完成一次着色器预热后再来检测。",
+            };
+        }
+
+        details.Add("检测路径：" + Path.GetFileName(Path.GetDirectoryName(dxCache)) + "\\DXCache");
+        if (string.IsNullOrEmpty(driverVersion))
+        {
+            return new ShaderDiagnosis
+            {
+                Level = ShaderDiagLevel.NotApplicable,
+                Summary = "已检测到 N 卡，但驱动版本读取失败，暂无法判定 NVPH 结构。",
+                Details = details,
+                Advice = "请通过 GeForce App 确认驱动版本后重新检测。",
+            };
+        }
+
+        var versionNumber = ToVersionNumber(driverVersion);
+        if (versionNumber is null || versionNumber < MinDriverVersion)
+        {
+            return new ShaderDiagnosis
+            {
+                Level = ShaderDiagLevel.NotApplicable,
+                Summary = $"驱动 {driverVersion} 低于 576.88，旧版驱动的 NVPH 结构不同，拒绝判定。",
+                Details = details,
+                Advice = "建议先升级到 576.88 或更新驱动，然后一键清除旧着色器文件并进游戏重新预热。",
+            };
+        }
+
+        details.Add($"驱动：{driverVersion}");
+        var nvphFiles = new DirectoryInfo(dxCache).EnumerateFiles("*.nvph", SearchOption.TopDirectoryOnly).Select(f =>
+        {
+            try
+            {
+                return (Name: f.Name, Size: f.Length);
+            }
+            catch
+            {
+                return (Name: f.Name, Size: -1L);
+            }
+        }).OrderByDescending(f => f.Size).ToList();
+        if (nvphFiles.Any(f => f.Size < 0) && (versionNumber.Value < Driver621Version
+            || !nvphFiles.Any(f => f.Size >= NvphMinBytes) || nvphFiles.Count(f => f.Size > 0) < 2))
+        {
+            return new ShaderDiagnosis
+            {
+                Level = ShaderDiagLevel.NotApplicable,
+                Summary = "部分 NVPH 文件大小读取失败，暂无法确认缓存结构。",
+                Details = details,
+                Advice = "请退出游戏并检查缓存文件访问权限后重新检测。",
+            };
+        }
+        if (nvphFiles.Count == 0)
+        {
+            return new ShaderDiagnosis
+            {
+                Level = ShaderDiagLevel.Info,
+                Summary = "DXCache 中未找到 NVPH 文件（尚未预热或刚被清理）。",
+                Details = details,
+                Advice = "进入游戏完成一次着色器预热后再来检测。",
+            };
+        }
+
+        foreach (var f in nvphFiles)
+        {
+            details.Add(f.Size < 0 ? $"· {f.Name}：大小读取失败，未用于配对。"
+                : $"· {f.Name}（{f.Size / 1024.0 / 1024.0:0.0} MB，{f.Size} 字节）");
+        }
+
+        // 621+ 只检查容量和非空配对；ASD 仅由独立的手动清理/预热流程判定。
+        if (versionNumber.Value >= Driver621Version)
+        {
+            var primaryFiles = nvphFiles.Count(f => f.Size >= NvphMinBytes);
+            var nonEmpty = nvphFiles.Count(f => f.Size > 0);
+            var normal = primaryFiles > 0 && nonEmpty >= 2;
+            details.Add("621 及以上：至少一个 ≥256MB（268435456 字节）的 NVPH，另有一个非 0KB 的 NVPH；允许额外中间文件。普通检测不判断 ASD 状态。");
+            return new ShaderDiagnosis
+            {
+                Level = normal ? ShaderDiagLevel.Normal : ShaderDiagLevel.Abnormal,
+                Summary = normal ? "着色器缓存合格（≥256MB NVPH + 另一个非空 NVPH）。"
+                    : $"着色器缓存不合格：需要一个 ≥256MB NVPH 和另一个非空 NVPH；实际 ≥256MB 文件 {primaryFiles} 个、非空文件 {nonEmpty} 个。",
+                Details = details,
+                Advice = normal ? "无需处理；如需判断 ASD 是否激活，请使用手动 ASD 判定。"
+                    : "请按需清理缓存并进入游戏重新预热。ASD 状态请使用独立手动判定。",
+            };
+        }
+
+        var zeroFiles = nvphFiles.Where(f => f.Size == 0).ToList();
+        var largeFiles = nvphFiles.Where(f => f.Size >= NvphMinBytes).ToList();
+
+        // 旧驱动继续检查空文件、大文件缺少或膨胀；双精确 256MiB 不再算合规。
+        string reason;
+        if (zeroFiles.Count > 0)
+        {
+            reason = $"存在 {zeroFiles.Count} 个 0 KB 的损坏 NVPH 文件（{string.Join("、", zeroFiles.Take(3).Select(f => f.Name))}）";
+        }
+        else if (largeFiles.Count >= 3)
+        {
+            reason = $"检测到 {largeFiles.Count} 个 ≥256MB 的 NVPH 缓存文件（正常应为 2 个，且至少一个 >256MB），缓存出现膨胀异常";
+        }
+        else if (largeFiles.Count < NvphMinLargeCount)
+        {
+            reason = $"预期 {NvphMinLargeCount} 个 ≥256MB 的 NVPH 缓存文件，且至少一个 >256MB，实际只找到 {largeFiles.Count} 个";
+        }
+        else if (largeFiles.All(f => f.Size == NvphMinBytes))
+        {
+            reason = "旧版驱动不再将两个均恰好 256MB 的 NVPH 文件判为合规";
+        }
+        else
+        {
+            return new ShaderDiagnosis
+            {
+                Level = ShaderDiagLevel.Normal,
+                Summary = $"着色器缓存结构正常（{largeFiles.Count} 个 ≥256MB 的 NVPH 文件，共 {nvphFiles.Count} 个 NVPH）。",
+                Details = details,
+                Advice = "无需处理。若游戏中仍出现着色器异常，可尝试一键清除旧着色器文件后重新预热。",
+            };
+        }
+
+        return new ShaderDiagnosis
+        {
+            Level = ShaderDiagLevel.Abnormal,
+            Summary = $"判定为着色器异常：{reason}。",
+            Details = details,
+            Advice = "建议：一键清除旧着色器文件，然后进入游戏重新预热着色器。",
+        };
+    }
+
+    internal static string? FindDxCachePath(string gameVerDirectory)
+    {
+        var sm6 = Path.Combine(gameVerDirectory, "SM6", "DXCache");
+        if (Directory.Exists(sm6))
+            return sm6;
+        var sm5 = Path.Combine(gameVerDirectory, "SM5", "DXCache");
+        return Directory.Exists(sm5) ? sm5 : null;
+    }
+
+    private static int? ToVersionNumber(string version)
+    {
+        var parts = version.Split('.');
+        if (parts.Length != 2 || !int.TryParse(parts[0], out var major) || !int.TryParse(parts[1], out var minor))
+        {
+            return null;
+        }
+
+        return major * 100 + minor;
+    }
+
+    private static double GetDirectorySizeMb(string path)
+    {
+        try
+        {
+            if (!Directory.Exists(path))
+            {
+                return 0;
+            }
+
+            return new DirectoryInfo(path).EnumerateFiles("*", SearchOption.AllDirectories).Sum(file =>
+            {
+                try
+                {
+                    return file.Length;
+                }
+                catch
+                {
+                    return 0;
+                }
+            }) / 1024.0 / 1024.0;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    public ShaderInspection(GameTargetService? target = null, Func<ShaderDriverReading>? driverReader = null)
+    {
+        _target = target ?? GameTargetService.Default;
+        _driverReader = driverReader ?? ReadNvidiaDriver;
+    }
+}
+
+public sealed record ShaderDriverReading(ShaderGpuDetectionState State, string Version, string Raw = "", string Source = "", string Adapter = "", string PnpDeviceId = "");

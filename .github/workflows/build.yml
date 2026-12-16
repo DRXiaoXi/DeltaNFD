@@ -1,0 +1,418 @@
+name: Build
+
+on:
+  push:
+    branches: [ main, master, "codex/**" ]
+    tags: [ "v*" ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 & .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: |
+            8.0.425
+            10.0.x
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup Rust toolchain (for native Win64 backends)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and Rust backend build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            src/rust-backends/target/
+          key: ${{ runner.os }}-cargo-${{ hashFiles('src/rust-backends/Cargo.lock', 'src/rust-backends/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Rust native backend unit tests & contract probe
+        run: |
+          cargo test --manifest-path src/rust-backends/Cargo.toml --workspace
+          if ($LASTEXITCODE -ne 0) { throw "Rust workspace unit tests failed" }
+          cargo build --manifest-path src/rust-backends/Cargo.toml --release --bin delta-v1-contract-probe
+          if ($LASTEXITCODE -ne 0) { throw "Rust contract probe build failed" }
+
+      - name: Installer Windows PowerShell 5.1 script checks
+        run: |
+          & tools/Check-DeploymentScript.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Deployment script host/encoding regression" }
+          & tools/InstallerDeploymentEncodingChecks.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Deployment encoding negative-case regression" }
+          & tools/InstallerNoLaunchChecks.ps1
+          if ($LASTEXITCODE -ne 0) { throw "Actual setup preflight regression" }
+
+      - name: Check source repository boundaries
+        run: |
+          python tools/driver_payloads.py audit-index
+          if ($LASTEXITCODE -ne 0) { throw "Private vendor driver in public Git index" }
+          python -m unittest discover -s tools -p test_driver_payloads.py -v
+          if ($LASTEXITCODE -ne 0) { throw "Driver source/payload boundary regression" }
+          python tools/check_repository.py
+          if ($LASTEXITCODE -ne 0) { throw "Repository boundary violation" }
+          python -m unittest discover -s tools -p test_repository_maintenance.py -v
+          if ($LASTEXITCODE -ne 0) { throw "Workspace maintenance safety regression" }
+
+      - name: Restore verified binary build inputs
+        id: source-assets-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: _buildcheck/source-assets-cache
+          key: source-assets-v2-42b69a509db4db6e
+          restore-keys: source-assets-v1-e4d70645be7e0e67
+
+      - name: Prepare fixed published build inputs (never execute installers)
+        run: python tools/prepare-source-assets.py
+
+      - name: Restore pinned 14.52 media without running installers
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $media = Join-Path $env:RUNNER_TEMP 'deltanfd-vc1452'
+          New-Item -ItemType Directory -Force -Path $media | Out-Null
+          $expected = @{
+            x86 = '7b0117e6e20e9e349029c000a8a2715a52cf37c15b6bb697b2908e8bc7066cdf'
+            x64 = '9c02c9ed120f671b900e6b9471d890e3b2414117a7e53f4ae2e855466fa2b7c9'
+          }
+          foreach ($arch in @('x86', 'x64')) {
+            $name = "vc_redist.14.52.37029.$arch.exe"
+            $file = Join-Path $media $name
+            gh release download v0.9392 --repo DRXiaoXi/DeltaNFD --pattern $name --dir $media
+            if ($LASTEXITCODE -ne 0) { throw "Pinned media download failed: $name" }
+            if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expected[$arch]) { throw 'Pinned 14.52 media mismatch' }
+          }
+          $wixTools = Join-Path $env:RUNNER_TEMP 'deltanfd-wix5'
+          dotnet tool install --tool-path $wixTools wix --version 5.0.2
+          if ($LASTEXITCODE -ne 0) { throw 'WiX 5 setup failed' }
+          $env:PATH = $wixTools + [IO.Path]::PathSeparator + $env:PATH
+          python tools/prepare-vc1452-media.py --x86 (Join-Path $media 'vc_redist.14.52.37029.x86.exe') --x64 (Join-Path $media 'vc_redist.14.52.37029.x64.exe')
+          if ($LASTEXITCODE -ne 0) { throw 'Static 14.52 media preparation failed' }
+
+      - name: Save verified binary build inputs
+        if: steps.source-assets-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: _buildcheck/source-assets-cache
+          key: source-assets-v2-42b69a509db4db6e
+
+      - name: Build main app (x64)
+        run: dotnet build src/DeltaNFD/DeltaNFD.csproj -c Release -p:Platform=x64
+
+      - name: Build smoke test
+        run: dotnet build tools/BackendSmokeTest/BackendSmokeTest.csproj -c Release -p:Platform=x64 -p:PublishAot=false
+
+      - name: Unit tests
+        run: dotnet test tests/DeltaNFD.UnitTests/DeltaNFD.UnitTests.csproj -c Release -p:Platform=x64 -p:PublishAot=false --logger "trx;LogFileName=unit-tests.trx" --results-directory TestResults/Unit
+
+      - name: Upload unit test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-tests-trx
+          path: TestResults/Unit/*.trx
+          if-no-files-found: warn
+
+      - name: Additional development CCD and recovery-guidance checks
+        run: |
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --ccd-model-checks
+          if ($LASTEXITCODE -ne 0) { throw "Development CCD regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --backend-recovery-guidance-checks
+          if ($LASTEXITCODE -ne 0) { throw "Development recovery guidance regression" }
+
+      - name: Update source fallback checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --update-source-fallback-checks
+
+      - name: Backend process contract checks (isolated)
+        shell: pwsh
+        run: |
+          $env:DELTANFD_BACKEND_ROOT = Join-Path $PWD 'src/DeltaNFD/bin/x64/Release/net10.0-windows10.0.19041.0/win-x64/Backends'
+          dotnet run --project tools/BackendSmokeTest -c Release -p:Platform=x64 -p:PublishAot=false --no-build -- --backend-contract-checks
+          if ($LASTEXITCODE -ne 0) { throw "Backend process contract regression" }
+
+      - name: Signed emergency policy checks (isolated, offline)
+        run: dotnet run --project tools/EmergencyPolicyChecks -c Release --
+
+      - name: Update channels and installation policy checks (isolated, offline)
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --update-channel-checks
+
+      - name: Runtime repair retirement and retained protection checks
+        run: |
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --runtime-page-session-checks
+          if ($LASTEXITCODE -ne 0) { throw "Runtime page session lifecycle regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --game-observation-fallback-checks
+          if ($LASTEXITCODE -ne 0) { throw "Read-only game observation fallback regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --vc14-ownership-checks src/DeltaNFD/Assets/Vc14OwnershipOriginals
+          if ($LASTEXITCODE -ne 0) { throw "Historical C++ ownership evidence regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --official-cpp-checks
+          if ($LASTEXITCODE -ne 0) { throw "Official C++ package regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --runtime-highfps-checks
+          if ($LASTEXITCODE -ne 0) { throw "High-FPS repair regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --runtime-alpha-uninstall-checks
+          if ($LASTEXITCODE -ne 0) { throw "Legacy C++ uninstall safety regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --runtime-repair-retirement-checks
+          if ($LASTEXITCODE -ne 0) { throw "Retired runtime capabilities detected" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --vc14-checks
+          if ($LASTEXITCODE -ne 0) { throw "VC14 reinstall policy regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --vc14-staged-checks
+          if ($LASTEXITCODE -ne 0) { throw "VC14 staged repair regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --vc14-installed-file-checks src/DeltaNFD/Assets
+          if ($LASTEXITCODE -ne 0) { throw "VC14 full DLL completeness and missing-file recovery regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --vc14-registration-checks
+          if ($LASTEXITCODE -ne 0) { throw "VC14 stale registration and Installer error regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --vc14-msi-state-checks
+          if ($LASTEXITCODE -ne 0) { throw "VC14 MSI state diagnostics regression" }
+            dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --runtime-detection-preference-checks
+            if ($LASTEXITCODE -ne 0) { throw "Runtime detection preference and manual guidance regression" }
+            dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --gpu-spoof-recovery-checks
+            if ($LASTEXITCODE -ne 0) { throw "GPU spoof restore completion regression" }
+            & "$env:SystemRoot/System32/WindowsPowerShell/v1.0/powershell.exe" -NoProfile -ExecutionPolicy Bypass -File tools/Repair-GpuSpoofPending.ps1 -SelfTest
+            if ($LASTEXITCODE -ne 0) { throw "GPU spoof pending recovery script regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --safe-installer-checks
+          if ($LASTEXITCODE -ne 0) { throw "Temporary safe-mode Installer regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --runtime-file-use-checks
+          if ($LASTEXITCODE -ne 0) { throw "Runtime file-use consent regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --advanced-startup-checks
+          if ($LASTEXITCODE -ne 0) { throw "Advanced startup consent regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --runtime-guard-recovery-scope-checks
+          if ($LASTEXITCODE -ne 0) { throw "Protection recovery regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --timer-recovery-checks "$pwd/src/DeltaNFD"
+          if ($LASTEXITCODE -ne 0) { throw "Retired HPET timer recovery regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --game-power-checks
+          if ($LASTEXITCODE -ne 0) { throw "Game power throttling recovery regression" }
+
+      - name: Beta0.9192 feature regression checks (isolated fixtures)
+        run: |
+          $checks = @('--memory-mode-checks', '--procman-topology-checks', '--delta-rules-offline-checks', '--frame-background-checks', '--factory-reset-checks', '--ace-core-cleanup-checks', '--runtime-pending-recovery-checks', '--nv-shader-cache-checks', '--shader-recovery-checks', '--dashboard-shader-health-checks')
+          foreach ($check in $checks) {
+            dotnet run --project tools/BackendSmokeTest -c Release --no-build -- $check
+            if ($LASTEXITCODE -ne 0) { throw "Feature regression failed: $check" }
+          }
+
+      - name: Bug feedback client and private receiver contract checks
+        run: |
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --bug-feedback-checks _buildcheck/feedback-client-fixture.zip
+          if ($LASTEXITCODE -ne 0) { throw "Feedback client regression" }
+          $env:FEEDBACK_CLIENT_FIXTURE = [IO.Path]::GetFullPath('_buildcheck/feedback-client-fixture.zip')
+          python -m unittest discover -s server/feedback -p test_feedback.py -v
+          if ($LASTEXITCODE -ne 0) { throw "Feedback server regression" }
+
+      - name: ACE registry, cleanup scope and update responsiveness checks (isolated, offline)
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --external-fix-regression-checks
+
+      - name: Build-only self-contained runtime layout checks (isolated, offline)
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --dotnet-layout-checks
+
+      - name: Actual SDK self-contained .NET manifest check
+        run: |
+          dotnet publish tools/DotNetLayoutCheck/DotNetLayoutCheck.csproj -c Release -r win-x64 --self-contained true -p:Platform=x64 -o _buildcheck/dotnet-layout-selfcontained
+          & _buildcheck/dotnet-layout-selfcontained/DotNetLayoutCheck.exe --single _buildcheck/dotnet-layout-selfcontained/DotNetLayoutCheck.runtimeconfig.json
+
+      - name: Backend error recovery notification checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --backend-attention-checks
+
+      - name: Process management repair checks (unique process and isolated state)
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --procman-core-checks
+
+      - name: Automatic memory reclaim and shared exclusion checks (isolated fixtures)
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --procman-memory-checks
+
+      - name: Stable process list and separate game scope checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --procman-list-checks
+
+      - name: Frame power recovery checks (all power operations simulated)
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --frame-power-safety-checks
+
+      - name: Frame feature state checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --frame-feature-checks
+
+      - name: DWM watchdog checks (fake processes and clock only)
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --dwm-watchdog-checks
+
+
+      - name: GPU spoof driver-change warning checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --gpu-spoof-watch-checks
+
+      - name: Shader SM5 fallback and SM6 priority checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --shader-path-checks
+
+      - name: Dashboard state and layout wiring checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --dashboard-design-checks
+
+      - name: Frame power backup and lifecycle safety checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --frame-power-safety-checks
+
+      - name: Retired offline mode and legacy recovery checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --offline-retirement-checks
+
+      - name: Legacy CPU restore boundary checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --offline-recovery-boundary-checks
+
+      # 拓展插件规范 1.0 合同：manifest/ui/IPC 解析器验证用例 + 示例包文件与信任提示检查（纯逻辑，不装插件）
+      - name: Plugin contract checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --plugin-contract-checks
+
+      # 拓展插件 .dnfdplugin 无执行导入：恶意 ZIP/超限/加密/替换/回滚夹具（全部在临时目录，不装真实插件）
+      - name: Plugin import checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --plugin-import-checks
+
+      # 拓展插件管理服务：授权完整性/启停/配置/卸载/ui 读取（临时目录，不启动插件进程）
+      - name: Plugin manager checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --plugin-manager-checks
+
+      # 拓展插件运行时：真实测试后端进程走完整管道协议（启动/握手/invoke/取消/超时/崩溃/BUSY/stop 排空）
+      - name: Plugin runtime end-to-end checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --plugin-runtime-checks
+
+      - name: Plugin stability and handover evidence checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --plugin-stability-checks
+
+      - name: Plugin integrity and restart evidence checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --plugin-integrity-checks
+
+      - name: Plugin diagnostics privacy and storage checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --plugin-diagnostics-checks
+
+      # 拓展插件侧栏入口 B1-B4：schema 2 navigation 合同 / 动态菜单目录 / 路由与状态文案
+      # （全部在临时目录，不启动、不调用任何插件后端）
+      - name: Plugin sidebar navigation checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --plugin-navigation-checks
+
+      - name: Plugin UI source and XAML wiring checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --plugin-ui-wiring-checks
+
+      - name: Plugin adversarial response checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --plugin-adversarial-checks
+
+      # 拓展插件备份/恢复：落账、状态机、幂等恢复、失败重试、资源冲突（真实测试后端，临时目录）
+      - name: Plugin backup and restore checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --plugin-restore-checks
+
+      # 拓展插件持续运行：Job 不设 kill-on-close 的自主存活验证 + 心跳/失联/崩溃不重启（真实子进程）
+      - name: Plugin continuous runtime checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --plugin-continuous-checks
+
+      # 拓展插件只读示例后端真实端到端：构建独立示例工程后走 hello/ready 握手 + report + stop
+      - name: Plugin example backend end-to-end
+        run: |
+          dotnet build src/Example.Plugin.HardwareReport/Example.Plugin.HardwareReport.csproj -c Release -p:Platform=x64
+          dotnet run --project tools/BackendSmokeTest -c Release -- --plugin-contract-e2e-checks
+
+      # 弱网加速插件：包合同 + 生成的加速配置交给真实 UpdateService 校验 + 临时目录驱动真实 Apply/Restore
+      # + 真实导入器接受真实包 + 只读 probe 端到端（不写真实 %APPDATA%，不联网断言、不启动游戏）
+      - name: Legacy weak-network config migration checks
+        run: |
+          dotnet build src/Plugin.WeakNetBoost/Plugin.WeakNetBoost.csproj -c Release -p:Platform=x64
+          dotnet run --project tools/BackendSmokeTest -c Release -- --plugin-weaknet-checks
+
+      # DPC 计时器常驻（Win10 研究）插件：包合同 + 原版文件身份规则 + 假进程/假服务状态机
+      # + 真实导入器接受真实包 + 只读 probe/拒绝路径端到端（不启动原版 DPC、不加载驱动、不改服务）
+      - name: DPC timer resident plugin checks
+        run: |
+          dotnet build src/Plugin.DpcTimerHold/Plugin.DpcTimerHold.csproj -c Release -p:Platform=x64
+          dotnet run --project tools/BackendSmokeTest -c Release -- --plugin-dpc-timer-checks
+
+      - name: Auto-update logic checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --update-checks
+
+      - name: File update transaction and publisher checks (isolated, offline)
+        run: |
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --file-update-checks
+          if ($LASTEXITCODE -ne 0) { throw "File update regression" }
+          python -m unittest discover -s tools -p test_make_file_update.py -v
+          if ($LASTEXITCODE -ne 0) { throw "File update publisher regression" }
+
+      # 只读冒烟测试（枚举显卡 / 读取状态），不修改系统
+      - name: Runtime guard recovery logic and temporary ACL checks
+        run: dotnet run --project tools/BackendSmokeTest -c Release -- --runtime-guard-recovery-checks
+
+      # 只读冒烟测试（枚举显卡 / 读取状态），不修改系统
+      - name: Read-only smoke test
+        run: dotnet run --project tools/BackendSmokeTest
+        continue-on-error: true
+
+      - name: RC3 cache layouts and recovery checks (isolated)
+        run: |
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --shader-asd-layout-checks
+          if ($LASTEXITCODE -ne 0) { throw "ASD layout regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --shader-nvph-621-checks
+          if ($LASTEXITCODE -ne 0) { throw "621 NVPH regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --backend-native-recovery-checks
+          if ($LASTEXITCODE -ne 0) { throw "Native recovery regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --runtime-shutdown-recovery-checks
+          if ($LASTEXITCODE -ne 0) { throw "Shutdown recovery regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --frame-brightness-checks
+          if ($LASTEXITCODE -ne 0) { throw "Brightness regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --ace-default-delta-checks
+          if ($LASTEXITCODE -ne 0) { throw "Default Delta ACE regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --system-optimize-safety-checks
+          if ($LASTEXITCODE -ne 0) { throw "System optimization backup/cleanup regression" }
+          dotnet run --project tools/SystemOptimizeUiChecks -c Release
+          if ($LASTEXITCODE -ne 0) { throw "System optimization confirmation and bounds regression" }
+          dotnet run --project tools/NvSettingsChecks -c Release
+          if ($LASTEXITCODE -ne 0) { throw "NVIDIA settings regression" }
+          dotnet run --project tools/NvDisplayContainerChecks -c Release
+          if ($LASTEXITCODE -ne 0) { throw "NVIDIA display container handshake and simulated service regression" }
+          dotnet run --project tools/GameModificationChecks -c Release
+          if ($LASTEXITCODE -ne 0) { throw "Recording review regression" }
+
+      - name: RC4 low-memory and session guidance checks (isolated)
+        run: |
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --low-memory-support-checks
+          if ($LASTEXITCODE -ne 0) { throw "RC4 low-memory-support regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --gpu-shader-guidance-checks
+          if ($LASTEXITCODE -ne 0) { throw "RC4 gpu-shader-guidance regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --ui-density-checks
+          if ($LASTEXITCODE -ne 0) { throw "RC4 ui-density regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --frame-ui-doc-checks
+          if ($LASTEXITCODE -ne 0) { throw "RC4 frame-ui-doc regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --public-release-checks
+          if ($LASTEXITCODE -ne 0) { throw "RC4 public-release regression" }
+
+      - name: RC5 profile reset and SysMain checks (isolated)
+        run: |
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --nv-profile-reset-backend-checks
+          if ($LASTEXITCODE -ne 0) { throw "profile reset regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --sysmain-readonly-checks
+          if ($LASTEXITCODE -ne 0) { throw "SysMain read regression" }
+
+      - name: RC1 application prelaunch regression
+        run: |
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --application-prelaunch-checks
+          if ($LASTEXITCODE -ne 0) { throw "Prefetch regression" }
+
+      - name: RC2 session and feedback regressions
+        run: |
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --session-end-drain-checks
+          if ($LASTEXITCODE -ne 0) { throw "Session-end regression" }
+          dotnet run --project tools/BackendSmokeTest -c Release --no-build -- --feedback-repair-checks
+          if ($LASTEXITCODE -ne 0) { throw "Feedback regression" }
+
+      - name: Local Agent bridge regression
+        run: |
+          dotnet run --project tools/McpBridgeChecks -c Release
+          if ($LASTEXITCODE -ne 0) { throw "Agent bridge regression" }

@@ -1,0 +1,14 @@
+<UserControl x:Class="DeltaNFD.Controls.HomeFrameSwitch"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <StackPanel Spacing="2">
+        <!-- IsOn is painted from the service, not two-way bound to an operation. -->
+        <ToggleSwitch x:Name="ModeSwitch" IsEnabled="False" MinWidth="0" MinHeight="36" HorizontalAlignment="Left"
+                      OnContent="已开启" OffContent="已关闭" Toggled="ModeSwitch_Toggled"
+                      AutomationProperties.Name="一键帧格模式"/>
+        <TextBlock x:Name="SwitchStatus" Text="正在读取帧格状态…" TextWrapping="Wrap" FontSize="12"
+                   Foreground="{ThemeResource DeskP2MutedBrush}" AutomationProperties.LiveSetting="Polite"/>
+        <TextBlock x:Name="LastIssue" TextWrapping="Wrap" FontSize="12" Visibility="Collapsed"
+                   Foreground="{ThemeResource DeskP2CautionBrush}" AutomationProperties.LiveSetting="Polite"/>
+    </StackPanel>
+</UserControl>

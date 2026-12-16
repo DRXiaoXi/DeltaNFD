@@ -1,0 +1,17 @@
+[package]
+name = "backend-system"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "delta-backend-system"
+path = "src/main.rs"
+
+[dependencies]
+delta-v1-backend-sdk = { path = "../delta-v1-backend-sdk" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+uuid.workspace = true
+windows-sys.workspace = true

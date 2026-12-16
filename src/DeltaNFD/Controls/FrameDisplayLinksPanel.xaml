@@ -1,0 +1,36 @@
+<UserControl x:Class="DeltaNFD.Controls.FrameDisplayLinksPanel" xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" HorizontalContentAlignment="Stretch" Foreground="{ThemeResource DeskP2TextBrush}">
+    <StackPanel Spacing="6">
+        <Grid ColumnSpacing="8">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <TextBlock x:Name="FrameLinksHeading" Text="颜色与显示联动" FontSize="16" FontWeight="SemiBold" VerticalAlignment="Center" TextWrapping="Wrap" AutomationProperties.HeadingLevel="Level2"/>
+            <DropDownButton x:Name="FrameLinksSettings" Grid.Column="1" Content="管理来源" UseSystemFocusVisuals="True" VerticalAlignment="Center" AutomationProperties.Name="管理颜色与显示同步来源">
+                <DropDownButton.Flyout><MenuFlyout>
+                    <MenuFlyoutItem x:Name="ResolutionSource" Text="分辨率" Tag="resolution" Visibility="Collapsed" Click="OpenSetting_Click"/>
+                    <MenuFlyoutItem x:Name="ReticleSource" Text="桌面准星" Tag="crosshair" Visibility="Collapsed" Click="OpenSetting_Click"/>
+                    <MenuFlyoutItem x:Name="CalibrationSource" Text="ICC 校准曲线" Tag="calibration" Visibility="Collapsed" Click="OpenSetting_Click"/>
+                    <MenuFlyoutSeparator x:Name="SourceDivider" Visibility="Collapsed"/>
+                    <MenuFlyoutItem Text="打开颜色与显示" Click="OpenSources_Click"/>
+                </MenuFlyout></DropDownButton.Flyout>
+            </DropDownButton>
+        </Grid>
+        <TextBlock x:Name="FrameLinksSelection" Text="正在读取已同步的项目…" TextWrapping="Wrap" Foreground="{ThemeResource DeskP2TextBrush}" AutomationProperties.LiveSetting="Polite" IsTextSelectionEnabled="True"/>
+        <Grid x:Name="ResolutionRow" Visibility="Collapsed" ColumnSpacing="8" MinHeight="44">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center"><TextBlock Text="分辨率" FontWeight="SemiBold"/><TextBlock x:Name="ResolutionDetail" TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"/></StackPanel>
+            <ToggleSwitch x:Name="FrameResolutionToggle" Grid.Column="1" Visibility="Collapsed" IsEnabled="False" VerticalAlignment="Center" OnContent="开" OffContent="关" Toggled="Participation_Toggled" AutomationProperties.Name="下次开启帧格时试切分辨率"/>
+        </Grid>
+        <Grid x:Name="ReticleRow" Visibility="Collapsed" ColumnSpacing="8" MinHeight="44">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center"><TextBlock Text="桌面准星" FontWeight="SemiBold"/><TextBlock x:Name="ReticleDetail" TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"/></StackPanel>
+            <ToggleSwitch x:Name="FrameReticleToggle" Grid.Column="1" Visibility="Collapsed" IsEnabled="False" VerticalAlignment="Center" OnContent="开" OffContent="关" Toggled="Participation_Toggled" AutomationProperties.Name="下次开启帧格时显示桌面准星"/>
+        </Grid>
+        <Grid x:Name="CalibrationRow" Visibility="Collapsed" ColumnSpacing="8" MinHeight="44">
+            <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+            <StackPanel VerticalAlignment="Center"><TextBlock Text="ICC 校准曲线" FontWeight="SemiBold"/><TextBlock x:Name="CalibrationDetail" TextWrapping="Wrap" Style="{ThemeResource CaptionTextBlockStyle}"/></StackPanel>
+            <ToggleSwitch x:Name="FrameCalibrationToggle" Grid.Column="1" Visibility="Collapsed" IsEnabled="False" VerticalAlignment="Center" OnContent="开" OffContent="关" Toggled="Participation_Toggled" AutomationProperties.Name="下次开启帧格时应用 ICC 校准曲线"/>
+        </Grid>
+        <TextBlock x:Name="FrameLinksFeedback" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" IsTextSelectionEnabled="True"/>
+        <Button x:Name="RetryLinks" Visibility="Collapsed" Content="重新读取" Click="Retry_Click" AutomationProperties.Name="重新读取已同步项目和帧格开关"/>
+    </StackPanel>
+</UserControl>

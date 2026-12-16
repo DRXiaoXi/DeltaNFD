@@ -1,0 +1,32 @@
+[Unit]
+Description=Delta NFD color preset workshop (loopback origin)
+After=network.target
+
+[Service]
+Type=simple
+User=color-workshop
+Group=color-workshop
+WorkingDirectory=/opt/color-workshop
+StateDirectory=color-workshop
+StateDirectoryMode=0700
+UMask=0077
+# Public deployments default to a local moderation queue. No keys in the desktop client.
+ExecStart=/usr/bin/python3 -I -B /opt/color-workshop/workshop.py --data-dir /var/lib/color-workshop/active serve --port 18742
+Restart=on-failure
+RestartSec=3
+TimeoutStopSec=40
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX AF_INET
+MemoryMax=256M
+TasksMax=64
+LimitNOFILE=128
+
+[Install]
+WantedBy=multi-user.target

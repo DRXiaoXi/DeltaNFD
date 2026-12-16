@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <!-- Link the actual UI only. No product startup, frame service, display device, backend or XAML references. -->
+  <ItemGroup>
+    <Compile Include="../../src/DeltaNFD/Native/LowFrameDisplayConfirm.cs" Link="Product/LowFrameDisplayConfirm.cs" />
+  </ItemGroup>
+</Project>

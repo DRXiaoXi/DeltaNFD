@@ -1,0 +1,27 @@
+<UserControl
+    x:Class="DeltaNFD.Controls.PageHeader"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:ui="using:DeltaNFD.Controls" IsTabStop="False">
+    <!-- A heading announces the page. Separate, named buttons navigate; reading a title is not an action. -->
+    <Grid ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="580"
+          ui:AdaptiveColumns.LeftWeight="3" ui:AdaptiveColumns.RightWeight="2" RowSpacing="6" ColumnSpacing="12">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <StackPanel Spacing="3">
+            <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
+                <Border Width="20" Height="3" CornerRadius="2" Background="{ThemeResource DeskP2AccentBrush}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
+                <TextBlock Text="{x:Bind SectionLabel, Mode=OneWay}" FontSize="12" FontWeight="SemiBold" Foreground="{ThemeResource DeskP2AccentBrush}" TextWrapping="Wrap"/>
+            </StackPanel>
+            <TextBlock x:Name="TitleText" Text="{x:Bind Title, Mode=OneWay}" Style="{StaticResource H1Style}" Foreground="{ThemeResource DeskP2TextBrush}" AutomationProperties.HeadingLevel="Level1" TextWrapping="Wrap"/>
+            <TextBlock x:Name="SummaryText" Text="{x:Bind Summary, Mode=OneWay}" Visibility="{x:Bind ShowSummary(Summary), Mode=OneWay}" Foreground="{ThemeResource DeskP2MutedBrush}" FontSize="14" TextWrapping="Wrap"/>
+        </StackPanel>
+        <ui:DeskFlowPanel Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" Spacing="8" RowSpacing="4" VerticalAlignment="Top">
+            <Button x:Name="HeaderButton" Click="OnBackToHome" AutomationProperties.Name="回到开局准备首页" ToolTipService.ToolTip="回到首页，查看自动检测结果" MinHeight="32" Padding="10,4" Background="{ThemeResource DeskP2InsetBrush}" Foreground="{ThemeResource DeskP2TextBrush}" BorderBrush="{ThemeResource DeskP2StrokeBrush}">
+                <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon ui:DeskToolIcons.Key="dashboard" Width="16" Height="16" AutomationProperties.AccessibilityView="Raw"/><TextBlock Text="回首页"/></StackPanel>
+            </Button>
+            <Button Click="OnOpenTools" AutomationProperties.Name="搜索工具或展开左侧导航" ToolTipService.ToolTip="搜索工具 (Ctrl+K)，窄窗时展开侧栏" MinHeight="32" Padding="10,4" Background="{ThemeResource DeskP2InsetBrush}" Foreground="{ThemeResource DeskP2TextBrush}" BorderBrush="{ThemeResource DeskP2StrokeBrush}">
+                <StackPanel Orientation="Horizontal" Spacing="6"><PathIcon ui:DeskToolIcons.Key="search" Width="16" Height="16" AutomationProperties.AccessibilityView="Raw"/><TextBlock Text="搜索工具"/></StackPanel>
+            </Button>
+        </ui:DeskFlowPanel>
+    </Grid>
+</UserControl>

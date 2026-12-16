@@ -1,0 +1,9 @@
+[package]
+name = "delta-v1-contract-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+delta-v1-backend-sdk = { path = "../delta-v1-backend-sdk" }
+serde_json.workspace = true

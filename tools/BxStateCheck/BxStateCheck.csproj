@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <RootNamespace>BxStateCheck</RootNamespace>
+  </PropertyGroup>
+
+  <!-- 临时工具：逐项评估扩展优化库全部条目的状态，找出仍为“未知”的项。默认执行只读检查。 -->
+  <ItemGroup>
+    <ProjectReference Include="../../src/DeltaNFD.Execution/DeltaNFD.Execution.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\..\src\DeltaNFD\Assets\TweakDb\**\*.json" CopyToOutputDirectory="PreserveNewest" LinkBase="Assets\TweakDb\" />
+  </ItemGroup>
+
+</Project>
