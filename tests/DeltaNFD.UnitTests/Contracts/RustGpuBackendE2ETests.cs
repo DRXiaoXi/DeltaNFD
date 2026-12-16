@@ -112,7 +112,9 @@ public sealed class RustGpuBackendE2ETests
             var adaptersRes = await InvokeAsync(server, sessionId, BackendCommands.GpuSpoofStatus, new { }, cts.Token);
             Assert.Equal(BackendResultStatuses.Ok, adaptersRes.Status);
             var adapters = BackendJson.Deserialize<List<DisplayAdapterInfo>>(adaptersRes.Data!.Value);
-            Assert.NotEmpty(adapters);
+            Assert.NotNull(adapters);
+            // Headless CI VMs may have zero PCI display adapters; validate schema for every adapter present.
+            Assert.All(adapters, a => Assert.False(string.IsNullOrWhiteSpace(a.RegistryPath)));
 
             // 2) gpu.watch.evaluate -> List<GpuSpoofInvalidation>
             var watchRes = await InvokeAsync(server, sessionId, BackendCommands.GpuWatchEvaluate, new { }, cts.Token);

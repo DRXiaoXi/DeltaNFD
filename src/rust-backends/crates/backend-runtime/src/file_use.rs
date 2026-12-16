@@ -312,9 +312,25 @@ fn inspect_once(scope: i32) -> RuntimeFileUseScan {
             &mut reboot,
         )
     };
-    if list_st == 234 /* ERROR_MORE_DATA */ && needed > 0 {
-        procs_raw = vec![unsafe { std::mem::zeroed() }; needed as usize];
-        count = needed;
+    for _ in 0..6 {
+        if list_st != 234 /* ERROR_MORE_DATA */ || needed == 0 {
+            break;
+        }
+        if needed > 512 {
+            unsafe {
+                RmEndSession(session_handle);
+            }
+            return RuntimeFileUseScan {
+                success: false,
+                message: "文件占用进程过多，未返回不完整名单。".to_string(),
+                processes: Vec::new(),
+                snapshot_id: String::new(),
+                scope,
+            };
+        }
+        let alloc = (needed as usize).saturating_add(16).min(576);
+        procs_raw = vec![unsafe { std::mem::zeroed() }; alloc];
+        count = alloc as u32;
         list_st = unsafe {
             RmGetList(
                 session_handle,
@@ -324,7 +340,10 @@ fn inspect_once(scope: i32) -> RuntimeFileUseScan {
                 &mut reboot,
             )
         };
-        procs_raw.truncate(count as usize);
+        if list_st == 0 {
+            procs_raw.truncate(count as usize);
+            break;
+        }
     }
     unsafe {
         RmEndSession(session_handle);

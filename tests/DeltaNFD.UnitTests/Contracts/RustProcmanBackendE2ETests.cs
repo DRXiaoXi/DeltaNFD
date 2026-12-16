@@ -187,7 +187,10 @@ public sealed class RustProcmanBackendE2ETests
             var reqRes = await InvokeAsync(server, sessionId, BackendCommands.ProcmanTimerRequestSurvey, new { }, cts.Token);
             Assert.Equal(BackendResultStatuses.Ok, reqRes.Status);
             var survey = JsonSerializer.Deserialize<TimerRequestSurvey>(reqRes.Data!.Value.GetRawText(), BackendJson.SerializerOptions)!;
-            Assert.True(survey.KernelPeriod100ns > 0);
+            Assert.NotNull(survey.Processes);
+            // KernelPeriod100ns is legitimately 0 when ETW reports KernelRequestCount == 0 (no kernel driver override).
+            Assert.True(survey.KernelPeriod100ns <= 200_000);
+            Assert.All(survey.Processes, p => Assert.True(p.Pid > 0 && p.Period100ns > 0));
 
             // 11) procman.reconcile -> ReconcileSnapshot
             var recRes = await InvokeAsync(server, sessionId, BackendCommands.ProcmanReconcile, new { }, cts.Token);

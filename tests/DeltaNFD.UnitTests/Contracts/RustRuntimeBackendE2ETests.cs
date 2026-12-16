@@ -116,7 +116,7 @@ public sealed class RustRuntimeBackendE2ETests
             var fileUseRes = await InvokeAsync(server, sessionId, BackendCommands.RuntimeFileUseScan, new RuntimeFileUseScanArgs { Scope = RuntimeFileUseScope.Vc14 }, cts.Token);
             Assert.Equal(BackendResultStatuses.Ok, fileUseRes.Status);
             var fileUse = BackendJson.Deserialize<RuntimeFileUseScan>(fileUseRes.Data!.Value);
-            Assert.True(fileUse.Success);
+            Assert.True(fileUse.Success, $"runtime.file-use.scan failed: {fileUse.Message}");
             Assert.False(string.IsNullOrEmpty(fileUse.SnapshotId));
 
             // 3) runtime.vc14.scan -> Vc14Scan (live msi.dll)
