@@ -120,7 +120,12 @@ jobs:
           key: public-assets-without-directx-v1-e4d70645-c90973ae
 
       - name: Build main app (x64)
-        run: dotnet build src/DeltaNFD/DeltaNFD.csproj -c Release -p:Platform=x64
+        shell: pwsh
+        run: |
+          dotnet build src/DeltaNFD/DeltaNFD.csproj -c Release -p:Platform=x64
+          if ($LASTEXITCODE -ne 0) { throw "Main app build failed" }
+          $backendRoot = Join-Path $PWD 'src/DeltaNFD/bin/x64/Release/net10.0-windows10.0.19041.0/win-x64/Backends'
+          "DELTANFD_BACKEND_ROOT=$backendRoot" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
 
       - name: Build smoke test
         run: dotnet build tools/BackendSmokeTest/BackendSmokeTest.csproj -c Release
