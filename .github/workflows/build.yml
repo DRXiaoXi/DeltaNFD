@@ -82,8 +82,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: _buildcheck/source-assets-cache
-          key: source-assets-v2-42b69a509db4db6e
-          restore-keys: source-assets-v1-e4d70645be7e0e67
+          key: public-assets-without-directx-v1-e4d70645-c90973ae
 
       - name: Prepare fixed published build inputs (never execute installers)
         run: python tools/prepare-source-assets.py
@@ -118,7 +117,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: _buildcheck/source-assets-cache
-          key: source-assets-v2-42b69a509db4db6e
+          key: public-assets-without-directx-v1-e4d70645-c90973ae
 
       - name: Build main app (x64)
         run: dotnet build src/DeltaNFD/DeltaNFD.csproj -c Release -p:Platform=x64

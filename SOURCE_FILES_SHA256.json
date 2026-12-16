@@ -1,7 +1,7 @@
 {
   ".editorconfig": "64a4c8a991a444f9dafde029f1525f6fbb7f38809955d009c514960a9582ffdf",
   ".gitattributes": "9f6bda14aafde13dd2ccc991a427fbc513ef4933484b3b826bddb8c46521f1d9",
-  ".github/workflows/build.yml": "8d6773b98f63216bce5458953c24b0b14f8d3ad031498a7d9420b16d662ff95c",
+  ".github/workflows/build.yml": "2ca0e735efe30ce3a7df11fc5b40fe8c83f8d81a912cb8b642379e9d125bb328",
   ".gitignore": "202145f460304cf3bba548fcd31c5fbaa02e85be99de3e8258451aa8175b006b",
   "COPYRIGHT": "9809dd463922eed185ef76a86ef143541ecca40293e754ae9b3dfe973935f076",
   "DRIVER_PAYLOADS.md": "08fd38ba2c58c9e66e6ddc8ff128a79cba2912c62fcb3ef76e0c5c6c9180256c",
@@ -1353,7 +1353,7 @@
   "tools/pack-plugin.ps1": "c7d9c5439e04a9721bf1a725023af56778bc3ff1283b2b808c1acaa30f653f13",
   "tools/prepare-runtime-cpp-official.py": "c040c019c0a90c60339103130fc6c524a48bc288696c5b070fcee58c113d8366",
   "tools/prepare-runtime-highfps.py": "85149096f102d6dc346a7b0d1a11d1684900b601617ae090a84b30dff1ba2e35",
-  "tools/prepare-source-assets.py": "7e4b195e301f26141453b590a0019948c591e617866fd3ca0a31ba0f7d01571f",
+  "tools/prepare-source-assets.py": "119cc69a1198d03515a702cc78a0a6902d4969dd05f80edd3b59f3f2a6bd7589",
   "tools/prepare-vc14-file-repair.py": "909b3b50bdfcc42ed1b9593b5821a7380980ddc44bfc5026b7227e989880cffd",
   "tools/prepare-vc14-ownership.ps1": "6581a771db84e665798ccb860acc6a68471e45bd6e3cbb7b4e7ae7c269fca30d",
   "tools/prepare-vc1451-media.py": "94bfb110437ac16029ddecac12d3544b5c07ba71832e663a78d08bdea679b97d",
