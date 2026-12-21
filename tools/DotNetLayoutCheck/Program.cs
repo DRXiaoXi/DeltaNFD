@@ -101,11 +101,11 @@ else
     {
         apps.Add(new("MCP Host", mcpRuntimeConfig));
     }
-    else if (File.Exists(mcpExe))
+    else
     {
-        if (new FileInfo(mcpExe).Length == 0)
+        if (!File.Exists(mcpExe) || new FileInfo(mcpExe).Length == 0)
         {
-            Console.Error.WriteLine($"Empty native MCP host executable: {mcpExe}");
+            Console.Error.WriteLine($"Missing or empty native MCP host executable: {mcpExe}");
             return 1;
         }
         var mcpDeps = Path.Combine(root, "Tools", "Mcp", "DeltaNFD.Mcp.deps.json");
@@ -169,6 +169,40 @@ try
         if (process.ExitCode != 0 || string.IsNullOrWhiteSpace(await output))
             throw new IOException($"{spec.Id} --describe failed (0x{process.ExitCode:X8}): {await error}");
         Console.WriteLine(spec.Id + " apphost startup passed without system .NET (--describe only).");
+    }
+
+    var updaterExe = Path.Combine(publishRoot, "Backends", "DeltaNFD.FileUpdater.exe");
+    var updaterStart = new ProcessStartInfo(updaterExe, "--describe")
+    {
+        UseShellExecute = false, CreateNoWindow = true,
+        RedirectStandardOutput = true, RedirectStandardError = true,
+        WorkingDirectory = Path.GetDirectoryName(updaterExe)!,
+    };
+    updaterStart.Environment["DOTNET_ROOT"] = isolated;
+    updaterStart.Environment["DOTNET_ROOT_X64"] = isolated;
+    updaterStart.Environment["PATH"] = "";
+    updaterStart.Environment["DOTNET_DISABLE_GUI_ERRORS"] = "1";
+    updaterStart.Environment["DELTANFD_BACKEND_ISOLATED_ROOT"] = isolated;
+    updaterStart.Environment["DELTANFD_BACKEND_ISOLATED_ID"] = checkId.ToString("D");
+    using (var updaterProc = Process.Start(updaterStart) ?? throw new IOException("Cannot start " + updaterExe))
+    {
+        var updaterOut = updaterProc.StandardOutput.ReadToEndAsync();
+        var updaterErr = updaterProc.StandardError.ReadToEndAsync();
+        try { await updaterProc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15)); }
+        catch (TimeoutException)
+        {
+            updaterProc.Kill(entireProcessTree: true);
+            await updaterProc.WaitForExitAsync();
+            throw new IOException("file-updater --describe startup timed out.");
+        }
+        var updaterText = await updaterOut;
+        if (updaterProc.ExitCode != 0 || string.IsNullOrWhiteSpace(updaterText))
+            throw new IOException($"file-updater --describe failed (0x{updaterProc.ExitCode:X8}): {await updaterErr}");
+        using var updaterJson = System.Text.Json.JsonDocument.Parse(updaterText);
+        if (!updaterJson.RootElement.TryGetProperty("moduleId", out var moduleId) || moduleId.GetString() != "file-updater"
+            || !updaterJson.RootElement.TryGetProperty("protocol", out var protocol) || !protocol.TryGetInt32(out var protocolVersion) || protocolVersion != 1)
+            throw new IOException($"file-updater --describe returned unexpected metadata: {updaterText}");
+        Console.WriteLine("file-updater apphost startup passed without system .NET (--describe only).");
     }
 
     var mcpPath = Path.Combine(publishRoot, "Tools", "Mcp", "DeltaNFD.Mcp.exe");

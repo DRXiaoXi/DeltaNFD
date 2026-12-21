@@ -134,10 +134,25 @@ internal sealed class BackendAceService : IAceService
         => new DeltaNFD.Inspection.AceInspection().CheckAllDisksAsync(progress, cancellationToken);
     public async Task<AceVirtualizationCheckResult> CheckVirtualizationAsync()
     {
-        await PageBackendSessions.WaitGateAsync(_gate, _owner, CancellationToken.None, BackendModules.Ace);
+        // 虚拟化检测为纯只读诊断，不触碰 ACE 组件，游戏运行期间也可安全执行。
+        await PageBackendSessions.WaitGateAsync(_gate, owner: null, CancellationToken.None, BackendModules.Ace);
+        BackendClient? transientClient = null;
         try
         {
-            var client = await EnsureClientAsync(CancellationToken.None);
+            BackendOperationGate.Check();
+            BackendClient client;
+            if (_client is { IsUsable: true } existing && (_owner is null || _owner.IsAvailable))
+            {
+                client = existing;
+            }
+            else
+            {
+                if (_client is { RequiresAttention: true, ExitConfirmed: false })
+                    throw new BackendContractException("旧 ACE 清理尚未确认结束，请先核对；未启动第二份后端。");
+                transientClient = await BackendClient.StartAsync(BackendModules.Ace, CancellationToken.None, null);
+                client = transientClient;
+            }
+
             var result = await client.InvokeAsync(BackendCommands.AceVirtCheck, DeltaNFD.Backends.BackendJson.EmptyArgs, null, CancellationToken.None);
             if (result.Status != BackendResultStatuses.Ok || result.Data is null)
             {
@@ -148,6 +163,22 @@ internal sealed class BackendAceService : IAceService
         }
         finally
         {
+            try
+            {
+                if (transientClient is not null)
+                {
+                    await PageBackendSessions.FinishUnownedAsync(transientClient, owner: null);
+                }
+                else if (_owner is null && _client is { RequiresAttention: false } unowned)
+                {
+                    _client = null;
+                    await PageBackendSessions.FinishUnownedAsync(unowned, owner: null);
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("ACE 虚拟化检测后停止后端失败：" + ex.Message);
+            }
             _gate.Release();
         }
     }

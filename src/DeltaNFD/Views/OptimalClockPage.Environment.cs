@@ -54,10 +54,15 @@ public sealed partial class OptimalClockPage
         catch (Exception ex) { _clockEnvironment = new() { Message = "读取未完成：" + ex.Message }; }
         finally { _environmentRefreshing = false; RaiseAll(); }
     }
-    private async void DefaultClockSource_Click(object sender, RoutedEventArgs e) => await ChangeClockEnvironmentAsync(ClockEnvironmentAction.RestoreDefaultSource);
-    private async void DisableHpetDevice_Click(object sender, RoutedEventArgs e) => await ChangeClockEnvironmentAsync(ClockEnvironmentAction.DisableHpet);
-    private async void RestoreClockSource_Click(object sender, RoutedEventArgs e) => await ChangeClockEnvironmentAsync(ClockEnvironmentAction.RestoreSource);
-    private async void RestoreHpetDevice_Click(object sender, RoutedEventArgs e) => await ChangeClockEnvironmentAsync(ClockEnvironmentAction.RestoreHpet);
+    private async void DefaultClockSource_Click(object sender, RoutedEventArgs e) => await SafeChangeClockEnvironmentAsync(ClockEnvironmentAction.RestoreDefaultSource);
+    private async void DisableHpetDevice_Click(object sender, RoutedEventArgs e) => await SafeChangeClockEnvironmentAsync(ClockEnvironmentAction.DisableHpet);
+    private async void RestoreClockSource_Click(object sender, RoutedEventArgs e) => await SafeChangeClockEnvironmentAsync(ClockEnvironmentAction.RestoreSource);
+    private async void RestoreHpetDevice_Click(object sender, RoutedEventArgs e) => await SafeChangeClockEnvironmentAsync(ClockEnvironmentAction.RestoreHpet);
+    private async Task SafeChangeClockEnvironmentAsync(ClockEnvironmentAction action)
+    {
+        try { await ChangeClockEnvironmentAsync(action); }
+        catch (Exception ex) { _clockEnvironmentResult = "计时源操作异常：" + ex.Message; RaiseAll(); Log.Error("计时源操作异常", ex); }
+    }
     private async Task ChangeClockEnvironmentAsync(ClockEnvironmentAction action)
     {
         var allowed = action switch { ClockEnvironmentAction.RestoreDefaultSource => CanDefaultClockSource,
@@ -76,9 +81,10 @@ public sealed partial class OptimalClockPage
                 : source ? "先保存原值，再移除当前启动项的 useplatformclock 与 useplatformtick 覆盖，让 Windows 自动选择。此操作不保证强制使用 TSC。"
                 : "先备份所列 HPET 设备原状态，再持久禁用已启用的设备并逐项回读，相当于在设备管理器中禁用这些设备。不修改 useplatformclock、useplatformtick 或其他 BCD 项。原本已禁用的设备在恢复时保持禁用；任一步失败即停止并保留备份。此操作不保证强制使用 TSC 或改善游戏延迟。";
             content += "\n\n动态节拍保持原样。操作后请手动重启，旧钟摆扫描与自定义验证须重新确认。\n\n" + ClockEnvironmentDetail;
+            if (XamlRoot is null) return;
             if (await new ContentDialog { XamlRoot = XamlRoot, Title = title, Content = new ScrollViewer
                 { MaxHeight = 420, Content = new TextBlock { Text = content, TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true } },
-                PrimaryButtonText = restoring ? "按备份恢复" : "备份并应用", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }.ShowAsync() != ContentDialogResult.Primary) return;
+                PrimaryButtonText = restoring ? "按备份恢复" : "备份并应用", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary) return;
             if (PageBackendSessions.SystemWriteBlocker is { } blocker) throw new InvalidOperationException(blocker);
             var response = await _system.InvokeAsync(BackendCommands.SystemClockEnvironmentChange,
                 new ClockEnvironmentArgs(action, selected.Fingerprint, true), null, CancellationToken.None);

@@ -189,11 +189,28 @@ public sealed class PluginPackageImporter
                 entryCount++;
                 if (entryCount > MaxEntryCount)
                     throw new PluginContractException($"插件包条目数超过 {MaxEntryCount}。");
+                // ZIP 目录条目（以 / 或 \ 结尾的空目录）必须在 ValidateZipEntryName 之前识别；
+                // ValidateRelativePath 拒绝尾部空段，因此须先剥离末尾分隔符再校验目录路径与重复性，
+                // 并直接创建目录后 continue，绝不打开 FileStream。
+                var isDirectoryEntry = archiveEntry.FullName.EndsWith('/') || archiveEntry.FullName.EndsWith('\\');
+                if (isDirectoryEntry)
+                {
+                    if (archiveEntry.Length != 0)
+                        throw new PluginContractException($"ZIP 目录条目不为空：{archiveEntry.FullName}");
+                    var trimmedDir = archiveEntry.FullName[..^1];
+                    if (trimmedDir.Length == 0)
+                        throw new PluginContractException($"ZIP 目录条目路径为空：{archiveEntry.FullName}");
+                    var dirName = PluginPath.ValidateZipEntryName(trimmedDir);
+                    if (!foldedNames.Add(dirName.ToLowerInvariant()))
+                        throw new PluginContractException($"插件包包含折叠后重复的路径：{dirName}");
+                    var dirDestination = Path.Combine(stagingRoot, dirName.Replace('/', Path.DirectorySeparatorChar));
+                    if (!PluginPath.IsWithinRoot(stagingRoot, dirDestination))
+                        throw new PluginContractException($"条目路径越界：{dirName}");
+                    Directory.CreateDirectory(dirDestination);
+                    continue;
+                }
+
                 var name = PluginPath.ValidateZipEntryName(archiveEntry.FullName);
-                // ZIP 目录条目（以 / 结尾的空目录）只记录不计文件；显式目录条目不允许属性异常。
-                var isDirectoryEntry = archiveEntry.FullName.EndsWith('/');
-                if (isDirectoryEntry && archiveEntry.Length != 0)
-                    throw new PluginContractException($"ZIP 目录条目不为空：{name}");
                 if (!foldedNames.Add(name.ToLowerInvariant()))
                     throw new PluginContractException($"插件包包含折叠后重复的路径：{name}");
 
@@ -238,7 +255,6 @@ public sealed class PluginPackageImporter
                     throw new PluginContractException($"文件“{name}”实际展开大小与 ZIP 元数据不一致。");
                 unzippedTotal += written;
 
-                if (isDirectoryEntry) continue;
                 switch (name)
                 {
                     case ManifestEntry when manifestBytes is null:

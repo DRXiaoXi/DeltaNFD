@@ -1,11 +1,12 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
+    <IsAotCompatible>true</IsAotCompatible>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
-    <Version>0.9603</Version>
-    <InformationalVersion>Alpha0.96-RC3</InformationalVersion>
+    <Version>0.9700</Version>
+    <InformationalVersion>Alpha0.97</InformationalVersion>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../DeltaNFD.Contracts/DeltaNFD.Contracts.csproj" />

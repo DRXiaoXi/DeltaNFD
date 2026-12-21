@@ -228,13 +228,22 @@ public sealed partial class FrameService : IFrameService
             _gameGpuPriorityEnabled = value;
             SaveSettings();
             OnPropertyChanged();
+            OnPropertyChanged(nameof(GameGpuPriorityEnabled));
             OnPropertyChanged(nameof(GamePriorityStatusText));
+            OnPropertyChanged(nameof(GameGpuPriorityStatusText));
         }
     }
     public FrameCpuPriority GameCpuPriority
     {
-        get => _gameCpuPriority;
-        set { if (!FeaturesEditable || !Enum.IsDefined(value) || _gameCpuPriority == value) return; _gameCpuPriority = value; SaveSettings(); OnPropertyChanged(); }
+        get => _gameCpuPriority == FrameCpuPriority.RealTime ? FrameCpuPriority.High : _gameCpuPriority;
+        set
+        {
+            var safe = value == FrameCpuPriority.RealTime ? FrameCpuPriority.High : value;
+            if (!FeaturesEditable || !Enum.IsDefined(safe) || _gameCpuPriority == safe) return;
+            _gameCpuPriority = safe;
+            SaveSettings();
+            OnPropertyChanged();
+        }
     }
     public FrameIoPriority GameIoPriority
     {
@@ -1063,6 +1072,7 @@ public sealed partial class FrameService : IFrameService
 
     private async Task<OperationResult> DeactivateFrameModeExecutionAsync()
     {
+        using var gpuRestore = Backends.PlayBackendPolicy.FinishRestore(DeltaNFD.Backends.BackendModules.Gpu);
         using var targetOperation = GameTargetService.Default.BeginOperation();
         if (!ElevationHelper.IsElevated)
         {
@@ -1256,6 +1266,7 @@ public sealed partial class FrameService : IFrameService
     /// </summary>
     private async Task RestoreTempSpoofAtLogonAsync()
     {
+        using var gpuRestore = Backends.PlayBackendPolicy.FinishRestore(DeltaNFD.Backends.BackendModules.Gpu);
         try
         {
             await Task.Delay(TimeSpan.FromSeconds(2));
@@ -1380,12 +1391,25 @@ public sealed partial class FrameService : IFrameService
     private static Task<List<string>?> GetDisplayDrivingInstanceIdsAsync() =>
         Task.FromResult(DeltaNFD.Native.NativeSystemProbe.TryGetActiveDisplayAdapterInstanceIds());
 
-    /// <summary>从 HKLM 相对注册表路径提取设备实例 ID（…\Enum\ 之后的部分）。</summary>
+    /// <summary>校验 PnP 设备实例 ID 格式：拒绝引号、空白、分号、换行、$、反引号等命令注入字符。</summary>
+    internal static bool IsValidDeviceInstanceId(string? id)
+    {
+        if (string.IsNullOrWhiteSpace(id) || id.Length > 512) return false;
+        var parts = id.Split('\\');
+        return parts.Length == 3
+            && parts.All(part => part.Length is > 0 and <= 256 && part is not ("." or "..")
+                && part.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '&' or '-' or '.' or '{' or '}'));
+    }
+
+    /// <summary>从 HKLM 相对注册表路径提取并校验设备实例 ID（…\Enum\ 之后的部分）。</summary>
     internal static string? ToDeviceInstanceId(string registryPath)
     {
+        if (string.IsNullOrWhiteSpace(registryPath)) return null;
         const string marker = "\\Enum\\";
         var index = registryPath.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
-        return index < 0 ? null : registryPath[(index + marker.Length)..];
+        if (index < 0) return null;
+        var candidate = registryPath[(index + marker.Length)..];
+        return IsValidDeviceInstanceId(candidate) ? candidate : null;
     }
 
     /// <summary>
@@ -1432,19 +1456,25 @@ public sealed partial class FrameService : IFrameService
     /// </summary>
     private static void StartRecoveryProcess(string instanceId, int delaySeconds)
     {
+        if (!IsValidDeviceInstanceId(instanceId) || delaySeconds is < 1 or > 300) return;
         try
         {
-            var arguments =
-                $"-NoProfile -WindowStyle Hidden -Command \"Start-Sleep -Seconds {delaySeconds}; " +
-                $"Enable-PnpDevice -InstanceId '{instanceId}' -Confirm:$false\"";
-            Process.Start(new ProcessStartInfo
+            var script = $"Start-Sleep -Seconds {delaySeconds}; Enable-PnpDevice -InstanceId '{instanceId}' -Confirm:$false";
+            var encodedCommand = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script));
+            var psi = new ProcessStartInfo
             {
                 FileName = Path.Combine(
                     Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe"),
-                Arguments = arguments,
                 UseShellExecute = false,
                 CreateNoWindow = true,
-            });
+            };
+            psi.ArgumentList.Add("-NoProfile");
+            psi.ArgumentList.Add("-NonInteractive");
+            psi.ArgumentList.Add("-WindowStyle");
+            psi.ArgumentList.Add("Hidden");
+            psi.ArgumentList.Add("-EncodedCommand");
+            psi.ArgumentList.Add(encodedCommand);
+            Process.Start(psi);
         }
         catch
         {
@@ -1561,7 +1591,7 @@ public sealed partial class FrameService : IFrameService
         _pendulumEnabled = ReleaseFeaturePolicy.PendulumEnabled && s.FramePendulumEnabled;
         _gamePowerThrottlingDisabled = s.FrameGamePowerThrottlingDisabled;
         _gamePriorityEnabled = s.FrameGamePriorityEnabled || s.FrameGameGpuPriorityEnabled;
-        _gameCpuPriority = s.FrameGameCpuPriority;
+        _gameCpuPriority = s.FrameGameCpuPriority == FrameCpuPriority.RealTime ? FrameCpuPriority.High : s.FrameGameCpuPriority;
         _gameIoPriority = s.FrameGameIoPriority;
         _gameMemoryPriority = s.FrameGameMemoryPriority;
         _gameGpuPriorityEnabled = _gamePriorityEnabled;
@@ -1599,11 +1629,10 @@ public sealed partial class FrameService : IFrameService
                 if (ReleaseFeaturePolicy.FrameTimerIgnoreEnabled) s.FrameGameTimerIgnoreEnabled = _gameTimerIgnoreEnabled;
                 s.FrameGamePowerThrottlingDisabled = _gamePowerThrottlingDisabled;
                 s.FrameGamePriorityEnabled = _gamePriorityEnabled;
-                s.FrameGameGpuPriorityEnabled = _gamePriorityEnabled;
-                s.FrameGameCpuPriority = _gameCpuPriority;
+                s.FrameGameCpuPriority = _gameCpuPriority == FrameCpuPriority.RealTime ? FrameCpuPriority.High : _gameCpuPriority;
                 s.FrameGameIoPriority = _gameIoPriority;
                 s.FrameGameMemoryPriority = _gameMemoryPriority;
-                s.FrameGameGpuPriorityEnabled = _gamePriorityEnabled;
+                s.FrameGameGpuPriorityEnabled = _gameGpuPriorityEnabled;
                 s.FrameGameGpuPriority = _gameGpuPriority;
                 s.FrameMemoryCleanEnabled = false;
                 s.GpuSpoofApplyMode = _gpuSpoofApplyMode.ToString();

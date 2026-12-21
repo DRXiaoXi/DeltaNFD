@@ -233,15 +233,53 @@ public partial class GpuSpoofViewModel : ObservableObject
         _ = RefreshAsync();
     }
 
+    private int _busyDepth;
+
+    /// <summary>保持跨多步流程（含重载倒计时与自启配置）的忙碌锁，防止按钮提前复活。</summary>
+    public IDisposable? TryBeginBusyScope()
+    {
+        if (IsBusy) return null;
+        return EnterBusyScope();
+    }
+
+    internal IDisposable EnterBusyScope()
+    {
+        _busyDepth++;
+        IsBusy = true;
+        return new BusyScope(this);
+    }
+
+    private sealed class BusyScope(GpuSpoofViewModel owner) : IDisposable
+    {
+        private GpuSpoofViewModel? _owner = owner;
+        public void Dispose()
+        {
+            var vm = Interlocked.Exchange(ref _owner, null);
+            if (vm is null) return;
+            if (--vm._busyDepth <= 0)
+            {
+                vm._busyDepth = 0;
+                vm.IsBusy = false;
+            }
+        }
+    }
+
     [RelayCommand]
     public async Task RefreshAsync()
     {
-        if (IsBusy)
+        using var scope = TryBeginBusyScope();
+        if (scope is null)
         {
             return;
         }
 
-        IsBusy = true;
+        await RefreshCoreAsync();
+    }
+
+    internal Task RefreshWithinScopeAsync() => RefreshCoreAsync();
+
+    private async Task RefreshCoreAsync()
+    {
         try
         {
             var selectedPath = SelectedAdapter?.RegistryPath;
@@ -272,14 +310,10 @@ public partial class GpuSpoofViewModel : ObservableObject
             Log.Error("显卡与备份状态读取失败", ex);
             ShowResult(OperationResult.Fail("显卡列表读取失败：" + ex.Message));
         }
-        finally
-        {
-            IsBusy = false;
-        }
     }
 
     /// <summary>伪装选中的显卡。确认对话框由页面负责，这里只做业务校验与执行。</summary>
-    public Task<OperationResult> SpoofSelectedAsync()
+    public Task<OperationResult> SpoofSelectedAsync(bool allowReenter = false)
     {
         if (SelectedAdapter is null)
         {
@@ -292,11 +326,12 @@ public partial class GpuSpoofViewModel : ObservableObject
             return Task.FromResult(OperationResult.Fail("请选择预置型号，或输入自定义型号。"));
         }
 
-        return RunWithBusyAsync(() => _spoof.SpoofAsync(SelectedAdapter.Info, name));
+        var adapter = SelectedAdapter.Info;
+        return RunWithBusyAsync(() => _spoof.SpoofAsync(adapter, name), allowReenter);
     }
 
     /// <summary>恢复选中显卡的原始型号（需本工具备份）。</summary>
-    public Task<OperationResult> RestoreSelectedAsync()
+    public Task<OperationResult> RestoreSelectedAsync(bool allowReenter = false)
     {
         if (SelectedAdapter is null)
         {
@@ -308,18 +343,18 @@ public partial class GpuSpoofViewModel : ObservableObject
             return Task.FromResult(OperationResult.Fail("该显卡没有本工具记录的备份（可能未用本工具伪装过）。"));
         }
 
-        return RestoreByPathAsync(SelectedAdapter.RegistryPath);
+        return RestoreByPathAsync(SelectedAdapter.RegistryPath, allowReenter);
     }
 
     /// <summary>按注册表路径恢复显卡，用于重启任务创建失败后的回滚。</summary>
-    public Task<OperationResult> RestoreByPathAsync(string registryPath)
+    public Task<OperationResult> RestoreByPathAsync(string registryPath, bool allowReenter = false)
     {
         if (string.IsNullOrWhiteSpace(registryPath))
         {
             return Task.FromResult(OperationResult.Fail("显卡注册表路径无效，无法恢复。"));
         }
 
-        return RunWithBusyAsync(() => _spoof.RestoreByPathAsync(registryPath));
+        return RunWithBusyAsync(() => _spoof.RestoreByPathAsync(registryPath), allowReenter);
     }
 
     public void ShowResult(OperationResult result)
@@ -335,31 +370,22 @@ public partial class GpuSpoofViewModel : ObservableObject
         Frame.ClearFrameSpoofConfig();
     }
 
-    private async Task<OperationResult> RunWithBusyAsync(Func<Task<OperationResult>> action)
+    private async Task<OperationResult> RunWithBusyAsync(Func<Task<OperationResult>> action, bool allowReenter = false)
     {
-        if (IsBusy)
+        if (!allowReenter && IsBusy)
         {
             return OperationResult.Fail("正在执行其他操作，请稍候。");
         }
 
-        IsBusy = true;
-        try
-        {
-            var result = await action();
+        using var scope = EnterBusyScope();
+        var result = await action();
 
-            // 操作成功后重新枚举，让列表状态（已伪装 / 有备份）即时刷新
-            if (result.Success)
-            {
-                IsBusy = false;
-                await RefreshAsync();
-                IsBusy = true;
-            }
-
-            return result;
-        }
-        finally
+        // 操作成功后重新枚举，让列表状态（已伪装 / 有备份）即时刷新（全程保持忙碌锁不闪烁）
+        if (result.Success)
         {
-            IsBusy = false;
+            await RefreshCoreAsync();
         }
+
+        return result;
     }
 }

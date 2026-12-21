@@ -169,8 +169,40 @@ internal sealed class PageBackendSessionManager : IPageBackendSessionManager
 {
     public PageBackendLease? Current { get; private set; }
     public bool? DeltaRunning { get; private set; }
+    private bool _deltaActive, _targetActive, _frameActive;
+    private volatile bool _reduced;
+    internal bool Reduced => _reduced;
+    internal const string PauseReason = "帧格或游戏正在运行。请关闭帧格并退出游戏后再使用此功能。";
+    internal event Action? ReducedChanged;
+
+    internal void ObserveFrame(bool active)
+    {
+        if (_frameActive == active) return;
+        _frameActive = active;
+        UpdateActivity();
+    }
+
+    // A lost heartbeat must not reopen maintenance while the last observation was running.
+    internal void ObserveGames(bool? delta, bool? target)
+    {
+        bool targetActive = target ?? _targetActive;
+        if (DeltaRunning == delta && _targetActive == targetActive) return;
+        _targetActive = targetActive;
+        DeltaRunning = delta;
+        _deltaActive = delta ?? _deltaActive;
+        UpdateActivity();
+    }
+
+    private void UpdateActivity()
+    {
+        bool previous = _reduced;
+        _reduced = _frameActive || _deltaActive || _targetActive;
+        ApplyState();
+        if (previous != _reduced) PageBackendSessions.Notify(ReducedChanged);
+        NotifyChanged();
+    }
     public event Action? Changed;
-    internal static readonly HashSet<string> Restricted = ["system", "spoof", "shader", "ace", "runtime", "gamemods"];
+    internal static readonly HashSet<string> Restricted = ["system", "spoof", "shader", "ace", "runtime", "gamemods", "fsr4"];
     public void Navigate(string route)
     {
         Current?.Suspend("已离开栏目。", leaving: true);
@@ -178,16 +210,19 @@ internal sealed class PageBackendSessionManager : IPageBackendSessionManager
         if (Current is not null) { Current.Changed += NotifyChanged; ApplyState(); }
         NotifyChanged();
     }
-    public void ObserveDelta(bool? running)
-    {
-        if (DeltaRunning == running) return;
-        DeltaRunning = running; ApplyState(); NotifyChanged();
-    }
+    public void ObserveDelta(bool? running) => ObserveGames(running, null);
     private void NotifyChanged() => PageBackendSessions.Notify(Changed);
     private void ApplyState()
     {
         var current = Current;
-        if (current is null || !Restricted.Contains(current.Route)) return;
+        if (current is null) return;
+        if (Reduced)
+        {
+            current.Suspend(PauseReason);
+            return;
+        }
+        if (current.Route == "nvsettings") { current.Resume(); return; }
+        if (!Restricted.Contains(current.Route)) return;
         if (DeltaRunning == false) current.Resume();
         else current.Suspend(DeltaRunning == true ? "三角洲正在运行，请完全退出游戏后执行此操作。" : "无法确认三角洲运行状态，请等待监控恢复后重试。");
     }
@@ -234,7 +269,7 @@ internal static class PageBackendSessions
     internal static SemaphoreSlim ModuleGate(string module) => ModuleGates.GetOrAdd(module, _ => new(1, 1));
     internal static void NoteDrain(PageBackendLease owner, Task drain)
     {
-        var modules = owner.Route switch { "shader" => new[] { BackendModules.System, BackendModules.Gpu },
+        var modules = owner.Route switch { "shader" or "nvsettings" => new[] { BackendModules.System, BackendModules.Gpu },
             "system" or "gamemods" => [BackendModules.System], "runtime" => [BackendModules.Runtime], "ace" => [BackendModules.Ace, BackendModules.System], _ => [BackendModules.Gpu] };
         foreach (var module in modules) Drains[(module, owner.Id)] = drain;
     }
@@ -271,7 +306,8 @@ internal static class PageBackendSessions
         if (page is not null && routes.Contains(page.Route)) return page.Service(factory);
         using var unowned = ConstructFor(null); return fallback.Value;
     }
-    internal static string? SystemWriteBlocker => Manager.DeltaRunning == false ? null
+    internal static string? SystemWriteBlocker => Manager.Reduced ? PageBackendSessionManager.PauseReason
+        : Manager.DeltaRunning == false ? null
         : Manager.DeltaRunning == true ? "三角洲正在运行，系统优化仅供查看；请退出游戏后执行修改、还原或清理。"
         : "无法确认三角洲运行状态，系统优化暂时仅供查看。";
     internal static async Task FinishUnownedAsync(BackendClient? client, PageBackendLease? owner)

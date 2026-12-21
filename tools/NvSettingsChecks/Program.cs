@@ -137,6 +137,19 @@ internal static class Program
         state[NvDriverSettingPolicy.MonitorRequestedId] = (true, 4);
         state[NvDriverSettingPolicy.MonitorEffectiveId] = (true, 0);
         Check(NvDriverSettingPolicy.Project(state)[NvDriverSettingPolicy.MonitorRequestedId].Value == uint.MaxValue, "half-applied monitor is not claimed active");
+        state[NvDriverSettingPolicy.MonitorRequestedId] = (true, 4);
+        state[NvDriverSettingPolicy.MonitorEffectiveId] = (false, 0);
+        Check(NvDriverSettingPolicy.Project(state)[NvDriverSettingPolicy.MonitorRequestedId].Value == uint.MaxValue, "requested-only monitor without matching effective state remains inconsistent");
+        state[NvDriverSettingPolicy.MonitorRequestedId] = (false, 0);
+        state[NvDriverSettingPolicy.MonitorEffectiveId] = (true, 4);
+        Check(NvDriverSettingPolicy.Project(state)[NvDriverSettingPolicy.MonitorRequestedId] == (true, 4), "NVCP single-key effective Fixed Refresh (0x4) is recognized");
+        state[NvDriverSettingPolicy.MonitorEffectiveId] = (true, 0);
+        Check(NvDriverSettingPolicy.Project(state)[NvDriverSettingPolicy.MonitorRequestedId] == (true, 0), "NVCP single-key effective G-SYNC (0x0) is recognized");
+        foreach (var aa in new uint[] { 0x02, 0x04, 0x08, 0x10, 0x14, 0x20, 0x24, 0x30, 0x34 })
+            Check(NvDriverSettingPolicy.Validate(Change(NvDriverSettingPolicy.AaTransparencyId, aa), 62147, false) is null, $"AA transparency 0x{aa:X} allowed");
+        Check(NvDriverSettingPolicy.TryMatchCompatibleOverride(NvDriverSettingPolicy.AaTransparencyId, 0x28, out var mappedAa, out var labelAa) && mappedAa == 0x20 && labelAa.Contains("4x 稀疏网格超采样"), "NPI 0x28 maps to 4x SGSSAA");
+        Check(NvDriverSettingPolicy.TryMatchCompatibleOverride(NvDriverSettingPolicy.AaTransparencyId, 0x00, out var mappedZero, out var labelZero) && mappedZero is null && labelZero.Contains("显式关闭"), "explicit 0x0 AA transparency described cleanly");
+        Check(NvDriverSettingPolicy.TryMatchCompatibleOverride(NvDriverSettingPolicy.MonitorRequestedId, 1, out var mappedMon, out var labelMon) && mappedMon == 4 && labelMon.Contains("强制关闭 G-SYNC"), "NPI Force Off (0x1) maps to Fixed Refresh with label");
         var wire = JsonSerializer.Deserialize<NvDriverApplyArgs>(JsonSerializer.Serialize(new NvDriverApplyArgs { RebarWarningAccepted = true, Changes = [new() { Id = NvDriverSettingPolicy.RebarId, Value = 1 }, new() { Id = 0x00E73211, Value = 0 }, new() { Id = fg.Id, Value = null }] }))!;
         Check(wire.RebarWarningAccepted && wire.Changes[0].Value == 1 && wire.Changes[1].Value == 0 && wire.Changes[2].Value is null, "IPC retains warning acknowledgement, zero and null");
         Check(!JsonSerializer.Deserialize<NvDriverApplyArgs>("{}")!.RebarWarningAccepted, "old IPC cannot implicitly acknowledge warning");

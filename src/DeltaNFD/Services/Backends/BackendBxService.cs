@@ -41,8 +41,13 @@ internal sealed class BackendBxService : IBxService
         BackendResults.Map(await Invoke(BackendCommands.SystemBxGearApply,
             new BxGearApplyArgs { SectionId = RequireSection(item), Name = item.Name, GearIndex = gearIndex }), "档位切换");
 
-    public async Task<BxRestoreSummary> RestoreAllAsync() =>
-        BackendResults.RequireData<BxRestoreSummary>(await Invoke(BackendCommands.SystemBxRestoreAll), "一键恢复");
+    public async Task<BxRestoreSummary> RestoreAllAsync()
+    {
+        var result = await Invoke(BackendCommands.SystemBxRestoreAll);
+        if (result.Status is BackendResultStatuses.Ok or BackendResultStatuses.Partial && result.Data is { } data)
+            return BackendJson.Deserialize<BxRestoreSummary>(data);
+        throw new InvalidOperationException($"一键恢复失败：{result.Message}");
+    }
 
     public Task<BxBackupStatus> GetBackupStatusAsync() => SystemInspectionCache.Backups();
 

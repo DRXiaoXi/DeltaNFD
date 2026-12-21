@@ -34,6 +34,7 @@ public sealed class PluginRuntimeService
     private readonly object _gate = new();
     private readonly Dictionary<string, RunningBackend> _running = new(StringComparer.Ordinal);
     private readonly HashSet<string> _starting = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _stopping = new(StringComparer.Ordinal);
     private readonly HashSet<string> _recovering = new(StringComparer.Ordinal);
     private readonly SemaphoreSlim _recoveryGate = new(1, 1);
     private int _handoverDepth;
@@ -780,44 +781,19 @@ public sealed class PluginRuntimeService
         if (backend is null)
             return "插件后端启动或握手失败。";
 
-        // 驻留条目替换（标记 Persistent），并启动心跳。
-        lock (_gate)
-        {
-            if (_running.TryGetValue(entry.Id, out var existing))
-                _running[entry.Id] = existing with { Persistent = true };
-        }
-        // 驻留会话的 pong 监听：持续读帧刷新 LastPongUtc（普通按操作模式由 invoke 循环处理）。
-        var receiveLoop = Task.Run(async () =>
-        {
-            while (true)
-            {
-                RunningBackend? current;
-                lock (_gate)
-                {
-                    if (!_running.TryGetValue(entry.Id, out var found) || !found.Persistent) return;
-                    current = found;
-                }
-                PluginFrameOutcome read;
-                try
-                {
-                    read = await current.Session.ReadFrameAsyncRaw(TimeSpan.FromMinutes(5), current.LoopCancellation.Token);
-                }
-                catch { return; }
-                if (read.Disconnected) return;
-                if (read.Frame is { Type: PluginIpcType.Pong } pong)
-                    lock (_gate)
-                        if (_running.TryGetValue(entry.Id, out var active) && pong.SessionId == active.SessionId && pong.RequestId == active.PendingPing)
-                            active.LastPongUtc = DateTimeOffset.UtcNow;
-            }
-        });
-        lock (_gate)
-            if (_running.TryGetValue(entry.Id, out var active)) _running[entry.Id] = active with { LoopTask = receiveLoop };
-        var heartbeat = new System.Threading.Timer(_ =>
+        // 原子切换为持续驻留会话（Persistent + LoopTask + Heartbeat 同锁写入），避免与并发 StopAsync 竞态导致管道并发读取或心跳定时器泄漏。
+        System.Threading.Timer? heartbeat = null;
+        heartbeat = new System.Threading.Timer(_ =>
         {
             RunningBackend? current;
             lock (_gate)
             {
-                if (!_running.TryGetValue(entry.Id, out var found) || !found.Persistent) return;
+                if (_stopping.Contains(entry.Id) || !_running.TryGetValue(entry.Id, out var found)
+                    || !found.Persistent || !ReferenceEquals(found.Session, backend.Session)
+                    || found.LoopCancellation.IsCancellationRequested)
+                {
+                    return;
+                }
                 current = found;
             }
             if (current is null) return;
@@ -840,11 +816,56 @@ public sealed class PluginRuntimeService
             }
             catch (IOException) { }
             catch (ObjectDisposedException) { }
-        }, null, HeartbeatInterval, HeartbeatInterval);
+        }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+
+        var attached = false;
         lock (_gate)
         {
-            if (_running.TryGetValue(entry.Id, out var existing))
-                _running[entry.Id] = existing with { Heartbeat = heartbeat };
+            if (!_stopping.Contains(entry.Id)
+                && _running.TryGetValue(entry.Id, out var existing)
+                && ReferenceEquals(existing.Session, backend.Session)
+                && !existing.LoopCancellation.IsCancellationRequested)
+            {
+                // 驻留会话的 pong 监听：先锁定 _gate，保证在 Persistent/LoopTask/Heartbeat 全量写入后才开始读帧。
+                var receiveLoop = Task.Run(async () =>
+                {
+                    while (true)
+                    {
+                        RunningBackend? current;
+                        lock (_gate)
+                        {
+                            if (_stopping.Contains(entry.Id)
+                                || !_running.TryGetValue(entry.Id, out var found)
+                                || !found.Persistent
+                                || !ReferenceEquals(found.Session, backend.Session)
+                                || found.LoopCancellation.IsCancellationRequested)
+                            {
+                                return;
+                            }
+                            current = found;
+                        }
+                        PluginFrameOutcome read;
+                        try
+                        {
+                            read = await current.Session.ReadFrameAsyncRaw(TimeSpan.FromMinutes(5), current.LoopCancellation.Token);
+                        }
+                        catch { return; }
+                        if (read.Disconnected) return;
+                        if (read.Frame is { Type: PluginIpcType.Pong } pong)
+                            lock (_gate)
+                                if (_running.TryGetValue(entry.Id, out var active) && pong.SessionId == active.SessionId && pong.RequestId == active.PendingPing)
+                                    active.LastPongUtc = DateTimeOffset.UtcNow;
+                    }
+                });
+                _running[entry.Id] = existing with { Persistent = true, LoopTask = receiveLoop, Heartbeat = heartbeat };
+                heartbeat.Change(HeartbeatInterval, HeartbeatInterval);
+                attached = true;
+            }
+        }
+        if (!attached)
+        {
+            heartbeat.Dispose();
+            return "插件在启动持续运行期间已停止。";
         }
         return "";
     }
@@ -960,9 +981,10 @@ public sealed class PluginRuntimeService
         lock (_gate)
         {
             if (!recovery && _recovering.Contains(pluginId)) return false;
-            if (_starting.Contains(pluginId)) return false;
+            if (_starting.Contains(pluginId) || _stopping.Contains(pluginId)) return false;
             if (!_running.TryGetValue(pluginId, out backend))
                 return _runs.TryList(out var records, out _) && !records.Any(r => r.PluginId == pluginId);
+            _stopping.Add(pluginId);
         }
         if (backend is null) return true;
         var confirmed = false;
@@ -1023,9 +1045,13 @@ public sealed class PluginRuntimeService
         }
         finally
         {
+            lock (_gate)
+            {
+                _stopping.Remove(pluginId);
+                if (confirmed) _running.Remove(pluginId);
+            }
             if (confirmed)
             {
-                lock (_gate) _running.Remove(pluginId);
                 backend.Session.Dispose();
                 backend.LoopCancellation.Dispose();
                 backend.Job?.Dispose();

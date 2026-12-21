@@ -49,7 +49,9 @@ internal static class PlayerDeskCatalog
         ]),
         new("game", "游戏与组件", "03 / GAME",
         [
-            new("gamemods", "游戏改动", "管理全屏优化与洲洲时刻录制组件", "全屏优化 游戏修改 洲洲时刻 精彩时刻 录像 录屏 recorder"),
+            new("gamemods", "游戏改动", "管理全屏优化、洲洲时刻录制组件与 NVIDIA Reflex 修复", "ReflexFix 冷启动 低延迟 Boost 全屏优化 游戏修改 洲洲时刻 精彩时刻 录像 录屏 recorder"),
+            new("fsr4", "FSR4", "管理 AMD FSR 4 游戏组件，监视并还原游戏文件", "XiaoXiFSR4Swap 超分辨率 FSR 4.1.1 RX 9000 AMD 监视 还原 备份"),
+            new("deltagc", "卡顿检测", "查看对局日志、GC 卡顿和性能趋势", "XiaoXiDeltaGC 晓夕洲 GC 检测 周期卡顿 日志分析 帧率 内存 HUD"),
             new("runtime", "运行库", "检查并修复游戏所需的 VC++ 与 DirectX 运行库", "VC++ VC运行库 VCRedist Visual C++ V14 DirectX 运行时 组件修复"),
             new("ace", "ACE 相关", "检查和清理异常的反作弊残留组件", "ACE相关 反作弊 安全组件 AntiCheatExpert ACE-CORE")
         ]),

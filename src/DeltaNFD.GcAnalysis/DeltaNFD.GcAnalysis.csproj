@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <Version>0.9700</Version>
+    <InformationalVersion>Alpha0.97</InformationalVersion>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="DeltaNFD.Backend.GcAnalysis" />
+    <InternalsVisibleTo Include="DeltaNFD.UnitTests" />
+    <Compile Include="../../tools/XiaoXiDeltaGC/UiSummaryBuilder.cs;../../tools/XiaoXiDeltaGC/Models.cs;../../tools/XiaoXiDeltaGC/ReportExporter.cs;../../tools/XiaoXiDeltaGC/GcLogParser.cs;../../tools/XiaoXiDeltaGC/PeriodicStutterAnalyzer.cs;../../tools/XiaoXiDeltaGC/DiagnosticsEngine.cs;../../tools/XiaoXiDeltaGC/AgentPromptBuilder.cs;../../tools/XiaoXiDeltaGC/LogDiscovery.cs;../../tools/XiaoXiDeltaGC/LiveLogTailer.cs" />
+  </ItemGroup>
+</Project>

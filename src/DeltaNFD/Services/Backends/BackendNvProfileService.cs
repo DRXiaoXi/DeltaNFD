@@ -10,11 +10,8 @@ namespace DeltaNFD.Services.Backends;
 /// </summary>
 internal sealed class BackendNvProfileService : INvProfileService
 {
-    private readonly PageBackendLease? _owner = PageBackendSessions.ConstructionOwner;
-    private readonly SemaphoreSlim _gate = PageBackendSessions.ModuleGate(BackendModules.Gpu);
     private readonly BackendCaller _caller = new(BackendModules.Gpu);
     private readonly BackendCaller _displayCaller = new(BackendModules.System);
-    private BackendClient? _client { get => _caller.SharedClient; set => _caller.SharedClient = value; }
 
     public IReadOnlyList<NvSettingDef> GetSettingCatalog() => NvSettingsCatalog.Definitions;
     public async Task<OperationResult> ResetDeltaProfileAsync()
@@ -72,42 +69,8 @@ internal sealed class BackendNvProfileService : INvProfileService
         Map(await _displayCaller.InvokeAsync(BackendCommands.SystemNvLocalSystemChange, args, null, CancellationToken.None),
             "调整 NVIDIA LocalSystem Container");
 
-    private async Task<BackendClient> EnsureClientAsync(CancellationToken cancellationToken)
-    {
-        if (_client is { IsUsable: true })
-            return _client;
-        if (_client is not null)
-        {
-            if (_client.RequiresAttention)
-                throw new BackendContractException("上次操作结果未确认，请先核对；未启动第二份后端。");
-            await _client.QuiesceAsync(BackendSessions.StopTimeoutFor(BackendModules.Gpu));
-            _client = null;
-        }
-
-        _client = await BackendClient.StartAsync(BackendModules.Gpu, cancellationToken, _owner);
-        return _client;
-    }
-
-    private async Task<BackendResult> InvokeAsync(string command, object args, CancellationToken cancellationToken)
-    {
-        await PageBackendSessions.WaitGateAsync(_gate, _owner, cancellationToken, BackendModules.Gpu);
-        try
-        {
-            var client = await EnsureClientAsync(cancellationToken);
-            return await client.InvokeAsync(command, args, null, cancellationToken);
-        }
-        finally
-        {
-            try
-            {
-                await PageBackendSessions.FinishUnownedAsync(_client, _owner);
-            }
-            finally
-            {
-                _gate.Release();
-            }
-        }
-    }
+    private Task<BackendResult> InvokeAsync(string command, object args, CancellationToken cancellationToken) =>
+        _caller.InvokeAsync(command, args, null, cancellationToken);
 
     public Task<NvGpuEnvironmentInfo> GetEnvironmentAsync() => DeltaNFD.Inspection.NvEnvironmentInspection.ReadAsync();
     public async Task<Dictionary<uint, (bool HasOverride, uint Value)>?> GetGameSettingValuesAsync()

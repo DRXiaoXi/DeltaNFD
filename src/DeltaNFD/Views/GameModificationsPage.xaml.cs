@@ -20,6 +20,7 @@ public sealed partial class GameModificationsPage : Page
     private void SetBusy(bool busy)
     {
         _busy = busy;
+        GraphicsTools.IsHitTestVisible = !busy;
         RefreshButton.IsEnabled = !busy;
         RecordingItems.IsEnabled = !busy && _recordingAvailable;
         FsoDisableToggle.IsEnabled = !busy && _fsoAvailable;

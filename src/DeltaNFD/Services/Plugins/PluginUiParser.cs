@@ -39,7 +39,9 @@ public sealed record PluginUi(int SchemaVersion, IReadOnlyList<PluginControl> Co
                 case PluginControlType.Input: values[control.Id] = control.DefaultInput ?? ""; break;
                 case PluginControlType.Number: values[control.Id] = control.DefaultNumber; break;
                 case PluginControlType.Toggle: values[control.Id] = control.DefaultToggle ?? false; break;
-                case PluginControlType.Select: values[control.Id] = control.DefaultSelect; break;
+                case PluginControlType.Select:
+                    if (control.DefaultSelect is not null) values[control.Id] = control.DefaultSelect;
+                    break;
             }
         }
         return values;
@@ -62,6 +64,11 @@ public static class PluginUiParser
             // Upgrades may remove controls; their saved values are not forwarded to the backend.
             var control = ui.FindControl(property.Name);
             if (control?.IsInput != true) continue;
+            if (property.Value.ValueKind == JsonValueKind.Null && control.Type == PluginControlType.Select && control.DefaultSelect is null)
+            {
+                values.Remove(property.Name);
+                continue;
+            }
             values[property.Name] = property.Value.ValueKind switch
             {
                 JsonValueKind.String => property.Value.GetString(),

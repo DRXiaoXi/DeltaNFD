@@ -12,6 +12,52 @@ internal static class BackendDialogExtensions
 
     internal static Task<ContentDialogResult> ShowWithBackendRecoveryAsync(this ContentDialog dialog, bool hasReviewAction = false, PageBackendLease? pageOwner = null) => ShowAsync(dialog, false, hasReviewAction, pageOwner);
 
+    internal static async Task<ContentDialogResult> ShowGatedAsync(this ContentDialog dialog, CancellationToken cancellation = default)
+    {
+        if (dialog.XamlRoot is null || cancellation.IsCancellationRequested)
+            return ContentDialogResult.None;
+        try
+        {
+            while (true)
+            {
+                while (BackendReviewFlow.IsReviewing) await Task.Delay(100, cancellation);
+                await DialogGate.WaitAsync(cancellation);
+                if (!BackendReviewFlow.IsReviewing) break;
+                DialogGate.Release();
+            }
+        }
+        catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+        {
+            return ContentDialogResult.None;
+        }
+        try
+        {
+            if (dialog.XamlRoot is null || cancellation.IsCancellationRequested)
+                return ContentDialogResult.None;
+            void Opened(ContentDialog _, ContentDialogOpenedEventArgs __)
+            {
+                if (cancellation.IsCancellationRequested) dialog.Hide();
+            }
+            dialog.Opened += Opened;
+            using var cancelHide = cancellation.CanBeCanceled
+                ? cancellation.Register(() => dialog.DispatcherQueue?.TryEnqueue(() => dialog.Hide()))
+                : default;
+            try
+            {
+                var result = await dialog.ShowAsync();
+                return cancellation.IsCancellationRequested ? ContentDialogResult.None : result;
+            }
+            finally
+            {
+                dialog.Opened -= Opened;
+            }
+        }
+        finally
+        {
+            DialogGate.Release();
+        }
+    }
+
     internal static async Task<IDisposable> EnterReviewAsync()
     {
         await DialogGate.WaitAsync();
@@ -35,8 +81,9 @@ internal static class BackendDialogExtensions
         if (Revoked() || dialog.XamlRoot is null)
         {
             var confirmation = !string.IsNullOrEmpty(dialog.PrimaryButtonText) || !string.IsNullOrEmpty(dialog.SecondaryButtonText);
+            var fallbackText = ExtractReadableText(dialog.Content);
             App.MainWindow?.ReportPageOperationResult(confirmation ? "操作未执行" : dialog.Title?.ToString() ?? "操作结果",
-                confirmation ? "栏目已离开或游戏状态变化，原确认已取消。" : dialog.Content?.ToString() ?? "栏目操作已暂停。");
+                confirmation ? "栏目已离开或游戏状态变化，原确认已取消。" : string.IsNullOrWhiteSpace(fallbackText) ? "栏目操作已暂停。" : fallbackText);
             return ContentDialogResult.None;
         }
         // Review dialogs have their own sequence. Do not interrupt a recovery confirmation/result.
@@ -52,7 +99,7 @@ internal static class BackendDialogExtensions
         ContentDialogResult result;
         try
         {
-            if (Revoked()) return ContentDialogResult.None;
+            if (Revoked() || dialog.XamlRoot is null) return ContentDialogResult.None;
             pending = unsolicited ? UnsolicitedNotices() : BackendAttention.Snapshot();
             if (unsolicited && (pending.Count == 0 || BackendReviewFlow.IsReviewing)) return ContentDialogResult.None;
             offersReview = pending.Count > 0 && string.IsNullOrEmpty(dialog.PrimaryButtonText)
@@ -79,7 +126,10 @@ internal static class BackendDialogExtensions
             }
             // Mark only when the dialog has really opened; a failed ShowAsync must not swallow notification.
             void Opened(ContentDialog _, ContentDialogOpenedEventArgs __)
-            { if (offersReview || hasReviewAction) BackendAttention.Presented(pending); }
+            {
+                if (Revoked()) { dialog.Hide(); return; }
+                if (offersReview || hasReviewAction) BackendAttention.Presented(pending);
+            }
             dialog.Opened += Opened;
             void Changed()
             {
@@ -97,6 +147,41 @@ internal static class BackendDialogExtensions
             return ContentDialogResult.None;
         }
         return result;
+    }
+
+    private static string? ExtractReadableText(object? content)
+    {
+        switch (content)
+        {
+            case null:
+                return null;
+            case string text:
+                return string.IsNullOrWhiteSpace(text) ? null : text;
+            case TextBlock textBlock:
+                return string.IsNullOrWhiteSpace(textBlock.Text) ? null : textBlock.Text;
+            case TextBox textBox:
+                return string.IsNullOrWhiteSpace(textBox.Text) ? null : textBox.Text;
+            case ScrollViewer scrollViewer:
+                return ExtractReadableText(scrollViewer.Content);
+            case ContentControl contentControl:
+                return ExtractReadableText(contentControl.Content);
+            case Border border:
+                return ExtractReadableText(border.Child);
+            case Panel panel:
+            {
+                var parts = new List<string>();
+                foreach (var child in panel.Children)
+                {
+                    var text = ExtractReadableText(child);
+                    if (!string.IsNullOrWhiteSpace(text)) parts.Add(text);
+                }
+                return parts.Count == 0 ? null : string.Join("\n", parts);
+            }
+            case UIElement:
+                return null;
+            default:
+                return content.ToString();
+        }
     }
 
     internal static async Task ShowUnconfirmedAsync(XamlRoot root)

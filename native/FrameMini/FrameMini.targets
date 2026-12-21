@@ -12,7 +12,7 @@
   </Target>
   <Target Name="CopyFrameMiniNativeToBuild" AfterTargets="CopyFilesToOutputDirectory" DependsOnTargets="BuildFrameMiniNative" Condition="'$(DesignTimeBuild)' != 'true' and '$(IsDesignTimeBuild)' != 'true' and '$(RuntimeIdentifier)' == 'win-x64'">
     <Copy SourceFiles="$(IntermediateOutputPath)FrameMiniNative\DeltaNFD.FrameMini.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
-    <ItemGroup><FileWrites Include="$(OutDir)DeltaNFD.FrameMini.dll;$(IntermediateOutputPath)FrameMiniNative\FrameMini.obj;$(IntermediateOutputPath)FrameMiniNative\DeltaNFD.FrameMini.dll" /></ItemGroup>
+    <ItemGroup><FileWrites Include="$(OutDir)DeltaNFD.FrameMini.dll;$(IntermediateOutputPath)FrameMiniNative\FrameMini.obj;$(IntermediateOutputPath)FrameMiniNative\FrameMini.rc;$(IntermediateOutputPath)FrameMiniNative\FrameMini.res;$(IntermediateOutputPath)FrameMiniNative\DeltaNFD.FrameMini.dll" /></ItemGroup>
   </Target>
   <Target Name="PublishFrameMiniNative" AfterTargets="ComputeFilesToPublish" DependsOnTargets="BuildFrameMiniNative" Condition="'$(DesignTimeBuild)' != 'true' and '$(IsDesignTimeBuild)' != 'true' and '$(RuntimeIdentifier)' == 'win-x64'">
     <ItemGroup>

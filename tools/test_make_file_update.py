@@ -17,18 +17,21 @@ class BuilderChecks(unittest.TestCase):
         self.root = Path(self.tmp.name)
         self.layout = self.root / "layout"
         self.layout.mkdir()
-        names = ["DeltaNFD.exe", "DeltaNFD.dll", "DeltaNFD.deps.json", "DeltaNFD.runtimeconfig.json", "DeltaNFD.pri",
-                 "DeltaNFD.Contracts.dll", "DeltaNFD.Shared.dll", "DeltaNFD.UpdateCore.dll", "Tools/DeploymentControl.ps1",
-                 "Backends/DeltaNFD.FileUpdater.exe", "Backends/DeltaNFD.FileUpdater.dll", "Backends/DeltaNFD.FileUpdater.deps.json", "Backends/DeltaNFD.FileUpdater.runtimeconfig.json"]
+        # Default fixture mirrors the NativeAOT + Rust layout (no managed DeltaNFD.dll / deps / runtimeconfig) plus Docs/.
+        names = [
+            "DeltaNFD.exe", "DeltaNFD.pri", "Tools/DeploymentControl.ps1",
+            "Tools/Mcp/DeltaNFD.Mcp.exe", "Backends/DeltaNFD.FileUpdater.exe",
+            "Docs/Pendulum/Win10-DPC.md", "Controls/HomeFrameSwitch.xbf", "Themes/AppStyles.xbf",
+        ]
         for name in ("Ace", "Gpu", "Runtime", "SystemMaintenance", "CpuFrame", "Procman"):
-            names.extend("Backends/DeltaNFD.Backend." + name + ext for ext in (".exe", ".dll", ".deps.json", ".runtimeconfig.json"))
+            names.append("Backends/DeltaNFD.Backend." + name + ".exe")
         for name in names:
             path = self.layout / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"same fixture payload")
         self.wrapper = self.root / "installer.json"
-        self.wrapper.write_text(json.dumps({"version": "0.9192", "displayVersion": "Beta0.9192", "channel": "beta",
-            "installers": [{"url": "https://github.com/DRXiaoXi/DeltaNFD/releases/download/v0.9192/setup.exe", "sizeBytes": 1000, "sha256": "a" * 64}]}))
+        self.wrapper.write_text(json.dumps({"version": "0.9603", "displayVersion": "Alpha0.96-RC3", "channel": "alpha",
+            "installers": [{"url": "https://github.com/DRXiaoXi/DeltaNFD/releases/download/v0.9603/setup.exe", "sizeBytes": 1000, "sha256": "a" * 64}]}))
         self.out = self.root / "output"
 
     def build(self, **kw):
@@ -42,7 +45,10 @@ class BuilderChecks(unittest.TestCase):
         descriptor = json.loads((self.out / "update.json").read_text())["fileUpdate"]
         self.assertEqual(descriptor["sha256"], builder.sha(self.out / "files.json"))
         self.assertEqual(result["files"][0]["downloadSha256"], builder.sha(objects[0]))
-        self.assertEqual((self.out / "files.json").read_bytes(), (self.out / "DeltaNFD_Files_0.9192.0_x64.json").read_bytes())
+        self.assertEqual((self.out / "files.json").read_bytes(), (self.out / "DeltaNFD_Files_0.9603.0_x64.json").read_bytes())
+        paths = {entry["path"] for entry in result["files"]}
+        self.assertIn("Docs/Pendulum/Win10-DPC.md", paths)
+        self.assertNotIn("DeltaNFD.dll", paths)
 
     def test_repeatable(self):
         self.build()
@@ -85,6 +91,44 @@ class BuilderChecks(unittest.TestCase):
         result = self.build(github_base="https://github.com/DRXiaoXi/DeltaNFD/releases/download/v1")
         self.assertTrue(result["files"][0]["urls"][0].startswith("https://github.com/"))
         self.assertTrue(result["files"][0]["urls"][1].startswith("https://deltaxiaoxi.xin/"))
+
+    def test_classic_managed_layout_supported_and_validated(self):
+        managed = [
+            "DeltaNFD.dll", "DeltaNFD.deps.json", "DeltaNFD.runtimeconfig.json",
+            "DeltaNFD.Contracts.dll", "DeltaNFD.Shared.dll", "DeltaNFD.UpdateCore.dll",
+            "Backends/DeltaNFD.FileUpdater.dll", "Backends/DeltaNFD.FileUpdater.deps.json", "Backends/DeltaNFD.FileUpdater.runtimeconfig.json",
+        ]
+        for name in ("Ace", "Gpu", "Runtime", "SystemMaintenance", "CpuFrame", "Procman"):
+            managed.extend("Backends/DeltaNFD.Backend." + name + ext for ext in (".dll", ".deps.json", ".runtimeconfig.json"))
+        for name in managed:
+            path = self.layout / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"managed payload")
+        result = self.build()
+        self.assertIn("DeltaNFD.dll", [entry["path"] for entry in result["files"]])
+        # Missing required managed assembly must fail when DeltaNFD.dll is present.
+        (self.layout / "DeltaNFD.Shared.dll").unlink()
+        with self.assertRaises(ValueError):
+            builder.build(self.layout, self.root / "out-missing-shared", "https://deltaxiaoxi.xin/updates/packages/test", self.wrapper)
+
+    def test_nativeaot_rejects_orphaned_dotnet_manifest(self):
+        (self.layout / "DeltaNFD.deps.json").write_text("{}")
+        with self.assertRaises(ValueError):
+            self.build()
+
+    def test_unexpected_directory_and_ui_dir_rules(self):
+        bad_dir = self.layout / "UnexpectedDir" / "file.txt"
+        bad_dir.parent.mkdir()
+        bad_dir.write_text("bad")
+        with self.assertRaises(ValueError):
+            self.build()
+        bad_dir.unlink()
+        bad_dir.parent.rmdir()
+
+        bad_ui = self.layout / "Controls" / "not-xbf.txt"
+        bad_ui.write_text("bad")
+        with self.assertRaises(ValueError):
+            self.build()
 
 
 if __name__ == "__main__":

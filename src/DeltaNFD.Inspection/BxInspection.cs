@@ -21,13 +21,16 @@ public sealed class BxInspection
     private readonly Func<HagsSnapshot> _hagsQuery;
     private readonly Func<MouseParameters> _mouseQuery;
     private readonly Func<string, SecurityFeatureSnapshot> _securityQuery;
+    private readonly Func<Dictionary<string, bool>?> _taskQuery;
     public BxInspection(Func<Task<bool?>>? hypervisorQuery = null, Func<HagsSnapshot>? hagsQuery = null,
-        Func<MouseParameters>? mouseQuery = null, Func<string, SecurityFeatureSnapshot>? securityQuery = null)
+        Func<MouseParameters>? mouseQuery = null, Func<string, SecurityFeatureSnapshot>? securityQuery = null,
+        Func<Dictionary<string, bool>?>? taskQuery = null)
     {
         _hypervisorQuery = hypervisorQuery ?? (() => new SystemTweakInspection().IsHyperVFullyDisabledAsync());
         _hagsQuery = hagsQuery ?? SystemSwitchInspection.ReadHags;
         _mouseQuery = mouseQuery ?? SystemSwitchInspection.ReadMouse;
         _securityQuery = securityQuery ?? SecurityFeatureInspection.Read;
+        _taskQuery = taskQuery ?? QueryAllTaskStates;
     }
 
     private sealed record PnpDeviceState(string InstanceId, bool? Enabled);
@@ -74,13 +77,31 @@ public sealed class BxInspection
         // 批量查询：一次性拉取系统全部计划任务状态，再在内存里逐条评估。
         // 任务状态快照带 2 分钟 TTL 缓存（全库扫描/多栏目连续加载只起一次 PowerShell；
         // ApplyTasks 写操作与显式失效会立即清空）。
-        var taskStates = _taskStateCache;
-        if (items.Any(i => i.Tweaks.Any(t => t.TweakType == "TASK")) && (!_taskStateCacheValid || DateTime.Now - _taskStateCacheTime > TimeSpan.FromMinutes(2)))
+        Dictionary<string, bool>? taskStates = null;
+        if (items.Any(i => i.Tweaks.Any(t => t.TweakType == "TASK")))
         {
-            taskStates = QueryAllTaskStates();
-            _taskStateCache = taskStates;
-            _taskStateCacheTime = DateTime.Now;
-            _taskStateCacheValid = true;
+            long epoch;
+            bool needRefresh;
+            lock (_taskStateCacheGate)
+            {
+                needRefresh = !_taskStateCacheValid || DateTime.Now - _taskStateCacheTime > TimeSpan.FromMinutes(2);
+                taskStates = _taskStateCache;
+                epoch = _taskStateCacheEpoch;
+            }
+
+            if (needRefresh)
+            {
+                taskStates = _taskQuery();
+                lock (_taskStateCacheGate)
+                {
+                    if (_taskStateCacheEpoch == epoch)
+                    {
+                        _taskStateCache = taskStates;
+                        _taskStateCacheTime = DateTime.Now;
+                        _taskStateCacheValid = true;
+                    }
+                }
+            }
         }
 
         var result = new Dictionary<BxItem, BxState>();
@@ -149,14 +170,20 @@ public sealed class BxInspection
 
         return result;
     });
+    private static readonly object _taskStateCacheGate = new();
+    private static long _taskStateCacheEpoch;
     private static Dictionary<string, bool>? _taskStateCache;
     private static DateTime _taskStateCacheTime;
     private static bool _taskStateCacheValid;
     public void InvalidateTaskCache()
     {
-        _taskStateCache = null;
-        _taskStateCacheTime = default;
-        _taskStateCacheValid = false;
+        lock (_taskStateCacheGate)
+        {
+            _taskStateCacheEpoch++;
+            _taskStateCache = null;
+            _taskStateCacheTime = default;
+            _taskStateCacheValid = false;
+        }
     }
 
     public Task InvalidateTaskCacheAsync()
@@ -999,7 +1026,11 @@ public sealed class BxInspection
                 return (-1, "");
             }
 
-            Task.WaitAll(stdoutTask, stderrTask);
+            if (!Task.WaitAll(new Task[] { stdoutTask, stderrTask }, TimeSpan.FromSeconds(3)))
+            {
+                return (-1, "");
+            }
+
             var output = string.Join(Environment.NewLine, new[] { stdoutTask.Result.Trim(), stderrTask.Result.Trim() }.Where(text => !string.IsNullOrWhiteSpace(text)));
             return (p.ExitCode, output);
         }
@@ -1030,8 +1061,18 @@ public sealed class BxInspection
             }
 
             var stdoutTask = p.StandardOutput.ReadToEndAsync();
-            p.WaitForExitAsync().WaitAsync(timeout).GetAwaiter().GetResult();
-            return (p.ExitCode, stdoutTask.GetAwaiter().GetResult(), null);
+            var stderrTask = p.StandardError.ReadToEndAsync();
+            if (!p.WaitForExit((int)timeout.TotalMilliseconds))
+            {
+                try { p.Kill(entireProcessTree: true); } catch { }
+                return (-1, null, "powershell timed out");
+            }
+            if (!Task.WaitAll(new Task[] { stdoutTask, stderrTask }, TimeSpan.FromSeconds(3)))
+            {
+                return (-1, null, "powershell output timed out");
+            }
+
+            return (p.ExitCode, stdoutTask.Result, stderrTask.Result);
         }
         catch
         {

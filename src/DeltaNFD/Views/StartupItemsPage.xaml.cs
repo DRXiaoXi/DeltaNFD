@@ -31,7 +31,7 @@ public sealed partial class StartupItemsPage : Page
     private readonly BackendCaller _caller = new(BackendModules.System, PageBackendSessions.Manager.Current);
     public ObservableCollection<StartupItemRow> Rows { get; } = [];
     private readonly List<StartupItemRow> _all = [];
-    private CancellationTokenSource _queries = new();
+    private CancellationTokenSource? _queries;
     private bool _active, _busy, _writing, _needsReview;
     private int _generation;
     public StartupItemsPage()
@@ -39,11 +39,20 @@ public sealed partial class StartupItemsPage : Page
         InitializeComponent();
         Loaded += async (_, _) =>
         {
-            _active = true; _generation++; _queries = new();
+            if (_active) return;
+            _active = true; _generation++;
+            var previous = _queries;
+            _queries = new();
+            if (previous is not null) { previous.Cancel(); previous.Dispose(); }
             PageBackendSessions.Manager.Changed += OnGateChanged;
             await RunAsync(RefreshAsync);
         };
-        Unloaded += (_, _) => { _active = false; _generation++; _queries.Cancel(); PageBackendSessions.Manager.Changed -= OnGateChanged; };
+        Unloaded += (_, _) =>
+        {
+            _active = false; _generation++;
+            if (_queries is not null) { _queries.Cancel(); _queries.Dispose(); _queries = null; }
+            PageBackendSessions.Manager.Changed -= OnGateChanged;
+        };
     }
     private void OnGateChanged() => DispatcherQueue.TryEnqueue(() => { if (_active) UpdateButtons(); });
     private void UpdateButtons()
@@ -73,8 +82,9 @@ public sealed partial class StartupItemsPage : Page
     }
     private async Task RefreshAsync()
     {
+        if (!_active || _queries is not { } queries) return;
         var generation = _generation;
-        var response = await _caller.InvokeAsync(BackendCommands.SystemStartupList, DeltaNFD.Backends.BackendJson.EmptyArgs, null, _queries.Token);
+        var response = await _caller.InvokeAsync(BackendCommands.SystemStartupList, DeltaNFD.Backends.BackendJson.EmptyArgs, null, queries.Token);
         var report = BackendResults.RequireData<StartupItemReport>(response, "读取自启动项目");
         if (!_active || generation != _generation) return;
         _needsReview = false;

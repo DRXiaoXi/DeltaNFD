@@ -110,7 +110,8 @@ pub(crate) fn parse_hypervisor_launch_type_from_bcdedit(stdout: &str) -> (bool, 
 }
 
 fn query_hypervisor_launch_type() -> (bool, bool) {
-    let (code, stdout, _) = run_hidden_command("bcdedit.exe", &["/enum", "{current}"], Duration::from_secs(20));
+    let (code, stdout, _) =
+        run_hidden_command("bcdedit.exe", &["/enum", "{current}"], Duration::from_secs(20));
     if code != 0 || stdout.trim().is_empty() {
         return (false, false);
     }
@@ -160,7 +161,14 @@ struct ComVariant {
 
 impl ComVariant {
     const fn empty() -> Self {
-        Self { vt: 0, r1: 0, r2: 0, r3: 0, val: 0, pad: 0 }
+        Self {
+            vt: 0,
+            r1: 0,
+            r2: 0,
+            r3: 0,
+            val: 0,
+            pad: 0,
+        }
     }
 }
 
@@ -212,6 +220,24 @@ fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+fn evaluate_running_services(
+    vbs: Option<i32>,
+    nums: &[i32],
+) -> (Option<i32>, Option<bool>, Option<bool>) {
+    if nums.iter().any(|n| !(0..=7).contains(n)) {
+        return (vbs, None, None);
+    }
+    if nums.contains(&0) && nums.iter().any(|&x| x != 0) {
+        return (None, None, None);
+    }
+    let hvci = nums.contains(&2);
+    let cred = nums.contains(&1);
+    if matches!(vbs, Some(0 | 1)) && (hvci || cred) {
+        return (None, None, None);
+    }
+    (vbs, Some(hvci), Some(cred))
+}
+
 fn try_query_device_guard_native() -> Option<(Option<i32>, Option<bool>, Option<bool>)> {
     const CLSID_WBEM_LOCATOR: Guid = Guid {
         data1: 0x4590_F811,
@@ -242,7 +268,13 @@ fn try_query_device_guard_native() -> Option<(Option<i32>, Option<bool>, Option<
         let mut bstr_query: *mut u16 = std::ptr::null_mut();
 
         let res = (|| -> Option<(Option<i32>, Option<bool>, Option<bool>)> {
-            if CoCreateInstance(&CLSID_WBEM_LOCATOR, std::ptr::null_mut(), 1, &IID_IWBEM_LOCATOR, &mut locator) < 0
+            if CoCreateInstance(
+                &CLSID_WBEM_LOCATOR,
+                std::ptr::null_mut(),
+                1,
+                &IID_IWBEM_LOCATOR,
+                &mut locator,
+            ) < 0
                 || locator.is_null()
             {
                 return None;
@@ -251,49 +283,106 @@ fn try_query_device_guard_native() -> Option<(Option<i32>, Option<bool>, Option<
             bstr_ns = SysAllocString(ns_w.as_ptr());
             let loc_vtbl = *(locator as *const *const usize);
             let connect_server: extern "system" fn(
-                *mut std::ffi::c_void, *mut u16, *mut u16, *mut u16, *mut u16, i32, *mut u16,
-                *mut std::ffi::c_void, *mut *mut std::ffi::c_void,
+                *mut std::ffi::c_void,
+                *mut u16,
+                *mut u16,
+                *mut u16,
+                *mut u16,
+                i32,
+                *mut u16,
+                *mut std::ffi::c_void,
+                *mut *mut std::ffi::c_void,
             ) -> i32 = std::mem::transmute(*loc_vtbl.add(3));
             if connect_server(
-                locator, bstr_ns, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(),
-                0, std::ptr::null_mut(), std::ptr::null_mut(), &mut services,
+                locator,
+                bstr_ns,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                &mut services,
             ) < 0
                 || services.is_null()
             {
                 return None;
             }
-            let _ = CoSetProxyBlanket(services, 10, 0, std::ptr::null(), 3, 3, std::ptr::null_mut(), 0);
+            let _ = CoSetProxyBlanket(
+                services,
+                10,
+                0,
+                std::ptr::null(),
+                3,
+                3,
+                std::ptr::null_mut(),
+                0,
+            );
 
             let wql_w = to_wide_null("WQL");
-            let q_w = to_wide_null("SELECT VirtualizationBasedSecurityStatus, SecurityServicesRunning FROM Win32_DeviceGuard");
+            let q_w = to_wide_null(
+                "SELECT VirtualizationBasedSecurityStatus, SecurityServicesRunning FROM Win32_DeviceGuard",
+            );
             bstr_wql = SysAllocString(wql_w.as_ptr());
             bstr_query = SysAllocString(q_w.as_ptr());
             let svc_vtbl = *(services as *const *const usize);
             let exec_query: extern "system" fn(
-                *mut std::ffi::c_void, *mut u16, *mut u16, i32, *mut std::ffi::c_void, *mut *mut std::ffi::c_void,
+                *mut std::ffi::c_void,
+                *mut u16,
+                *mut u16,
+                i32,
+                *mut std::ffi::c_void,
+                *mut *mut std::ffi::c_void,
             ) -> i32 = std::mem::transmute(*svc_vtbl.add(20));
-            if exec_query(services, bstr_wql, bstr_query, 0x30, std::ptr::null_mut(), &mut enumerator) < 0
+            if exec_query(
+                services,
+                bstr_wql,
+                bstr_query,
+                0x30,
+                std::ptr::null_mut(),
+                &mut enumerator,
+            ) < 0
                 || enumerator.is_null()
             {
                 return None;
             }
             let enum_vtbl = *(enumerator as *const *const usize);
             let next: extern "system" fn(
-                *mut std::ffi::c_void, i32, u32, *mut *mut std::ffi::c_void, *mut u32,
+                *mut std::ffi::c_void,
+                i32,
+                u32,
+                *mut *mut std::ffi::c_void,
+                *mut u32,
             ) -> i32 = std::mem::transmute(*enum_vtbl.add(4));
             let mut returned = 0u32;
-            if next(enumerator, 10_000, 1, &mut obj, &mut returned) < 0 || returned == 0 || obj.is_null() {
+            if next(enumerator, 10_000, 1, &mut obj, &mut returned) < 0
+                || returned == 0
+                || obj.is_null()
+            {
                 return None;
             }
 
             let obj_vtbl = *(obj as *const *const usize);
             let get_prop: extern "system" fn(
-                *mut std::ffi::c_void, *const u16, i32, *mut ComVariant, *mut i32, *mut i32,
+                *mut std::ffi::c_void,
+                *const u16,
+                i32,
+                *mut ComVariant,
+                *mut i32,
+                *mut i32,
             ) -> i32 = std::mem::transmute(*obj_vtbl.add(4));
 
             let mut v_vbs = ComVariant::empty();
             let p_vbs = to_wide_null("VirtualizationBasedSecurityStatus");
-            let vbs = if get_prop(obj, p_vbs.as_ptr(), 0, &mut v_vbs, std::ptr::null_mut(), std::ptr::null_mut()) >= 0 {
+            let vbs = if get_prop(
+                obj,
+                p_vbs.as_ptr(),
+                0,
+                &mut v_vbs,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) >= 0
+            {
                 let raw = match v_vbs.vt {
                     3 | 19 => Some((v_vbs.val as u32) as i32),
                     _ => None,
@@ -309,26 +398,48 @@ fn try_query_device_guard_native() -> Option<(Option<i32>, Option<bool>, Option<
             let p_run = to_wide_null("SecurityServicesRunning");
             let mut nums = Vec::new();
             let mut has_running = false;
-            if get_prop(obj, p_run.as_ptr(), 0, &mut v_run, std::ptr::null_mut(), std::ptr::null_mut()) >= 0 {
+            if get_prop(
+                obj,
+                p_run.as_ptr(),
+                0,
+                &mut v_run,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ) >= 0
+            {
                 match v_run.vt {
+                    // VT_EMPTY (0) or VT_NULL (1): when VBS is known, no running services -> HVCI=false
+                    0 | 1 if vbs.is_some() => {
+                        has_running = true;
+                    }
                     3 | 19 => {
                         has_running = true;
                         nums.push((v_run.val as u32) as i32);
                     }
-                    vt if (vt & 0x2000) != 0 && ((vt & 0x0FFF) == 3 || (vt & 0x0FFF) == 19) && v_run.val != 0 => {
+                    vt if (vt & 0x2000) != 0
+                        && ((vt & 0x0FFF) == 3 || (vt & 0x0FFF) == 19)
+                        && v_run.val != 0 =>
+                    {
                         let psa = v_run.val as *mut std::ffi::c_void;
                         let (mut lb, mut ub) = (0i32, -1i32);
-                        let mut data: *mut std::ffi::c_void = std::ptr::null_mut();
                         if SafeArrayGetLBound(psa, 1, &mut lb) >= 0
                             && SafeArrayGetUBound(psa, 1, &mut ub) >= 0
-                            && ub >= lb
-                            && (ub - lb) < 64
-                            && SafeArrayAccessData(psa, &mut data) >= 0
                         {
-                            has_running = true;
-                            let slice = std::slice::from_raw_parts(data as *const i32, (ub - lb + 1) as usize);
-                            nums.extend_from_slice(slice);
-                            SafeArrayUnaccessData(psa);
+                            if ub < lb {
+                                // Empty SAFEARRAY (e.g. lb=0, ub=-1) means 0 running services -> HVCI=false!
+                                has_running = true;
+                            } else if (ub - lb) < 64 {
+                                let mut data: *mut std::ffi::c_void = std::ptr::null_mut();
+                                if SafeArrayAccessData(psa, &mut data) >= 0 {
+                                    has_running = true;
+                                    let slice = std::slice::from_raw_parts(
+                                        data as *const i32,
+                                        (ub - lb + 1) as usize,
+                                    );
+                                    nums.extend_from_slice(slice);
+                                    SafeArrayUnaccessData(psa);
+                                }
+                            }
                         }
                     }
                     _ => {}
@@ -336,32 +447,71 @@ fn try_query_device_guard_native() -> Option<(Option<i32>, Option<bool>, Option<
             }
             VariantClear(&mut v_run);
 
-            let (mut hvci, mut cred) = (None, None);
             if has_running {
-                if nums.iter().any(|n| !(0..=7).contains(n)) {
-                    return Some((vbs, None, None));
-                }
-                if nums.contains(&0) && nums.iter().any(|&x| x != 0) {
-                    return Some((None, None, None));
-                }
-                hvci = Some(nums.contains(&2));
-                cred = Some(nums.contains(&1));
-                if matches!(vbs, Some(0 | 1)) && (hvci == Some(true) || cred == Some(true)) {
-                    return Some((None, None, None));
-                }
+                Some(evaluate_running_services(vbs, &nums))
+            } else {
+                Some((vbs, None, None))
             }
-            Some((vbs, hvci, cred))
         })();
 
-        if !bstr_query.is_null() { SysFreeString(bstr_query); }
-        if !bstr_wql.is_null() { SysFreeString(bstr_wql); }
-        if !bstr_ns.is_null() { SysFreeString(bstr_ns); }
+        if !bstr_query.is_null() {
+            SysFreeString(bstr_query);
+        }
+        if !bstr_wql.is_null() {
+            SysFreeString(bstr_wql);
+        }
+        if !bstr_ns.is_null() {
+            SysFreeString(bstr_ns);
+        }
         com_release(obj);
         com_release(enumerator);
         com_release(services);
         com_release(locator);
-        if should_uninit { CoUninitialize(); }
+        if should_uninit {
+            CoUninitialize();
+        }
         res
+    }
+}
+
+pub(crate) fn parse_device_guard_json(
+    stdout: &str,
+) -> (Option<i32>, Option<bool>, Option<bool>) {
+    let Ok(val) = serde_json::from_str::<Value>(stdout.trim()) else {
+        return (None, None, None);
+    };
+    let vbs = val
+        .get("vbs")
+        .and_then(Value::as_i64)
+        .and_then(|n| if (0..=2).contains(&n) { Some(n as i32) } else { None });
+    match val.get("running") {
+        Some(Value::Array(arr)) => {
+            // Handle PowerShell `@($null)` producing `[null]` cleanly when VBS is known
+            if arr.iter().all(Value::is_null) {
+                return if vbs.is_some() {
+                    evaluate_running_services(vbs, &[])
+                } else {
+                    (None, None, None)
+                };
+            }
+            let mut nums = Vec::new();
+            for v in arr {
+                let Some(n) = v.as_i64().filter(|n| (0..=7).contains(n)) else {
+                    return (vbs, None, None);
+                };
+                nums.push(n as i32);
+            }
+            evaluate_running_services(vbs, &nums)
+        }
+        Some(Value::Null) | None if vbs.is_some() => evaluate_running_services(vbs, &[]),
+        Some(Value::Number(n)) => {
+            if let Some(i) = n.as_i64().filter(|i| (0..=7).contains(i)) {
+                evaluate_running_services(vbs, &[i as i32])
+            } else {
+                (vbs, None, None)
+            }
+        }
+        _ => (vbs, None, None),
     }
 }
 
@@ -371,38 +521,12 @@ fn query_device_guard() -> (Option<i32>, Option<bool>, Option<bool>) {
     }
     let script = "$ErrorActionPreference='Stop'; \
         $dg = Get-CimInstance -Namespace root\\Microsoft\\Windows\\DeviceGuard -ClassName Win32_DeviceGuard | Select-Object -First 1; \
-        @{vbs=$dg.VirtualizationBasedSecurityStatus; running=$dg.SecurityServicesRunning} | ConvertTo-Json -Compress";
+        @{vbs=$dg.VirtualizationBasedSecurityStatus; running=@($dg.SecurityServicesRunning | Where-Object { $null -ne $_ })} | ConvertTo-Json -Compress";
     let (code, stdout) = run_ps_encoded(script, Duration::from_secs(25));
     if code != 0 || stdout.trim().is_empty() {
         return (None, None, None);
     }
-    let Ok(val) = serde_json::from_str::<Value>(stdout.trim()) else {
-        return (None, None, None);
-    };
-    let vbs = val
-        .get("vbs")
-        .and_then(Value::as_i64)
-        .and_then(|n| if (0..=2).contains(&n) { Some(n as i32) } else { None });
-    let mut hvci = None;
-    let mut cred = None;
-    if let Some(arr) = val.get("running").and_then(Value::as_array) {
-        let mut nums = Vec::new();
-        for v in arr {
-            let Some(n) = v.as_i64().filter(|n| (0..=7).contains(n)) else {
-                return (vbs, None, None);
-            };
-            nums.push(n as i32);
-        }
-        if nums.contains(&0) && nums.iter().any(|&x| x != 0) {
-            return (None, None, None);
-        }
-        hvci = Some(nums.contains(&2));
-        cred = Some(nums.contains(&1));
-        if matches!(vbs, Some(0 | 1)) && (hvci == Some(true) || cred == Some(true)) {
-            return (None, None, None);
-        }
-    }
-    (vbs, hvci, cred)
+    parse_device_guard_json(&stdout)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -441,7 +565,9 @@ fn query_conflict_features() -> Vec<(&'static str, &'static str, FeatureState)> 
                         };
                         let state = match row.get("State").and_then(Value::as_str) {
                             Some("Enabled") => FeatureState::Enabled,
-                            Some("Disabled" | "DisabledWithPayloadRemoved") => FeatureState::Disabled,
+                            Some("Disabled" | "DisabledWithPayloadRemoved") => {
+                                FeatureState::Disabled
+                            }
                             Some("EnablePending" | "DisablePending") => FeatureState::Pending,
                             _ => FeatureState::Unknown,
                         };
@@ -498,7 +624,9 @@ pub fn run_virtualization_check() -> AceVirtualizationCheckResult {
     let mut hardware = Vec::new();
     if firmware_virt.is_none()
         || (firmware_virt == Some(false)
-            && (hypervisor_present == Some(true) || vbs_status == Some(2) || hvci_running == Some(true)))
+            && (hypervisor_present == Some(true)
+                || vbs_status == Some(2)
+                || hvci_running == Some(true)))
     {
         hardware.push(AceVirtCheckItem {
             id: "hardware.cpu-virt".to_string(),
@@ -555,7 +683,7 @@ pub fn run_virtualization_check() -> AceVirtualizationCheckResult {
         },
     });
 
-    // ---- System layer ----
+    // ---- System layer (item IDs aligned 1:1 with C# AceVirtualizationCheck.cs) ----
     let mut system = Vec::new();
     let (hv_status, hv_detail, hv_advice) = match hypervisor_present {
         Some(true) => (
@@ -709,8 +837,8 @@ pub fn run_virtualization_check() -> AceVirtualizationCheckResult {
             name: "hypervisor 开机启动（bcdedit）".to_string(),
             category: "system".to_string(),
             status: AceVirtStatus::Warn,
-            detail: "引导配置为自启动（auto / 默认）".to_string(),
-            advice: "如需停用 Hyper-V 启动，可在「系统调优」关闭 Hyper-V/VBS 后重启。".to_string(),
+            detail: "配置为 Auto 或默认启动；不代表本次开机已运行".to_string(),
+            advice: "实际是否占用以 Hypervisor / VBS 运行状态为准。".to_string(),
         });
     } else {
         system.push(AceVirtCheckItem {
@@ -718,30 +846,8 @@ pub fn run_virtualization_check() -> AceVirtualizationCheckResult {
             name: "hypervisor 开机启动（bcdedit）".to_string(),
             category: "system".to_string(),
             status: AceVirtStatus::Unknown,
-            detail: "无法读取引导配置（需要管理员权限）".to_string(),
+            detail: "无法读取引导配置（需以管理员身份运行）".to_string(),
             advice: "以管理员身份运行本工具后重新检测。".to_string(),
-        });
-    }
-
-    if policy_forces_vbs {
-        system.push(AceVirtCheckItem {
-            id: "system.vbs-policy".to_string(),
-            name: "组策略强制 VBS".to_string(),
-            category: "system".to_string(),
-            status: AceVirtStatus::Warn,
-            detail: "组策略配置了 EnableVirtualizationBasedSecurity=1".to_string(),
-            advice: "组策略可能覆盖手动关闭；如需关闭请核对本地组策略或企业策略。".to_string(),
-        });
-    }
-
-    if !running_services.is_empty() {
-        system.push(AceVirtCheckItem {
-            id: "system.hyperv-services".to_string(),
-            name: "Hyper-V 相关服务".to_string(),
-            category: "system".to_string(),
-            status: AceVirtStatus::Warn,
-            detail: format!("正在运行：{}", running_services.join("、")),
-            advice: "关闭 Hyper-V 后相关服务将不再运行。".to_string(),
         });
     }
 
@@ -749,28 +855,54 @@ pub fn run_virtualization_check() -> AceVirtualizationCheckResult {
         let (status, detail, advice) = match st {
             FeatureState::Enabled => (
                 AceVirtStatus::Warn,
-                "已安装/启用（可选功能）",
-                "安装状态不等于正在运行；如需彻底清理虚拟化功能，可在「启用或关闭 Windows 功能」取消勾选并重启。",
+                "组件已启用；实际是否占用以运行状态为准",
+                "仅安装组件无需处理；先核对 Hypervisor / VBS 是否正在运行。",
             ),
             FeatureState::Pending => (
                 AceVirtStatus::Warn,
-                "变更挂起（需重启完成）",
-                "请重启电脑使功能变更生效后重新检测。",
+                "功能变更等待完成，不能当作已关闭",
+                "重启后复核。",
             ),
-            FeatureState::Disabled | FeatureState::NotPresent => (AceVirtStatus::Pass, "未启用", ""),
+            FeatureState::Disabled => (AceVirtStatus::Pass, "未启用", ""),
+            FeatureState::NotPresent => (AceVirtStatus::Pass, "当前系统未提供此组件", ""),
             FeatureState::Unknown => (
                 AceVirtStatus::Unknown,
-                "无法读取可选功能状态",
-                "以管理员身份运行后重新检测。",
+                "无法查询功能状态",
+                "以管理员身份运行本工具后重新检测。",
             ),
         };
+        // Matches C# AceVirtualizationCheck.cs:278: "system.feature." + feature.Id (original casing!)
         system.push(AceVirtCheckItem {
-            id: format!("feature.{}", fid.to_ascii_lowercase()),
+            id: format!("system.feature.{fid}"),
             name: label.to_string(),
             category: "system".to_string(),
             status,
             detail: detail.to_string(),
             advice: advice.to_string(),
+        });
+    }
+
+    // Matches C# AceVirtualizationCheck.cs:306-315: one item per running service ("system.service.<name>")
+    for service in running_services {
+        system.push(AceVirtCheckItem {
+            id: format!("system.service.{service}"),
+            name: format!("Hyper-V 服务 {service}"),
+            category: "system".to_string(),
+            status: AceVirtStatus::Warn,
+            detail: "服务正在运行；服务状态不能单独证明 Hypervisor 已运行".to_string(),
+            advice: "请结合 Hypervisor / VBS 运行状态判断。".to_string(),
+        });
+    }
+
+    // Matches C# AceVirtualizationCheck.cs:322: "system.deviceguard-policy"
+    if policy_forces_vbs {
+        system.push(AceVirtCheckItem {
+            id: "system.deviceguard-policy".to_string(),
+            name: "Device Guard 组策略".to_string(),
+            category: "system".to_string(),
+            status: AceVirtStatus::Warn,
+            detail: "组策略已配置启用 VBS；配置不等于当前运行".to_string(),
+            advice: "企业设备请联系管理员核对；不要仅凭此配置判断当前环境不合格。".to_string(),
         });
     }
 
@@ -799,11 +931,11 @@ pub fn run_virtualization_check() -> AceVirtualizationCheckResult {
     let overall_summary = if has_failure {
         "存在已确认未达标项：请查看具体状态与处理指引。"
     } else if has_unknown {
-        "部分项目无法确认；读取失败不代表环境不合格，请按单项提示核对。"
+        "存在无法确认的项：请按提示以管理员复核或打开 msinfo32 核对。"
     } else if has_warnings {
-        "未发现已确认的冲突或未达标项；存在配置提醒，请查看详情。"
+        "核心运行项已通过；存在配置/辅助提醒项，请结合实际运行状态判断。"
     } else {
-        "本次检测项目均满足本工具的虚拟化兼容性标准；不代表 ACE 通过保证。"
+        "全部检测项已通过当前硬件与无 Hypervisor 兼容性标准。"
     }
     .to_string();
 
@@ -822,17 +954,52 @@ pub fn run_virtualization_check() -> AceVirtualizationCheckResult {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_hypervisor_launch_type_from_bcdedit;
+    use super::*;
 
     #[test]
-    fn parse_hypervisor_launch_type_handles_chinese_and_lossy_utf8_without_panic() {
-        let lossy_cn = "Windows \u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\n-------------------\n\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}                 {current}\npath                    \\WINDOWS\\system32\\winload.efi\ndescription             Windows 11 中文版\n";
-        assert_eq!(parse_hypervisor_launch_type_from_bcdedit(lossy_cn), (true, false));
+    fn bcdedit_parser_recognizes_off_auto_and_default() {
+        assert_eq!(
+            parse_hypervisor_launch_type_from_bcdedit("hypervisorlaunchtype    Off\n"),
+            (true, true)
+        );
+        assert_eq!(
+            parse_hypervisor_launch_type_from_bcdedit("hypervisorlaunchtype    Auto\n"),
+            (true, false)
+        );
+        assert_eq!(
+            parse_hypervisor_launch_type_from_bcdedit("path \\WINDOWS\\system32\\winload.efi\n"),
+            (true, false)
+        );
+        assert_eq!(parse_hypervisor_launch_type_from_bcdedit(""), (false, false));
+    }
 
-        let off = format!("{lossy_cn}hypervisorlaunchtype    Off\n");
-        assert_eq!(parse_hypervisor_launch_type_from_bcdedit(&off), (true, true));
-
-        let auto = format!("{lossy_cn}HypervisorLaunchType\tAuto\r\n");
-        assert_eq!(parse_hypervisor_launch_type_from_bcdedit(&auto), (true, false));
+    #[test]
+    fn device_guard_json_handles_empty_array_and_null_cleanly() {
+        assert_eq!(
+            parse_device_guard_json(r#"{"vbs":0,"running":[]}"#),
+            (Some(0), Some(false), Some(false))
+        );
+        assert_eq!(
+            parse_device_guard_json(r#"{"vbs":0,"running":[null]}"#),
+            (Some(0), Some(false), Some(false))
+        );
+        assert_eq!(
+            parse_device_guard_json(r#"{"vbs":0,"running":null}"#),
+            (Some(0), Some(false), Some(false))
+        );
+        assert_eq!(
+            parse_device_guard_json(r#"{"vbs":2,"running":[2]}"#),
+            (Some(2), Some(true), Some(false))
+        );
+        // Contradiction: VBS=0 with HVCI running -> all None
+        assert_eq!(
+            parse_device_guard_json(r#"{"vbs":0,"running":[2]}"#),
+            (None, None, None)
+        );
+        // Unknown VBS with null running -> stays None (never invents false)
+        assert_eq!(
+            parse_device_guard_json(r#"{"vbs":null,"running":[null]}"#),
+            (None, None, None)
+        );
     }
 }

@@ -45,6 +45,8 @@ internal static class BackendLifecycle
         }
         Report("正在等待已开始的操作收尾…");
         using var blocked = BackendOperationGate.BlockNewOperations();
+        if (FsrMonitor.Active && (idleTrayOnly || !await FsrMonitor.DrainAsync()))
+            return ["FSR4 正在等待游戏退出或还原，请稍后重试。"];
         using var control = BackendOperationGate.AllowControlOperations();
         
         // 修复：为交接锁添加超时保护，避免永久阻塞

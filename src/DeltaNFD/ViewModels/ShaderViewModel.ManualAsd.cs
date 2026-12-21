@@ -6,7 +6,7 @@ namespace DeltaNFD.ViewModels;
 
 public partial class ShaderViewModel
 {
-    private readonly BackendManualAsdService _manualAsd = new();
+    private readonly BackendManualAsdService _manualAsd = ServiceLocator.ManualAsd;
     private ManualAsdSession? _manualSession;
     private bool _manualAsdBusy, _manualSupported;
     private string _manualAsdText = "第 1 步：开始判定将清理 PSOCache 和系统 D3DSCache；普通健康检测不会自动判断 ASD。";

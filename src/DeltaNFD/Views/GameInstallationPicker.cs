@@ -17,7 +17,7 @@ internal static class GameInstallationPicker
         }
     }
 
-    internal static async Task<GameInstallationSelection?> PickAsync(XamlRoot root, string operation, bool sharedOnly = false)
+    internal static async Task<GameInstallationSelection?> PickAsync(XamlRoot root, string operation, bool sharedOnly = false, bool singleOnly = false)
     {
         try
         {
@@ -28,10 +28,11 @@ internal static class GameInstallationPicker
             foreach (var path in inventory)
                 choices.Items.Add(new ComboBoxItem { Tag = path, IsEnabled = !sharedOnly,
                     Content = new TextBlock { Text = path, TextWrapping = TextWrapping.Wrap, MaxWidth = 460 } });
-            choices.Items.Add(new ComboBoxItem { Tag = "", Content = $"全部 {inventory.Length} 个三角洲目录" });
+            if (!singleOnly) choices.Items.Add(new ComboBoxItem { Tag = "", Content = $"全部 {inventory.Length} 个三角洲目录" });
             var content = new StackPanel { Spacing = 12, MinWidth = 320, MaxWidth = 500 };
             content.Children.Add(new TextBlock { Text = sharedOnly
                 ? "此操作针对系统共享组件，无法按单个安装隔离。选择全部目录后，还需确认共享影响范围。"
+                : singleOnly ? "选择一个三角洲安装目录。本次操作不会更改默认目录。"
                 : "选择本次操作的三角洲安装目录，也可以一起操作全部目录。此选择不会更改默认游戏目录。",
                 TextWrapping = TextWrapping.Wrap });
             content.Children.Add(choices);

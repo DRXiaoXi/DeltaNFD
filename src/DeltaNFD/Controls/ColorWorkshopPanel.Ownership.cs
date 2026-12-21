@@ -1,4 +1,5 @@
 using DeltaNFD.ColorWorkshop;
+using DeltaNFD.Views;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -218,6 +219,7 @@ public sealed partial class ColorWorkshopPanel
                 return r;
             }
             var r = await Latest();
+            if (XamlRoot is null) return;
             var dialog = new ContentDialog
             {
                 XamlRoot = XamlRoot, RequestedTheme = ActualTheme, Title = "撤回这条工坊投稿？",
@@ -225,7 +227,7 @@ public sealed partial class ColorWorkshopPanel
                 Content = new TextBlock { TextWrapping = TextWrapping.Wrap, Text = $"工坊：{api.Source.AbsoluteUri}\n公开标题：{WorkshopRules.DisplayText(r.Title)}\n类型：{WorkshopRules.KindLabel(r.Kind)}　最近记录：{OwnerState(r)}\n公开分享码：{r.Id}\n\n仅撤回这个工坊上的这一条。待审稿将退出审核，已上架稿将停止提供下载。已下载的副本、本机文件、编辑草稿和显示器设置不会改变。" }
             };
             w.Dialog = dialog; ContentDialogResult answer;
-            try { answer = await dialog.ShowAsync(); } finally { w.Dialog = null; }
+            try { answer = await dialog.ShowGatedAsync(w.Token); } finally { w.Dialog = null; }
             RequireSelection(w, api.Source, selected);
             if (answer != ContentDialogResult.Primary) { StatusText.Text = "已保留这条投稿，没有发送撤回请求。"; return; }
             var confirmed = await Latest();

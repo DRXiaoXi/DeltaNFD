@@ -50,7 +50,7 @@
                         </StackPanel>
                         <TextBlock Text="当前显卡" Style="{StaticResource H3Style}" AutomationProperties.HeadingLevel="Level2"/>
                         <TextBlock Text="{x:Bind ViewModel.GpuSummaryText, Mode=OneWay}" Style="{StaticResource BodyStyle}" TextWrapping="Wrap"/>
-                        <TextBlock Text="{x:Bind TargetLabel}" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
+                        <TextBlock Text="{x:Bind TargetLabel, Mode=OneWay}" TextWrapping="Wrap" Style="{StaticResource NoteStyle}"/>
                         <TextBlock Text="{x:Bind ViewModel.LockStatusText, Mode=OneWay}" Style="{StaticResource CaptionStyle}" TextWrapping="Wrap"/>
                         <Button Content="刷新状态" Click="RefreshButton_Click"
                                 IsEnabled="{x:Bind ViewModel.CanRefresh, Mode=OneWay}" Style="{StaticResource SecondaryButtonStyle}"

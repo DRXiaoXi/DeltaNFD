@@ -1,3 +1,4 @@
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -14,12 +15,21 @@ namespace DeltaNFD.Controls;
 /// </summary>
 public static class HelpTip
 {
+    private const string DefaultSymbolFontName = "Segoe Fluent Icons,Segoe MDL2 Assets";
+
     public static readonly DependencyProperty TextProperty = DependencyProperty.RegisterAttached(
         "Text", typeof(string), typeof(HelpTip), new PropertyMetadata("", OnTextChanged));
     private static readonly DependencyProperty LinkProperty = DependencyProperty.RegisterAttached(
         "Link", typeof(Hyperlink), typeof(HelpTip), new PropertyMetadata(null));
     private static readonly DependencyProperty FlyoutProperty = DependencyProperty.RegisterAttached(
         "Flyout", typeof(Flyout), typeof(HelpTip), new PropertyMetadata(null));
+    private static readonly DependencyProperty TextHookedProperty = DependencyProperty.RegisterAttached(
+        "TextHooked", typeof(bool), typeof(HelpTip), new PropertyMetadata(false));
+
+    [ThreadStatic]
+    private static FontFamily? _cachedSymbolFont;
+    [ThreadStatic]
+    private static bool _attaching;
 
     public static void SetText(DependencyObject element, string value) => element.SetValue(TextProperty, value);
     public static string GetText(DependencyObject element) => (string)element.GetValue(TextProperty);
@@ -29,6 +39,11 @@ public static class HelpTip
         if (d is not TextBlock block) return;
         if (block.GetValue(FlyoutProperty) is Flyout { Content: StackPanel panel } && panel.Children.LastOrDefault() is TextBlock body)
             body.Text = GetText(block);
+        if (!(bool)block.GetValue(TextHookedProperty))
+        {
+            block.SetValue(TextHookedProperty, true);
+            block.RegisterPropertyChangedCallback(TextBlock.TextProperty, OnBlockTextChanged);
+        }
         Attach(block);
         // Text 若在本属性之后才赋值会替换内联；Loaded 时补挂一次。
         block.Loaded -= OnLoaded;
@@ -37,11 +52,29 @@ public static class HelpTip
         block.ActualThemeChanged += OnThemeChanged;
     }
 
+    private static void OnBlockTextChanged(DependencyObject sender, DependencyProperty dp)
+    {
+        if (sender is TextBlock block) Attach(block);
+    }
+
     private static void OnLoaded(object sender, RoutedEventArgs e)
     {
         var block = (TextBlock)sender;
         Attach(block);
         OnThemeChanged(block, e);
+    }
+
+    private static FontFamily ResolveSymbolFont()
+    {
+        if (_cachedSymbolFont is not null) return _cachedSymbolFont;
+        if (Application.Current?.Resources.TryGetValue("SymbolThemeFontFamily", out var font) == true)
+        {
+            if (font is FontFamily family && !string.IsNullOrWhiteSpace(family.Source))
+                return _cachedSymbolFont = family;
+            if (font is string source && !string.IsNullOrWhiteSpace(source))
+                return _cachedSymbolFont = new FontFamily(source);
+        }
+        return _cachedSymbolFont = new FontFamily(DefaultSymbolFontName);
     }
 
     // Native Hyperlink can retain its creation-time system brush when an explicitly themed page first loads.
@@ -61,21 +94,59 @@ public static class HelpTip
             () => { if (block.IsLoaded) SyncInk(block); });
     }
 
+    private static void Detach(TextBlock block)
+    {
+        if (block.GetValue(LinkProperty) is Hyperlink existing)
+        {
+            var index = block.Inlines.IndexOf(existing);
+            if (index >= 0)
+            {
+                block.Inlines.RemoveAt(index);
+                if (index > 0 && block.Inlines[index - 1] is Run { Text: "\u2002" })
+                    block.Inlines.RemoveAt(index - 1);
+            }
+            block.ClearValue(LinkProperty);
+        }
+        if (block.GetValue(FlyoutProperty) is Flyout flyout)
+        {
+            flyout.Hide();
+            block.ClearValue(FlyoutProperty);
+        }
+    }
+
     private static void Attach(TextBlock block)
     {
-        if (string.IsNullOrEmpty(GetText(block))) return;
+        if (_attaching) return;
+        if (string.IsNullOrWhiteSpace(GetText(block)))
+        {
+            _attaching = true;
+            try { Detach(block); }
+            finally { _attaching = false; }
+            return;
+        }
         if (block.GetValue(LinkProperty) is Hyperlink existing && block.Inlines.Contains(existing)) { SyncInk(block); return; }
         var title = block.Text;
-        var link = new Hyperlink { UnderlineStyle = UnderlineStyle.None };
-        var icon = new Run { Text = "\uE946" };
-        if (Application.Current.Resources.TryGetValue("SymbolThemeFontFamily", out var font) && font is FontFamily family) icon.FontFamily = family;
-        link.Inlines.Add(icon);
-        AutomationProperties.SetName(link, "说明：" + title);
-        link.Click += (_, _) => Show(block, title);
-        block.Inlines.Add(new Run { Text = "\u2002" });
-        block.Inlines.Add(link);
-        block.SetValue(LinkProperty, link);
-        SyncInk(block);
+        if (string.IsNullOrEmpty(title)) return;
+        _attaching = true;
+        try
+        {
+            var symbolFont = ResolveSymbolFont();
+            var link = new Hyperlink { UnderlineStyle = UnderlineStyle.None, FontFamily = symbolFont };
+            var icon = new Run { Text = "\uE946", FontFamily = symbolFont, FontWeight = FontWeights.Normal };
+            link.Inlines.Add(icon);
+            AutomationProperties.SetName(link, "说明：" + title);
+            link.Click += (_, _) => Show(block, title);
+            block.Inlines.Add(new Run { Text = "\u2002" });
+            block.Inlines.Add(link);
+            block.SetValue(LinkProperty, link);
+            if (block.GetValue(FlyoutProperty) is Flyout { Content: StackPanel panel } && panel.Children.FirstOrDefault() is TextBlock header)
+                header.Text = title;
+            SyncInk(block);
+        }
+        finally
+        {
+            _attaching = false;
+        }
     }
 
     private static void Show(TextBlock block, string title)

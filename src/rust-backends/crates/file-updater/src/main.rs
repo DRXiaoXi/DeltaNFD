@@ -13,6 +13,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows_sys::Win32::Foundation::{
     CloseHandle, FILETIME, HANDLE, WAIT_ABANDONED, WAIT_OBJECT_0,
 };
+use windows_sys::Win32::Storage::FileSystem::{
+    MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+};
 use windows_sys::Win32::System::Registry::{
     RegCloseKey, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY, HKEY_LOCAL_MACHINE,
     KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_DWORD, REG_SZ,
@@ -35,6 +38,7 @@ const ALLOWED_PRODUCT_DIRS: &[&str] = &[
     "views",
     "licenses",
     "tools",
+    "docs",
     "microsoft.ui.xaml",
     "npudetect",
     "controls",
@@ -312,18 +316,36 @@ fn under_no_links(root: &Path, relative: &str) -> Result<PathBuf, String> {
     {
         return Err("更新路径越界。".to_string());
     }
-    // Check leaf and every ancestor up to root for reparse points / junctions
+    // Check leaf and every ancestor up to drive root for reparse points / junctions
     let mut cur: Option<&Path> = Some(full.as_path());
     while let Some(p) = cur {
         if (p.exists() || fs::symlink_metadata(p).is_ok()) && is_reparse_point(p) {
             return Err("更新路径包含符号链接或联接点。".to_string());
         }
-        if same_path(p, root) {
-            break;
-        }
         cur = p.parent();
     }
     Ok(full)
+}
+
+fn strip_utf8_bom_bytes(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)
+}
+
+fn atomic_replace_file(src: &Path, dst: &Path) -> std::io::Result<()> {
+    let src_w = to_wide(&src.to_string_lossy());
+    let dst_w = to_wide(&dst.to_string_lossy());
+    let ok = unsafe {
+        MoveFileExW(
+            src_w.as_ptr(),
+            dst_w.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -343,7 +365,7 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), String> {
         f.sync_all()
             .map_err(|e| format!("刷新临时文件落盘失败：{e}"))?;
     }
-    fs::rename(&tmp, path).map_err(|e| {
+    atomic_replace_file(&tmp, path).map_err(|e| {
         let _ = fs::remove_file(&tmp);
         format!("原子替换文件失败：{e}")
     })
@@ -383,7 +405,7 @@ fn atomic_copy(src: &Path, dst: &Path) -> Result<(), String> {
                 }
             }
         }
-        fs::rename(&tmp, dst).map_err(|e| format!("原子覆盖目标文件失败：{e}"))
+        atomic_replace_file(&tmp, dst).map_err(|e| format!("原子覆盖目标文件失败：{e}"))
     })();
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -638,12 +660,14 @@ fn validate_manifest(manifest: &FileUpdateManifest, require_product: bool) -> Re
         return Err("不支持的文件清单。".to_string());
     }
     let mut paths: HashSet<String> = HashSet::new();
+    let mut file_paths: HashSet<String> = HashSet::new();
     let mut total: u64 = 0;
     let mut by_hash: HashMap<String, (i64, i64, String, String)> = HashMap::new();
 
     for file in &manifest.files {
         validate_relative_path(&file.path, true)?;
         let low = file.path.to_ascii_lowercase();
+        file_paths.insert(low.clone());
         if !paths.insert(low)
             || !is_hex_64(&file.sha256)
             || !is_hex_64(&file.download_sha256)
@@ -693,7 +717,7 @@ fn validate_manifest(manifest: &FileUpdateManifest, require_product: bool) -> Re
         }
     }
     if require_product {
-        let has = |p: &str| paths.contains(&p.to_ascii_lowercase());
+        let has = |p: &str| file_paths.contains(&p.to_ascii_lowercase());
         for &req in CORE_REQUIRED_FILES {
             if !has(req) {
                 return Err(format!("完整文件清单缺少必要组件：{req}"));
@@ -740,7 +764,8 @@ fn read_manifest(bytes: &[u8], expected_hash: &str, require_product: bool) -> Re
         return Err("文件清单大小或 SHA256 校验失败。".to_string());
     }
     let manifest: FileUpdateManifest =
-        serde_json::from_slice(bytes).map_err(|e| format!("文件清单 JSON 解析失败：{e}"))?;
+        serde_json::from_slice(strip_utf8_bom_bytes(bytes))
+            .map_err(|e| format!("文件清单 JSON 解析失败：{e}"))?;
     validate_manifest(&manifest, require_product)?;
     Ok(manifest)
 }
@@ -894,7 +919,8 @@ fn rollback_transaction(transaction: &Path, expected_root: &Path) -> Result<File
     let journal_path = transaction.join("journal.json");
     let raw = fs::read(&journal_path).map_err(|e| format!("事务记录缺失：{e}"))?;
     let mut journal: FileJournal =
-        serde_json::from_slice(&raw).map_err(|e| format!("事务记录解析失败：{e}"))?;
+        serde_json::from_slice(strip_utf8_bom_bytes(&raw))
+            .map_err(|e| format!("事务记录解析失败：{e}"))?;
     if !same_path(Path::new(&journal.root), expected_root) || journal.entries.len() > 10_000 {
         return Err("事务安装目录不匹配。".to_string());
     }
@@ -1226,41 +1252,24 @@ fn run_main(args: &[String]) -> i32 {
 
         let active_path = active_session_file_path(&root);
         if active_path.is_file() {
-            if let Ok(raw) = fs::read(&active_path) {
-                if let Ok(old_str) = serde_json::from_slice::<String>(&raw) {
-                    let old_path = PathBuf::from(&old_str);
-                    validate_protected_session(&old_path)?;
-                    let jp = old_path.join("transaction").join("journal.json");
-                    if jp.is_file() {
-                        if let Ok(jr) = fs::read(&jp) {
-                            if let Ok(old_j) = serde_json::from_slice::<FileJournal>(&jr) {
-                                if old_j.state != "Committed"
-                                    && old_j.state != "RolledBack"
-                                    && !same_path(&old_path, &session)
-                                {
-                                    return Err(format!(
-                                        "上次更新事务尚未完成，请先使用保留的独立更新器 --recover 恢复：{old_str}"
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+            let raw = fs::read(&active_path)
+                .map_err(|e| format!("无法读取上次文件更新记录，已中止以避免覆盖恢复现场：{e}"))?;
+            let old_str = serde_json::from_slice::<String>(strip_utf8_bom_bytes(&raw))
+                .map_err(|e| format!("上次文件更新记录格式损坏，请先核对恢复证据：{e}"))?;
+            let old_path = PathBuf::from(&old_str);
+            check_previous_active_session(&old_path, &session, &root, true)?;
         }
         atomic_write_json(&active_path, &trim_dir_str(&session))?;
         write_status(&session, "Ready", "文件已核验，正在请求安全退出。");
 
         if mode == "--apply" {
             let approval = session.join("apply-approved.txt");
-            let wait_start = Instant::now();
-            while !approval.is_file() && wait_start.elapsed() < Duration::from_secs(30) {
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            let approved = fs::read_to_string(&approval).unwrap_or_default();
-            if !approval.is_file() || !approved.trim().eq_ignore_ascii_case(expected_hash) {
-                return Err("主程序未确认更新器就绪，本次未退出或替换文件。".to_string());
-            }
+            wait_for_apply_approval(
+                &approval,
+                expected_hash,
+                Duration::from_secs(30),
+                Duration::from_millis(50),
+            )?;
         }
 
         // Cooperative exit via DeploymentControl.ps1
@@ -1310,6 +1319,9 @@ fn run_main(args: &[String]) -> i32 {
                 "上次文件替换已恢复。"
             };
             write_status(&session, &recovered.state, msg);
+            if recovered.state == "Committed" || recovered.state == "RolledBack" {
+                let _ = fs::remove_file(&active_path);
+            }
         } else {
             write_status(&session, "Applying", "已安全退出，正在备份并替换文件。");
             apply_transaction(&root, &payload, &manifest, &transaction, || {
@@ -1358,6 +1370,7 @@ fn run_main(args: &[String]) -> i32 {
                 "Committed",
                 &format!("文件更新及启动校验完成{warning}"),
             );
+            let _ = fs::remove_file(&active_path);
         }
         Ok(())
     })();
@@ -1378,51 +1391,34 @@ fn run_main(args: &[String]) -> i32 {
 
     if exited {
         let mut resumed = false;
-        let jp = session.join("transaction").join("journal.json");
-        let safe_to_start = if !jp.is_file() {
-            true
-        } else {
-            fs::read(&jp)
-                .ok()
-                .and_then(|b| serde_json::from_slice::<FileJournal>(&b).ok())
-                .map(|j| j.state == "Committed" || j.state == "RolledBack")
-                .unwrap_or(false)
-        };
+        let safe_to_start = is_safe_to_restart_app(&session, &root);
         if safe_to_start {
             let mut cmd = Command::new(root.join("DeltaNFD.exe"));
             cmd.current_dir(&root);
             if let Some(ref reason) = failure_message {
                 if mode == "--apply" {
-                    let intent_path = session.join("full-fallback-intent.json");
-                    if let Ok(raw) = fs::read(&intent_path) {
-                        if let Ok(v) = serde_json::from_slice::<Value>(&raw) {
-                            if let Some(nonce) = v
-                                .get("Nonce")
-                                .or_else(|| v.get("nonce"))
-                                .and_then(Value::as_str)
-                            {
-                                if is_guid_32(nonce) {
-                                    let ready = json!({
-                                        "Nonce": nonce,
-                                        "Reason": reason,
-                                        "WorkerPid": std::process::id() as i32,
-                                        "WorkerStartUtcTicks": current_process_start_utc_ticks()
-                                    });
-                                    if atomic_write_json(
-                                        &session.join("full-fallback-ready.json"),
-                                        &ready,
-                                    )
-                                    .is_ok()
-                                    {
-                                        cmd.args([
-                                            "--resume-file-update-fallback",
-                                            &trim_dir_str(&session),
-                                            nonce,
-                                        ]);
-                                        resumed = true;
-                                    }
-                                }
-                            }
+                    let now_secs = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs() as i64;
+                    if let Ok(nonce) =
+                        validate_fallback_intent(&session, &root, expected_hash, now_secs)
+                    {
+                        let ready = json!({
+                            "Nonce": nonce,
+                            "Reason": reason,
+                            "WorkerPid": std::process::id() as i32,
+                            "WorkerStartUtcTicks": current_process_start_utc_ticks()
+                        });
+                        if atomic_write_json(&session.join("full-fallback-ready.json"), &ready)
+                            .is_ok()
+                        {
+                            cmd.args([
+                                "--resume-file-update-fallback",
+                                &trim_dir_str(&session),
+                                &nonce,
+                            ]);
+                            resumed = true;
                         }
                     }
                 }
@@ -1442,6 +1438,284 @@ fn run_main(args: &[String]) -> i32 {
     }
 
     exit_code
+}
+
+const MAX_FALLBACK_RECORD_BYTES: usize = 512 * 1024;
+const MAX_FALLBACK_RELEASE_JSON_UTF16_LEN: usize = 262_144;
+
+fn days_from_civil(y: i64, m: i64, d: i64) -> i64 {
+    let y = y - if m <= 2 { 1 } else { 0 };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn parse_iso8601_utc_secs(s: &str) -> Option<i64> {
+    let s = s.trim();
+    if s.len() < 20 || !s.is_ascii() {
+        return None;
+    }
+    let b = s.as_bytes();
+    if b[4] != b'-'
+        || b[7] != b'-'
+        || (b[10] != b'T' && b[10] != b't')
+        || b[13] != b':'
+        || b[16] != b':'
+    {
+        return None;
+    }
+    let year: i64 = s.get(0..4)?.parse().ok()?;
+    let month: i64 = s.get(5..7)?.parse().ok()?;
+    let day: i64 = s.get(8..10)?.parse().ok()?;
+    let hour: i64 = s.get(11..13)?.parse().ok()?;
+    let min: i64 = s.get(14..16)?.parse().ok()?;
+    let sec: i64 = s.get(17..19)?.parse().ok()?;
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || !(0..=23).contains(&hour)
+        || !(0..=59).contains(&min)
+        || !(0..=60).contains(&sec)
+    {
+        return None;
+    }
+    let mut rest = s.get(19..)?;
+    if let Some(after_dot) = rest.strip_prefix('.') {
+        let digits = after_dot.bytes().take_while(|c| c.is_ascii_digit()).count();
+        if digits == 0 {
+            return None;
+        }
+        rest = after_dot.get(digits..)?;
+    }
+    let offset_secs: i64 = if rest == "Z" || rest == "z" {
+        0
+    } else if rest.len() == 6
+        && (rest.starts_with('+') || rest.starts_with('-'))
+        && rest.as_bytes()[3] == b':'
+    {
+        let sign = if rest.starts_with('+') { 1 } else { -1 };
+        let oh: i64 = rest.get(1..3)?.parse().ok()?;
+        let om: i64 = rest.get(4..6)?.parse().ok()?;
+        if oh > 23 || om > 59 {
+            return None;
+        }
+        sign * (oh * 3600 + om * 60)
+    } else {
+        return None;
+    };
+    let days = days_from_civil(year, month, day);
+    Some(days * 86_400 + hour * 3600 + min * 60 + sec - offset_secs)
+}
+
+fn read_bounded_bytes(path: &Path, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let meta = fs::metadata(path).map_err(|e| format!("无法读取记录元数据：{e}"))?;
+    if !meta.is_file() || meta.len() as usize > max_bytes {
+        return Err("更新恢复记录类型无效或过大。".to_string());
+    }
+    let bytes = fs::read(path).map_err(|e| format!("无法读取记录：{e}"))?;
+    if bytes.len() > max_bytes {
+        return Err("更新恢复记录过大。".to_string());
+    }
+    Ok(bytes)
+}
+
+/// Safe to restart `DeltaNFD.exe`: if `transaction/` directory exists, `journal.json` MUST exist,
+/// parse cleanly, match `root`, and be in `Committed` or `RolledBack` state.
+fn is_safe_to_restart_app(session: &Path, root: &Path) -> bool {
+    let tx_dir = session.join("transaction");
+    if !tx_dir.exists() {
+        return true;
+    }
+    let jp = tx_dir.join("journal.json");
+    let Ok(bytes) = read_bounded_bytes(&jp, MAX_FALLBACK_RECORD_BYTES) else {
+        return false;
+    };
+    let slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    let Ok(j) = serde_json::from_slice::<FileJournal>(slice) else {
+        return false;
+    };
+    same_path(Path::new(&j.root), root) && (j.state == "Committed" || j.state == "RolledBack")
+}
+
+/// Mirrors C# `FileUpdateFallback.RequireSafeTransaction`:
+/// If `transaction/` directory exists without a valid `journal.json` in `RolledBack` state
+/// matching `root`, fail closed (do NOT launch `--resume-file-update-fallback`).
+fn require_safe_transaction(session: &Path, root: &Path) -> Result<(), String> {
+    let tx_dir = session.join("transaction");
+    if !tx_dir.exists() {
+        return Ok(());
+    }
+    let jp = tx_dir.join("journal.json");
+    if !jp.is_file() {
+        return Err("事务目录存在但缺少 journal.json，无法确认已回滚。".to_string());
+    }
+    let bytes = read_bounded_bytes(&jp, MAX_FALLBACK_RECORD_BYTES)?;
+    let slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&bytes);
+    let journal: FileJournal =
+        serde_json::from_slice(slice).map_err(|_| "事务日志损坏，无法确认已回滚。".to_string())?;
+    if journal.state != "RolledBack" || !same_path(Path::new(&journal.root), root) {
+        return Err("文件更新事务尚未确认回滚，已保留现场。".to_string());
+    }
+    Ok(())
+}
+
+/// Mirrors C# `FileUpdateFallback.ReadIntent` + `RequireSafeTransaction` before launching
+/// `--resume-file-update-fallback`: enforces safe transaction, `apply-approved.txt`,
+/// `CreatedUtc` expiry (`[-2h, +1m]`), and `ReleaseJson` bounds (`2..=262144` UTF-16 code units).
+fn validate_fallback_intent(
+    session: &Path,
+    root: &Path,
+    expected_hash: &str,
+    now_secs: i64,
+) -> Result<String, String> {
+    require_safe_transaction(session, root)?;
+    let approved_ok = fs::read_to_string(session.join("apply-approved.txt"))
+        .map(|s| s.trim().eq_ignore_ascii_case(expected_hash))
+        .unwrap_or(false);
+    if !approved_ok {
+        return Err("文件更新未经本次确认。".to_string());
+    }
+    let intent_path = session.join("full-fallback-intent.json");
+    let raw = read_bounded_bytes(&intent_path, MAX_FALLBACK_RECORD_BYTES)?;
+    let slice = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw);
+    let v: Value =
+        serde_json::from_slice(slice).map_err(|_| "全量回退意图 JSON 损坏。".to_string())?;
+    let intent_root = v
+        .get("Root")
+        .or_else(|| v.get("root"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let intent_hash = v
+        .get("ManifestHash")
+        .or_else(|| v.get("manifestHash"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let nonce = v
+        .get("Nonce")
+        .or_else(|| v.get("nonce"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let release_json = v
+        .get("ReleaseJson")
+        .or_else(|| v.get("releaseJson"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let created_utc = v
+        .get("CreatedUtc")
+        .or_else(|| v.get("createdUtc"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    if !is_guid_32(nonce)
+        || intent_root.is_empty()
+        || !same_path(Path::new(intent_root), root)
+        || !intent_hash.eq_ignore_ascii_case(expected_hash)
+    {
+        return Err("全量回退记录身份不匹配。".to_string());
+    }
+    let release_utf16_len = release_json.encode_utf16().count();
+    if !(2..=MAX_FALLBACK_RELEASE_JSON_UTF16_LEN).contains(&release_utf16_len) {
+        return Err("全量回退 ReleaseJson 长度超出安全边界。".to_string());
+    }
+    let Some(created_secs) = parse_iso8601_utc_secs(created_utc) else {
+        return Err("全量回退 CreatedUtc 无效。".to_string());
+    };
+    if created_secs > now_secs + 60 || created_secs < now_secs - 2 * 3600 {
+        return Err("全量回退记录已过期或时间戳异常。".to_string());
+    }
+    Ok(nonce.to_string())
+}
+
+fn wait_for_apply_approval(
+    approval: &Path,
+    expected_hash: &str,
+    timeout: Duration,
+    poll_interval: Duration,
+) -> Result<(), String> {
+    let wait_start = Instant::now();
+    loop {
+        match fs::read_to_string(approval) {
+            Ok(content) => {
+                let normalized = content.trim_start_matches('\u{FEFF}').trim();
+                if normalized.eq_ignore_ascii_case(expected_hash) {
+                    return Ok(());
+                }
+            }
+            Err(_) => {
+                // Retry on NotFound, ERROR_SHARING_VIOLATION, or transient lock while C# writes.
+            }
+        }
+        if wait_start.elapsed() >= timeout {
+            return Err("主程序未确认更新器就绪，本次未退出或替换文件。".to_string());
+        }
+        std::thread::sleep(poll_interval);
+    }
+}
+
+fn check_previous_active_session(
+    old_path: &Path,
+    current_session: &Path,
+    root: &Path,
+    enforce_protected_acl: bool,
+) -> Result<(), String> {
+    if same_path(old_path, current_session) {
+        return Ok(());
+    }
+    if enforce_protected_acl {
+        let base = protected_sessions_base();
+        let Some(parent) = old_path.parent() else {
+            return Err("上次更新会话目录非法。".to_string());
+        };
+        let Some(leaf) = old_path.file_name().and_then(|s| s.to_str()) else {
+            return Err("上次更新会话目录非法。".to_string());
+        };
+        if !same_path(parent, &base) || !is_guid_32(leaf) {
+            return Err("上次更新会话目录非法。".to_string());
+        }
+        validate_protected_directory_acl(&base)?;
+    }
+    match fs::symlink_metadata(old_path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            // Lingering active-<hash>.json pointing to an already-deleted (e.g. cleaned-up Committed)
+            // session directory under admin-protected base: no transaction evidence remains to recover.
+            return Ok(());
+        }
+        Err(e) => {
+            return Err(format!("无法读取上次更新会话目录元数据：{e}"));
+        }
+        Ok(_) => {
+            if enforce_protected_acl {
+                validate_protected_session(old_path)?;
+            }
+        }
+    }
+    let tx_dir = old_path.join("transaction");
+    match fs::symlink_metadata(&tx_dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(format!("无法读取上次更新事务目录：{e}")),
+        Ok(_) => {}
+    }
+    let jp = tx_dir.join("journal.json");
+    if !jp.is_file() {
+        return Err(format!(
+            "上次更新事务目录存在但缺少 journal.json，请先使用保留的独立更新器核对恢复：{}",
+            old_path.display()
+        ));
+    }
+    let jr = read_bounded_bytes(&jp, MAX_FALLBACK_RECORD_BYTES)
+        .map_err(|e| format!("无法读取上次更新事务日志：{e}"))?;
+    let old_j = serde_json::from_slice::<FileJournal>(strip_utf8_bom_bytes(&jr))
+        .map_err(|e| format!("上次更新事务日志损坏，请先使用独立更新器核对：{e}"))?;
+    if (old_j.state != "Committed" && old_j.state != "RolledBack")
+        || !same_path(Path::new(&old_j.root), root)
+    {
+        return Err(format!(
+            "上次更新事务尚未完成，请先使用保留的独立更新器 --recover 恢复：{}",
+            old_path.display()
+        ));
+    }
+    Ok(())
 }
 
 fn main() {
@@ -1547,6 +1821,233 @@ mod tests {
         );
         let j2: FileJournal = serde_json::from_slice(&fs::read(tx2.join("journal.json")).unwrap()).unwrap();
         assert_eq!(j2.state, "Committed");
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn fallback_intent_enforces_safe_transaction_expiry_and_release_json_bounds() {
+        let base = std::env::temp_dir().join(format!("delta-fu-fb-{}", uuid::Uuid::new_v4().simple()));
+        let root = base.join("install");
+        let session = base.join("session");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&session).unwrap();
+
+        let hash = "a".repeat(64);
+        let nonce = "0123456789abcdef0123456789abcdef";
+        fs::write(session.join("apply-approved.txt"), &hash).unwrap();
+
+        let now_secs = parse_iso8601_utc_secs("2026-12-17T04:00:00Z").unwrap();
+        let write_intent = |created: &str, release_json: &str| {
+            let v = json!({
+                "Nonce": nonce,
+                "CreatedUtc": created,
+                "Root": root.to_string_lossy(),
+                "ManifestHash": hash,
+                "ReleaseJson": release_json,
+                "Mode": 0,
+                "Server": 0,
+                "Channel": 0
+            });
+            fs::write(
+                session.join("full-fallback-intent.json"),
+                serde_json::to_vec(&v).unwrap(),
+            )
+            .unwrap();
+        };
+
+        // 1. Valid intent without transaction/ directory passes
+        write_intent("2026-12-17T03:55:00Z", r#"{"version":"0.9603.0"}"#);
+        assert_eq!(
+            validate_fallback_intent(&session, &root, &hash, now_secs).unwrap(),
+            nonce
+        );
+
+        // 2. transaction/ exists WITHOUT journal.json MUST fail closed!
+        fs::create_dir_all(session.join("transaction")).unwrap();
+        assert!(!is_safe_to_restart_app(&session, &root));
+        assert!(validate_fallback_intent(&session, &root, &hash, now_secs).is_err());
+
+        // 3. transaction/journal.json with RolledBack & matching root passes
+        let journal = json!({
+            "Version": 1,
+            "Root": root.to_string_lossy(),
+            "TargetVersion": "0.9603.0",
+            "State": "RolledBack",
+            "Entries": []
+        });
+        fs::write(
+            session.join("transaction").join("journal.json"),
+            serde_json::to_vec(&journal).unwrap(),
+        )
+        .unwrap();
+        assert!(is_safe_to_restart_app(&session, &root));
+        assert!(validate_fallback_intent(&session, &root, &hash, now_secs).is_ok());
+
+        // 4. Expired CreatedUtc (> 2 hours old) rejected
+        write_intent("2026-12-17T01:59:00Z", r#"{"version":"0.9603.0"}"#);
+        assert!(validate_fallback_intent(&session, &root, &hash, now_secs).is_err());
+
+        // 5. Future CreatedUtc (> 1 minute ahead) rejected
+        write_intent("2026-12-17T04:02:00Z", r#"{"version":"0.9603.0"}"#);
+        assert!(validate_fallback_intent(&session, &root, &hash, now_secs).is_err());
+
+        // 6. ReleaseJson out of bounds (<2 or >262144) rejected
+        write_intent("2026-12-17T03:55:00Z", "x");
+        assert!(validate_fallback_intent(&session, &root, &hash, now_secs).is_err());
+        let huge = "a".repeat(MAX_FALLBACK_RELEASE_JSON_UTF16_LEN + 1);
+        write_intent("2026-12-17T03:55:00Z", &huge);
+        assert!(validate_fallback_intent(&session, &root, &hash, now_secs).is_err());
+
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn parse_iso8601_utc_secs_rejects_multibyte_utf8_without_panic() {
+        assert!(parse_iso8601_utc_secs("2026-12-17T04:00:中Z").is_none());
+        assert!(parse_iso8601_utc_secs("2中-12-17T04:00:00Z").is_none());
+        assert!(parse_iso8601_utc_secs("2026-12-17T04:00:00+0中:00").is_none());
+        assert!(parse_iso8601_utc_secs("2026-12-17T04:00:00+08:00").is_some());
+        assert!(parse_iso8601_utc_secs("2026-12-17T04:00:00.123Z").is_some());
+    }
+
+    #[test]
+    fn manifest_and_journal_strip_utf8_bom() {
+        let mut files: Vec<FileUpdateEntry> = CORE_REQUIRED_FILES
+            .iter()
+            .map(|p| mk_entry(p, b"core"))
+            .collect();
+        for name in OFFICIAL_BACKEND_NAMES {
+            files.push(mk_entry(
+                &format!("Backends/DeltaNFD.Backend.{name}.exe"),
+                b"rust-exe",
+            ));
+        }
+        let manifest = FileUpdateManifest {
+            schema_version: 1,
+            version: "0.9603.0".to_string(),
+            display_version: "Alpha0.96-RC3".to_string(),
+            channel: "alpha".to_string(),
+            files,
+            remove: Vec::new(),
+        };
+        let mut bom_json = vec![0xEF, 0xBB, 0xBF];
+        bom_json.extend_from_slice(&serde_json::to_vec(&manifest).unwrap());
+        let expected_hash = sha256_bytes(&bom_json);
+        assert!(read_manifest(&bom_json, &expected_hash, true).is_ok());
+
+        let base = std::env::temp_dir().join(format!("delta-fu-bom-{}", uuid::Uuid::new_v4().simple()));
+        let root = base.join("install");
+        let tx = base.join("tx");
+        fs::create_dir_all(&tx).unwrap();
+        let mut j_bom = vec![0xEF, 0xBB, 0xBF];
+        j_bom.extend_from_slice(
+            serde_json::to_string(&json!({
+                "Root": root.to_string_lossy(),
+                "State": "RolledBack",
+                "Entries": []
+            }))
+            .unwrap()
+            .as_bytes(),
+        );
+        fs::write(tx.join("journal.json"), j_bom).unwrap();
+        let rb = rollback_transaction(&tx, &root).unwrap();
+        assert_eq!(rb.state, "RolledBack");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn wait_for_apply_approval_retries_zero_byte_and_sharing_lock() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let base = std::env::temp_dir().join(format!("delta-fu-approve-{}", uuid::Uuid::new_v4().simple()));
+        fs::create_dir_all(&base).unwrap();
+        let approval = base.join("apply-approved.txt");
+        let expected = "A".repeat(64);
+
+        // Start with 0-byte file, then populate after 120ms to simulate non-atomic File.WriteAllText.
+        fs::write(&approval, b"").unwrap();
+        let p = approval.clone();
+        let h = expected.clone();
+        let writer = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+            let mut f = OpenOptions::new()
+                .write(true)
+                .truncate(true)
+                .share_mode(0)
+                .open(&p)
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            f.write_all(h.as_bytes()).unwrap();
+            f.sync_all().unwrap();
+        });
+
+        assert!(
+            wait_for_apply_approval(
+                &approval,
+                &expected,
+                Duration::from_secs(2),
+                Duration::from_millis(25),
+            )
+            .is_ok()
+        );
+        writer.join().unwrap();
+
+        // Mismatch times out cleanly.
+        fs::write(&approval, "wrong-hash").unwrap();
+        assert!(
+            wait_for_apply_approval(
+                &approval,
+                &expected,
+                Duration::from_millis(120),
+                Duration::from_millis(25),
+            )
+            .is_err()
+        );
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn check_previous_active_session_fails_closed_on_journalless_tx_and_handles_missing_dir() {
+        let base = std::env::temp_dir().join(format!("delta-fu-prev-{}", uuid::Uuid::new_v4().simple()));
+        let root = base.join("install");
+        let cur = base.join("current-session");
+        let old = base.join("old-session");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&cur).unwrap();
+
+        // 1. Deleted/missing old session dir does not permanently brick updates.
+        assert!(check_previous_active_session(&old, &cur, &root, false).is_ok());
+
+        // 2. Existing old session with journal-less transaction/ MUST fail closed.
+        fs::create_dir_all(old.join("transaction")).unwrap();
+        assert!(check_previous_active_session(&old, &cur, &root, false).is_err());
+
+        // 3. In-progress journal fails closed.
+        fs::write(
+            old.join("transaction").join("journal.json"),
+            serde_json::to_vec(&json!({
+                "Root": root.to_string_lossy(),
+                "State": "Applying",
+                "Entries": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(check_previous_active_session(&old, &cur, &root, false).is_err());
+
+        // 4. Committed journal for same root passes.
+        fs::write(
+            old.join("transaction").join("journal.json"),
+            serde_json::to_vec(&json!({
+                "Root": root.to_string_lossy(),
+                "State": "Committed",
+                "Entries": []
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(check_previous_active_session(&old, &cur, &root, false).is_ok());
 
         let _ = fs::remove_dir_all(&base);
     }

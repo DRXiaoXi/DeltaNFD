@@ -150,6 +150,7 @@ public sealed partial class RuntimePage : Page
 
     private void RuntimePage_Unloaded(object sender, RoutedEventArgs e)
     {
+        if (IsLoaded) return;
         _baselinePageLoaded = false;
         _baselineReadGeneration++;
     }
@@ -163,7 +164,9 @@ public sealed partial class RuntimePage : Page
         _repairCancellation = cancellation;
         try
         {
-            ViewModel.RepairStatusText = "正在核对内置 " + ViewModel.SelectedBaseline.Display() + " 载荷与系统 14.x DLL…";
+            if (!await EnsureRuntimePacksReadyAsync([RuntimeAssetDownloader.BaselinePackFor(ViewModel.SelectedBaseline)], cancellation.Token))
+                return;
+            ViewModel.RepairStatusText = "正在核对 " + ViewModel.SelectedBaseline.Display() + " 载荷与系统 14.x DLL…";
             var preview = await ViewModel.PreviewForceReplaceAsync(cancellation.Token);
             if (!preview.CanRun) { ViewModel.RecordRepairBlocker(preview.Blocker); return; }
             var list = string.Join("\n", preview.Items.Where(item => item.Status is "replace" or "acl").Select(item =>
@@ -239,22 +242,25 @@ public sealed partial class RuntimePage : Page
 
     private async void RestoreInstaller_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.RepairIsBusy || ViewModel.GuardIsBusy) return;
-        var confirm = new ContentDialog
-        {
-            XamlRoot = XamlRoot, Title = "恢复临时 Installer 设置？",
-            Content = "将核对保存的原值及工具归属，恢复临时服务实例和安全模式准入。安装事务仍忙、安装器身份未确认或原值被外部修改时会保留记录，不强停、不覆盖。此操作不会安装或卸载运行库。",
-            PrimaryButtonText = "核对并恢复", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
-        };
-        if (await confirm.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner) != ContentDialogResult.Primary) return;
+        if (ViewModel.RepairIsBusy || ViewModel.GuardIsBusy || XamlRoot is null) return;
         ViewModel.RepairIsBusy = true;
         try
         {
+            var confirm = new ContentDialog
+            {
+                XamlRoot = XamlRoot, Title = "恢复临时 Installer 设置？",
+                Content = "将核对保存的原值及工具归属，恢复临时服务实例和安全模式准入。安装事务仍忙、安装器身份未确认或原值被外部修改时会保留记录，不强停、不覆盖。此操作不会安装或卸载运行库。",
+                PrimaryButtonText = "核对并恢复", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
+            };
+            if (await confirm.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner) != ContentDialogResult.Primary) return;
             var result = await ViewModel.RestoreTemporaryInstallerAsync();
             ViewModel.RepairStatusText = result.Message;
-            await new ContentDialog { XamlRoot = XamlRoot, Title = result.Success ? "临时 Installer 设置已恢复" : "恢复未完成",
-                Content = new ScrollViewer { MaxHeight = 420, Content = new TextBlock { Text = result.Message, TextWrapping = TextWrapping.Wrap } },
-                CloseButtonText = "知道了" }.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner);
+            if (XamlRoot is not null)
+            {
+                await new ContentDialog { XamlRoot = XamlRoot, Title = result.Success ? "临时 Installer 设置已恢复" : "恢复未完成",
+                    Content = new ScrollViewer { MaxHeight = 420, Content = new TextBlock { Text = result.Message, TextWrapping = TextWrapping.Wrap } },
+                    CloseButtonText = "知道了" }.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner);
+            }
         }
         catch (Exception ex) { ViewModel.RepairStatusText = ex.Message; await ShowRuntimeExceptionAsync(ex); }
         finally { ViewModel.RepairIsBusy = false; await ViewModel.LoadGuardAsync(); }
@@ -510,11 +516,29 @@ public sealed partial class RuntimePage : Page
         }
     }
 
-    private async void RefreshGuard_Click(object sender, RoutedEventArgs e) => await ViewModel.LoadGuardAsync();
+    private async void RefreshGuard_Click(object sender, RoutedEventArgs e)
+    {
+        try { await ViewModel.LoadGuardAsync(); }
+        catch (Exception ex)
+        {
+            Log.Error("运行库防护刷新失败", ex);
+            ViewModel.RepairStatusText = "刷新失败：" + ex.Message;
+        }
+    }
     private async void ReviewRuntimeOperation_Click(object sender, RoutedEventArgs e)
     {
-        await BackendReviewFlow.RunAsync(XamlRoot, [DeltaNFD.Backends.BackendModules.Runtime]);
-        await ViewModel.LoadGuardAsync();
+        if (XamlRoot is null) return;
+        try
+        {
+            await BackendReviewFlow.RunAsync(XamlRoot, [DeltaNFD.Backends.BackendModules.Runtime]);
+            await ViewModel.LoadGuardAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("运行库未确认操作核对失败", ex);
+            ViewModel.RepairStatusText = "核对失败：" + ex.Message;
+            await ShowRuntimeExceptionAsync(ex);
+        }
     }
     private async void GuardToggle_Toggled(object sender, RoutedEventArgs e)
     {

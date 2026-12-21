@@ -9,12 +9,13 @@ public sealed partial class GpuSpoofPage
     private readonly IGpuSpoofService _pageSpoofRecovery = ServiceLocator.GpuSpoof;
     private async void CompletePendingRestore_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.IsBusy) return;
-        ViewModel.IsBusy = true;
+        using var busy = ViewModel.TryBeginBusyScope();
+        if (busy is null) return;
         try
         {
             var preview = await GpuSpoofPendingRecovery.PreviewAsync(_pageSpoofRecovery);
             if (preview is null) { ViewModel.ShowResult(OperationResult.Ok("没有临时显卡伪装待还原记录。")); return; }
+            if (XamlRoot is null) return;
             var confirm = new ContentDialog
             {
                 XamlRoot = XamlRoot, Title = "确认完成临时还原收尾？",
@@ -29,6 +30,6 @@ public sealed partial class GpuSpoofPage
                 + (cleanup.Success ? "" : "登录任务清理未完成：" + cleanup.Message)));
         }
         catch (Exception ex) { Log.Error("临时显卡还原收尾未完成", ex); ViewModel.ShowResult(OperationResult.Fail(ex.Message)); }
-        finally { ViewModel.IsBusy = false; await ViewModel.RefreshAsync(); }
+        finally { await ViewModel.RefreshWithinScopeAsync(); }
     }
 }

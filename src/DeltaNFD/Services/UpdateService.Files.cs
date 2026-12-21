@@ -210,7 +210,7 @@ public sealed partial class UpdateService
             var worker = Path.Combine(session, "worker");
             CopyTree(workerRoot, worker);
             var payload = Path.Combine(session, "payload");
-            File.Copy(manifestPath, Path.Combine(session, "manifest.json"));
+            File.Copy(manifestPath, Path.Combine(session, "manifest.json"), overwrite: true);
             FileUpdateRules.Read(File.ReadAllBytes(Path.Combine(session, "manifest.json")), reference.Sha256);
             FileTransaction.ValidatePayload(InstallDirectory, payload, manifest);
             FileUpdateRules.AtomicJson(Path.Combine(session, "full-fallback-intent.json"), new FileFallbackIntent
@@ -224,6 +224,8 @@ public sealed partial class UpdateService
             var start = new ProcessStartInfo(Path.Combine(worker, "DeltaNFD.FileUpdater.exe"))
             { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = worker, RedirectStandardError = true };
             foreach (var arg in new[] { "--apply", session, reference.Sha256, InstallDirectory }) start.ArgumentList.Add(arg);
+            if (Backends.PageBackendSessions.Manager.Reduced)
+                throw new InvalidOperationException(Backends.PageBackendSessionManager.PauseReason);
             process = Process.Start(start) ?? throw new IOException("独立更新器未启动。");
             var workerErrors = process.StandardError.ReadToEndAsync();
             var status = Path.Combine(session, "status.json");
@@ -238,7 +240,10 @@ public sealed partial class UpdateService
                     var current = AppSettingsStore.Read();
                     if (!UpdateModePolicy.SameSelection(current, launchSettings))
                         throw new InvalidOperationException("更新方式、服务器或通道已变化，本次未批准替换。");
-                    File.WriteAllText(Path.Combine(session, "apply-approved.txt"), reference.Sha256);
+                    var approvalPath = Path.Combine(session, "apply-approved.txt");
+                    var approvalTemp = approvalPath + ".tmp";
+                    File.WriteAllText(approvalTemp, reference.Sha256);
+                    File.Move(approvalTemp, approvalPath, overwrite: true);
                     // Keep the caller busy (and source selectors disabled) throughout cooperative exit.
                     // Normally this process exits before the await returns. A refused handover is
                     // reported back to the still-running UI instead of leaving it locked indefinitely.
@@ -281,7 +286,7 @@ public sealed partial class UpdateService
         {
             if ((File.GetAttributes(entry) & FileAttributes.ReparsePoint) != 0) throw new IOException("更新器来源包含重解析点。");
             var destination = Path.Combine(target, Path.GetFileName(entry));
-            if (Directory.Exists(entry)) CopyTree(entry, destination); else File.Copy(entry, destination);
+            if (Directory.Exists(entry)) CopyTree(entry, destination); else File.Copy(entry, destination, overwrite: true);
         }
     }
 

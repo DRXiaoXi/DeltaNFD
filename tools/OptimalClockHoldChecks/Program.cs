@@ -22,5 +22,21 @@ static class Native
     [DllImport("kernel32.dll", SetLastError = true)] internal static extern bool SetProcessInformation(nint process, int kind, ref Power state, int size);
 }
 
-// Host 中未使用的历史 using；实际测量和策略源码均直接链接产品原文件。
+// Host 中未使用的历史 using 与独立探测入口桩；实际持有、测量和策略源码均直接链接产品原文件。
 namespace DeltaNFD.Native { internal static class NamespaceMarker { } }
+namespace DeltaNFD.Execution.OptimalClock
+{
+    internal static class ClockBurstProbe
+    {
+        internal const string Argument = "--pendulum-clock-bursts-v1";
+        internal const string FullRangeArgument = "--pendulum-clock-bursts-v2";
+        internal const string ScreeningArgument = "--pendulum-clock-screen-v1";
+        internal static int Run(string[] args) => 2;
+    }
+
+    internal static class WakeDeadlineProbe
+    {
+        internal const string Argument = "--pendulum-wake-block-v1";
+        internal static int Run(string[] args) => 2;
+    }
+}

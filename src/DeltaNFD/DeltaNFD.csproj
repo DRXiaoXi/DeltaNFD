@@ -12,7 +12,8 @@
     <DebuggerSupport Condition="'$(PublishAot)' == 'true'">false</DebuggerSupport>
     <MetadataUpdaterSupport Condition="'$(PublishAot)' == 'true'">false</MetadataUpdaterSupport>
     <HttpActivityPropagationSupport Condition="'$(PublishAot)' == 'true'">false</HttpActivityPropagationSupport>
-    <UseSystemResourceKeys Condition="'$(PublishAot)' == 'true'">true</UseSystemResourceKeys>
+    <UseSystemResourceKeys>false</UseSystemResourceKeys>
+    <CsWinRTAotWarningLevel>2</CsWinRTAotWarningLevel>
     <RootNamespace>DeltaNFD</RootNamespace>
     <AssemblyName>DeltaNFD</AssemblyName>
     <AssemblyTitle>Delta NFD</AssemblyTitle>
@@ -37,9 +38,9 @@
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
 
     <DefaultLanguage>zh-CN</DefaultLanguage>
-    <Version>0.9603</Version>
+    <Version>0.9700</Version>
     <!-- 日志头/程序集读取的显示版本（与关于卡 VersionText 保持一致） -->
-    <InformationalVersion>Alpha0.96-RC3</InformationalVersion>
+    <InformationalVersion>Alpha0.97</InformationalVersion>
     <RuntimeUiEnabled Condition="'$(RuntimeUiEnabled)' == ''">true</RuntimeUiEnabled>
     <IncludeBundledRuntimes Condition="'$(IncludeBundledRuntimes)' == ''">true</IncludeBundledRuntimes>
     <!-- 应用图标（exe / 任务栏 / 托盘共用；托盘经 ExtractIconExW 从 exe 提取） -->
@@ -66,6 +67,11 @@
   <ItemGroup>
     <InternalsVisibleTo Include="DeltaNFD.UnitTests" />
     <EmbeddedResource Include="..\DeltaNFD.Execution\Execution\NonCppRuntime.catalog.json" LogicalName="NonCppRuntime.catalog.json" />
+    <EmbeddedResource Include="..\DeltaNFD.Execution\Execution\AlphaRestore\RuntimeCppOfficial.catalog.json" LogicalName="RuntimeCppOfficial.catalog.json" />
+    <EmbeddedResource Include="..\DeltaNFD.Execution\Execution\Vc14FileRepair14.44.catalog.json" LogicalName="Vc14FileRepair14.44.catalog.json" />
+    <EmbeddedResource Include="..\DeltaNFD.Execution\Execution\Vc14FileRepair14.52.catalog.json" LogicalName="Vc14FileRepair14.52.catalog.json" />
+    <EmbeddedResource Include="..\DeltaNFD.Execution\Execution\Vc14OwnershipOriginals.catalog.json" LogicalName="Vc14OwnershipOriginals.catalog.json" />
+    <EmbeddedResource Include="Assets\RuntimeHighFps\payload_manifest_sha256.csv" LogicalName="RuntimeHighFps.csv" Condition="Exists('Assets\RuntimeHighFps\payload_manifest_sha256.csv')" />
   </ItemGroup>
 
   <ItemGroup>
@@ -105,6 +111,7 @@
 
   <!-- 隔离构建时也不要把旧 obj 目录中的生成代码当作项目源码。 -->
   <ItemGroup>
+    <Compile Include="..\DeltaNFD.Backend.GcAnalysis\Protocol.cs" Link="Services\GcAnalysisProtocol.cs" />
     <Compile Remove="obj\**\*.cs" />
     <Page Remove="obj\**\*.xaml" />
   </ItemGroup>
@@ -418,4 +425,20 @@
 
   <ItemGroup><ProjectReference Include="../DeltaNFD.Inspection/DeltaNFD.Inspection.csproj" /></ItemGroup>
   <Import Project="..\..\native\FrameMini\FrameMini.targets" />
+  <PropertyGroup>
+    <_GcDotnet>$(DOTNET_HOST_PATH)</_GcDotnet>
+    <_GcDotnet Condition="'$(_GcDotnet)' == ''">$(NetCoreRoot)dotnet.exe</_GcDotnet>
+  </PropertyGroup>
+  <Target Name="BuildGcAnalysisWorker" AfterTargets="Build"
+          Condition="'$(DesignTimeBuild)' != 'true' and '$(BuildOfficialBackendComponents)' != 'false' and '$(PublishSelfContainedComponents)' != 'true'">
+    <Exec Command="&quot;$(_GcDotnet)&quot; build &quot;$(MSBuildThisFileDirectory)..\DeltaNFD.Backend.GcAnalysis\DeltaNFD.Backend.GcAnalysis.csproj&quot; -c $(Configuration) -r win-x64 --no-self-contained --artifacts-path &quot;$(BaseIntermediateOutputPath)gc-dev&quot; -p:PublishAot=false -p:NuGetAudit=false -o &quot;$(TargetDir)Backends&quot;" />
+  </Target>
+  <Target Name="PublishGcAnalysisWorker" AfterTargets="Publish"
+          Condition="'$(PublishSelfContainedComponents)' == 'true'">
+    <PropertyGroup>
+      <_GcOut>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(PublishDir)'))Backends\gcanalysis</_GcOut>
+    </PropertyGroup>
+    <Exec Command="&quot;$(_GcDotnet)&quot; publish &quot;$(MSBuildThisFileDirectory)..\DeltaNFD.Backend.GcAnalysis\DeltaNFD.Backend.GcAnalysis.csproj&quot; -c $(Configuration) -r win-x64 -p:Platform=x64 -p:NuGetAudit=false --artifacts-path &quot;$(PublishComponentsArtifactsPath)\gc&quot; -o &quot;$(_GcOut)&quot;" />
+    <Delete Files="$(_GcOut)\DeltaNFD.Backend.GcAnalysis.pdb;$(_GcOut)\DeltaNFD.GcAnalysis.pdb" />
+  </Target>
 </Project>

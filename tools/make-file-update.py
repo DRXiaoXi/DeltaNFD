@@ -45,10 +45,16 @@ def build(layout, output, base_url, installer_manifest, previous=None, github_ba
     release = json.loads(Path(installer_manifest).read_text(encoding="utf-8-sig"))
     if not re.fullmatch(r"\d+(\.\d+){1,3}", release.get("version", "")) or not release.get("installers"):
         raise ValueError("A numeric version and complete installer fallback are required")
-    required = {"DeltaNFD.exe", "DeltaNFD.dll", "DeltaNFD.deps.json", "DeltaNFD.runtimeconfig.json", "DeltaNFD.pri",
-                "DeltaNFD.Contracts.dll", "DeltaNFD.Shared.dll", "DeltaNFD.UpdateCore.dll", "Tools/DeploymentControl.ps1",
-                "Backends/DeltaNFD.FileUpdater.exe"}
-    for backend in ("Ace", "Gpu", "Runtime", "SystemMaintenance", "CpuFrame", "Procman"):
+    allowed_dirs = {
+        "assets", "backends", "views", "tools", "licenses", "docs",
+        "microsoft.ui.xaml", "npudetect", "controls", "themes",
+    }
+    backends = ("Ace", "Gpu", "Runtime", "SystemMaintenance", "CpuFrame", "Procman")
+    required = {
+        "DeltaNFD.exe", "DeltaNFD.pri", "Tools/DeploymentControl.ps1",
+        "Backends/DeltaNFD.FileUpdater.exe",
+    }
+    for backend in backends:
         required.add("Backends/DeltaNFD.Backend." + backend + ".exe")
     paths = []
     for directory, subdirectories, names in os.walk(layout, followlinks=False):
@@ -61,16 +67,35 @@ def build(layout, output, base_url, installer_manifest, previous=None, github_ba
             relative = path.relative_to(layout).as_posix()
             parts = relative.split("/")
             if (any(p.lower() in {"logs", "backups", "plugins", "userdata"} for p in parts)
-                    or name.lower().startswith("unins") or name.lower() in {"settings.json", "update-source.json"}):
+                    or name.lower().startswith("unins") or name.lower() in {"settings.json", "update-source.json"}
+                    or (len(parts) == 1 and name.lower().startswith("file-update"))):
                 raise ValueError("User data or installer-generated state found in publish layout: " + relative)
-            if (len(parts) > 1 and parts[0] not in {"Assets", "Backends", "Views", "Tools", "licenses", "Microsoft.UI.Xaml", "NpuDetect", "Controls", "Themes"}
+            if (len(parts) > 1 and parts[0].lower() not in allowed_dirs
                     and not re.fullmatch(r"[a-z]{2,3}(?:-[a-zA-Z0-9]{2,8}){0,2}", parts[0])):
                 raise ValueError("Unexpected publish directory: " + relative)
-            if parts[0] in {"Controls", "Themes"} and (len(parts) != 2 or not name.lower().endswith(".xbf")):
+            if parts[0].lower() in {"controls", "themes"} and (len(parts) != 2 or not name.lower().endswith(".xbf")):
                 raise ValueError("UI directories allow compiled XBF resources only: " + relative)
             paths.append((relative, path))
-    if not required.issubset({name for name, _ in paths}):
-        raise ValueError("Publish layout is missing application, backend or updater components")
+    present = {name.lower() for name, _ in paths}
+    if "deltanfd.dll" in present:
+        required.update({
+            "DeltaNFD.deps.json", "DeltaNFD.runtimeconfig.json",
+            "DeltaNFD.Contracts.dll", "DeltaNFD.Shared.dll", "DeltaNFD.UpdateCore.dll",
+        })
+    elif any(f in present for f in ("deltanfd.deps.json", "deltanfd.runtimeconfig.json")):
+        raise ValueError("NativeAOT publish layout contains orphaned classic .NET frontend manifests")
+    if "backends/deltanfd.fileupdater.dll" in present:
+        required.update({
+            "Backends/DeltaNFD.FileUpdater.deps.json",
+            "Backends/DeltaNFD.FileUpdater.runtimeconfig.json",
+        })
+    for backend in backends:
+        prefix = "Backends/DeltaNFD.Backend." + backend
+        if (prefix + ".dll").lower() in present:
+            required.update({prefix + ".deps.json", prefix + ".runtimeconfig.json"})
+    missing = sorted(req for req in required if req.lower() not in present)
+    if missing:
+        raise ValueError("Publish layout is missing application, backend or updater components: " + ", ".join(missing))
     output.mkdir(parents=True)
     objects = output / "objects"
     objects.mkdir()

@@ -62,6 +62,11 @@ public sealed partial class UpdateService
         if (!File.Exists(active)) return;
         var previous = JsonSerializer.Deserialize(File.ReadAllBytes(active), DeltaNfdDefaultJsonContext.Default.String)
             ?? throw new InvalidDataException("上次文件更新会话未知。");
+        if (!Directory.Exists(previous))
+        {
+            ProtectedSessions.ValidatePath(previous);
+            return;
+        }
         ProtectedSessions.Validate(previous);
         var journalPath = FileUpdateRules.Under(previous, "transaction/journal.json");
         if (File.Exists(journalPath))
@@ -83,8 +88,34 @@ public sealed partial class UpdateService
         try { worker = Process.GetProcessById(ready.WorkerPid); } catch (ArgumentException) { }
         using (worker)
         {
-            if (worker is not null && !worker.HasExited && worker.StartTime.ToUniversalTime().Ticks == ready.WorkerStartUtcTicks)
-                await worker.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+            if (worker is not null)
+            {
+                bool sameLiveWorker = false;
+                try
+                {
+                    sameLiveWorker = !worker.HasExited && worker.StartTime.ToUniversalTime().Ticks == ready.WorkerStartUtcTicks;
+                }
+                catch (InvalidOperationException)
+                {
+                    // Worker exited between lookup and StartTime inspection.
+                }
+                catch (System.ComponentModel.Win32Exception)
+                {
+                    // Worker exited or handle unavailable; RequireSafeFallback still enforces gate & journal safety.
+                }
+
+                if (sameLiveWorker)
+                {
+                    try
+                    {
+                        await worker.WaitForExitAsync(cancellationToken).WaitAsync(TimeSpan.FromSeconds(30), cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (InvalidOperationException)
+                    {
+                        // Worker exited before WaitForExitAsync attached.
+                    }
+                }
+            }
         }
         RequireSafeFallback(session);
         var selection = AppSettingsStore.Read();

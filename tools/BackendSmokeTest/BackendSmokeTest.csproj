@@ -9,8 +9,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>BackendSmokeTest</RootNamespace>
     <!-- 与产品同版本：官方后端客户端（已链接进本测试）按 AppVersion 校验后端版本。 -->
-    <Version>0.9603</Version>
-    <InformationalVersion>Alpha0.96-RC3</InformationalVersion>
+    <Version>0.9700</Version>
+    <InformationalVersion>Alpha0.97</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -125,6 +125,8 @@
     <Compile Include="..\..\src\DeltaNFD\Services\RuntimeDetectionPreference.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\RuntimeRepairGuidance.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\GpuSpoofPendingRecovery.cs" />
+    <Compile Include="..\..\src\DeltaNFD\Services\FsrMonitor.cs" />
+    <Compile Include="..\..\src\DeltaNFD\Services\GameGraphics.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\DashboardShaderHealth.cs" />
     <Compile Include="..\..\src\DeltaNFD\Services\PluginManagerService.cs" />
     <!--

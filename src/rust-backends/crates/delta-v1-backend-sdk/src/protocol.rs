@@ -13,6 +13,22 @@ pub const PROTOCOL_MAJOR: i32 = 1;
 pub const PROTOCOL_MINOR: i32 = 0;
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 pub const MAX_UI_TEXT_CHARS: usize = 4096;
+pub const MAX_STAGE_CHARS: usize = 128;
+
+/// Clamps outbound text to at most `max_utf16` UTF-16 code units (matching C# `string.Length`).
+pub fn clamp_ui_text(s: &str, max_utf16: usize) -> String {
+    let mut utf16_len = 0usize;
+    let mut end_byte = 0usize;
+    for (idx, ch) in s.char_indices() {
+        let ch_u16 = ch.len_utf16();
+        if utf16_len + ch_u16 > max_utf16 {
+            return s[..end_byte].to_string();
+        }
+        utf16_len += ch_u16;
+        end_byte = idx + ch.len_utf8();
+    }
+    s.to_string()
+}
 
 pub const STATE_IDLE: &str = "idle";
 pub const STATE_BUSY: &str = "busy";
@@ -265,13 +281,27 @@ impl BackendStatus {
 }
 
 /// Matches V1 `DeltaNFD.Services.OperationResult` camelCase wire format.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct OperationResult {
     pub success: bool,
     pub message: String,
     #[serde(default)]
     pub requires_reboot: bool,
+    #[serde(default)]
+    pub requires_logoff: bool,
+    #[serde(default)]
+    pub requires_display_confirm: bool,
+    #[serde(default)]
+    pub suggest_shader_maintenance: bool,
+    #[serde(default)]
+    pub is_partial: bool,
+    #[serde(default)]
+    pub is_skipped: bool,
+    #[serde(default)]
+    pub outcome_unknown: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diagnostics_directory: Option<String>,
 }
 
 impl OperationResult {
@@ -279,7 +309,7 @@ impl OperationResult {
         Self {
             success: true,
             message: message.into(),
-            requires_reboot: false,
+            ..Default::default()
         }
     }
 
@@ -288,6 +318,7 @@ impl OperationResult {
             success: true,
             message: message.into(),
             requires_reboot: true,
+            ..Default::default()
         }
     }
 
@@ -295,7 +326,31 @@ impl OperationResult {
         Self {
             success: false,
             message: message.into(),
-            requires_reboot: false,
+            ..Default::default()
+        }
+    }
+
+    pub fn unknown(message: impl Into<String>) -> Self {
+        Self {
+            success: false,
+            message: message.into(),
+            outcome_unknown: true,
+            ..Default::default()
+        }
+    }
+
+    pub fn into_backend_result(self, cmd: &str) -> BackendResult {
+        let data = serde_json::to_value(&self).ok();
+        if self.outcome_unknown {
+            BackendResult::partial(cmd, self.message, Vec::new(), data, true, true)
+        } else if self.is_partial {
+            BackendResult::partial(cmd, self.message, Vec::new(), data, false, false)
+        } else if self.success {
+            BackendResult::ok(cmd, self.message, data, false)
+        } else {
+            let mut r = BackendResult::failed(cmd, self.message);
+            r.data = data;
+            r
         }
     }
 }
@@ -346,7 +401,12 @@ pub fn encode_progress(
     request_id: Uuid,
     progress: &BackendProgress,
 ) -> ContractResult<Vec<u8>> {
-    let payload = serde_json::to_string(progress)
+    let safe = BackendProgress {
+        percent: progress.percent.map(|p| p.clamp(0, 100)),
+        message: clamp_ui_text(&progress.message, MAX_UI_TEXT_CHARS),
+        stage: clamp_ui_text(&progress.stage, MAX_STAGE_CHARS),
+    };
+    let payload = serde_json::to_string(&safe)
         .map_err(|e| ContractError(format!("progress 编码失败：{e}")))?;
     encode_envelope(
         BackendFrameType::Progress,
@@ -363,7 +423,24 @@ pub fn encode_result(
     request_id: Uuid,
     result: &BackendResult,
 ) -> ContractResult<Vec<u8>> {
-    let payload = serde_json::to_string(result)
+    let safe = BackendResult {
+        status: result.status.clone(),
+        code: result.code.clone(),
+        message: clamp_ui_text(&result.message, MAX_UI_TEXT_CHARS),
+        items: result
+            .items
+            .iter()
+            .map(|it| BackendResultItem {
+                id: it.id.clone(),
+                status: it.status.clone(),
+                message: clamp_ui_text(&it.message, MAX_UI_TEXT_CHARS),
+            })
+            .collect(),
+        pending_restore: result.pending_restore,
+        data: result.data.clone(),
+        requires_review: result.requires_review,
+    };
+    let payload = serde_json::to_string(&safe)
         .map_err(|e| ContractError(format!("result 编码失败：{e}")))?;
     encode_envelope(
         BackendFrameType::Result,

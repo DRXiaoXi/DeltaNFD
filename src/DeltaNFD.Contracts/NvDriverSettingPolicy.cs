@@ -9,6 +9,7 @@ public static class NvDriverSettingPolicy
     public const uint RebarV2Auto = 1;
     public const uint RebarMinimumDriver = 61656;
     public const uint RebarRecommendedDriver = 62101; // 项目建议，非 NVIDIA 兼容性保证。
+    public const uint AaTransparencyId = 0x10D48A85;
     public const uint AnisoLevelId = 0x101E61A9;
     public const uint AnisoModeId = 0x10D2BB16;
     public const uint MonitorRequestedId = 0x10A879AC;
@@ -116,8 +117,78 @@ public static class NvDriverSettingPolicy
                 result[primary] = (true, uint.MaxValue);
         }
         Pair(AnisoLevelId, AnisoModeId, _ => 1u);
-        Pair(MonitorRequestedId, MonitorEffectiveId, value => value);
+        // 监视器技术（0x10A879AC 请求态 + 0x10A879CF 有效态）：
+        // NVIDIA 控制面板 / Profile Inspector 常见只写有效态 0x10A879CF（如固定刷新率 0x4）而不写 0x10A879AC；
+        // 仅当两项均被覆盖且互相冲突，或仅写了请求态而有效态未同步生效时，才标记为联动不一致。
+        if (raw.TryGetValue(MonitorRequestedId, out var mp) && raw.TryGetValue(MonitorEffectiveId, out var mc))
+        {
+            if (mp.HasOverride && mc.HasOverride)
+                result[MonitorRequestedId] = mp.Value == mc.Value ? (true, mp.Value) : (true, uint.MaxValue);
+            else if (mc.HasOverride)
+                result[MonitorRequestedId] = (true, mc.Value);
+            else if (mp.HasOverride)
+                result[MonitorRequestedId] = mp.Value == mc.Value ? (true, mp.Value) : (true, uint.MaxValue);
+            else
+                result[MonitorRequestedId] = (false, mp.Value);
+        }
         // Keep both ReBAR raw flags, including unknown values, on their own rows.
         return result;
+    }
+
+    /// <summary>识别 NVIDIA 控制面板 / Profile Inspector 写入的兼容覆盖值，避免合法配置显示为空白未知项。</summary>
+    public static bool TryMatchCompatibleOverride(uint id, uint value, out uint? mappedOptionValue, out string label)
+    {
+        if (id == AaTransparencyId)
+        {
+            switch (value)
+            {
+                case 0x18:
+                    mappedOptionValue = 0x10;
+                    label = "2x 稀疏网格超采样（兼容值 0x18）";
+                    return true;
+                case 0x28:
+                    mappedOptionValue = 0x20;
+                    label = "4x 稀疏网格超采样（兼容值 0x28）";
+                    return true;
+                case 0x38:
+                    mappedOptionValue = 0x30;
+                    label = "8x 稀疏网格超采样（兼容值 0x38）";
+                    return true;
+                case 0x00:
+                    mappedOptionValue = null;
+                    label = "显式关闭（0x0）";
+                    return true;
+                case 0x01:
+                    mappedOptionValue = null;
+                    label = "Alpha 测试透明采样（0x1）";
+                    return true;
+                case 0x23:
+                    mappedOptionValue = null;
+                    label = "透明抗锯齿预设（0x23）";
+                    return true;
+                case 0x100:
+                    mappedOptionValue = null;
+                    label = "禁用透明抗锯齿（0x100）";
+                    return true;
+            }
+        }
+        else if (id == MonitorRequestedId)
+        {
+            switch (value)
+            {
+                case 1:
+                    mappedOptionValue = 4;
+                    label = "固定刷新率（兼容值：强制关闭 G-SYNC / 0x1）";
+                    return true;
+                case 2:
+                    mappedOptionValue = 4;
+                    label = "固定刷新率（兼容值：禁用 G-SYNC / 0x2）";
+                    return true;
+            }
+        }
+
+        mappedOptionValue = null;
+        label = "";
+        return false;
     }
 }

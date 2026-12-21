@@ -31,8 +31,10 @@ public sealed partial class LabPage
         GameRuleStatusText.Text = "正在查找三角洲主进程…";
         try
         {
-            _gameRuleTopology ??= await BackendProcmanService.Instance.GetTopologyAsync();
+            if (_gameRuleTopology is not { Groups.Count: > 0 })
+                _gameRuleTopology = await BackendProcmanService.Instance.GetTopologyAsync();
             if (_detachedFromWindow) return;
+            if (_gameRuleTopology is not { Groups.Count: > 0 }) _gameRuleTopology = null;
             CpuSelectionPanel.Build(GameRuleCpuGroupPanel, _gameRuleProcessorToggles, _gameRuleTopology, showDetectionNote: true);
             await LoadGameRulesAsync();
             if (_detachedFromWindow) return;
@@ -91,6 +93,11 @@ public sealed partial class LabPage
         var capability = ProcessRuleChoices.CapabilityAt(GameRuleCapabilityCombo.SelectedIndex);
         var rule = _gameRules.FirstOrDefault(r => r.Capability == capability
             && r.ExecutablePath.Equals(_gameRulePath, StringComparison.OrdinalIgnoreCase));
+        if (rule is null && string.Equals(capability, "cpuSet", StringComparison.OrdinalIgnoreCase))
+        {
+            rule = _gameRules.FirstOrDefault(r => r.Capability.Equals("affinity", StringComparison.OrdinalIgnoreCase)
+                && r.ExecutablePath.Equals(_gameRulePath, StringComparison.OrdinalIgnoreCase));
+        }
         GameRuleEnabledToggle.IsOn = rule?.Enabled ?? true;
         GameRuleAutoTakeoverCheck.IsChecked = rule?.AutoTakeover ?? false;
         RebuildGameRuleValues(rule?.Value);
@@ -104,6 +111,12 @@ public sealed partial class LabPage
         GameRuleMaskPanel.Visibility = mask ? Visibility.Visible : Visibility.Collapsed;
         if (mask)
         {
+            if (_gameRuleProcessorToggles.Count == 0 || _gameRuleTopology is not { Groups.Count: > 0 })
+            {
+                // 拓扑读取失败时不覆盖已保存的掩码值，避免清空现有规则。
+                GameRuleValueBox.Text = selectedValue ?? "";
+                return;
+            }
             CpuSelectionPanel.Select(_gameRuleProcessorToggles, selectedValue ?? "");
             GameRuleValueBox.Text = CpuSelectionPanel.ToRuleValue(_gameRuleProcessorToggles);
             return;
@@ -145,9 +158,14 @@ public sealed partial class LabPage
             edit.Click += (_, _) =>
             {
                 UseGameRulePath(rule.ExecutablePath);
-                var targetCap = rule.Capability.Equals("affinity", StringComparison.OrdinalIgnoreCase) ? "cpuSet" : rule.Capability;
+                var migrated = rule.Capability.Equals("affinity", StringComparison.OrdinalIgnoreCase);
+                var targetCap = migrated ? "cpuSet" : rule.Capability;
                 GameRuleCapabilityCombo.SelectedIndex = ProcessRuleChoices.IndexOf(targetCap);
-                LoadGameCapabilityRule();
+                GameRuleEnabledToggle.IsOn = rule.Enabled;
+                GameRuleAutoTakeoverCheck.IsChecked = rule.AutoTakeover;
+                RebuildGameRuleValues(rule.Value);
+                if (migrated)
+                    GameRuleNoteText.Text = "已载入旧硬亲和规则的核心选择，点击保存将迁移为 CPU 软锁核（CPU Sets）并清理旧硬亲和规则。";
             };
             Grid.SetColumn(edit, 1);
             line.Children.Add(edit);
@@ -186,6 +204,11 @@ public sealed partial class LabPage
 
     private void UseGameRuleCpus_Click(object sender, RoutedEventArgs e)
     {
+        if (_gameRuleProcessorToggles.Count == 0 || _gameRuleTopology is not { Groups.Count: > 0 })
+        {
+            GameRuleNoteText.Text = "处理器拓扑尚未读取，已保留当前掩码。";
+            return;
+        }
         GameRuleValueBox.Text = CpuSelectionPanel.ToRuleValue(_gameRuleProcessorToggles);
         if (GameRuleValueBox.Text.Length == 0) GameRuleNoteText.Text = "请至少选择一个逻辑 CPU。";
     }
@@ -218,9 +241,26 @@ public sealed partial class LabPage
         {
             var result = await BackendProcmanService.Instance.InvokeAsync(BackendCommands.ProcmanRulesSave,
                 new ProcmanRulesSaveArgs { Rule = rule });
-            GameRuleNoteText.Text = result.Status == BackendResultStatuses.Ok
-                ? "规则已保存" + (rule.Enabled ? "（帧格后台功能运行时应用）" : "（已停用）") + "。"
-                : "规则保存失败：" + result.Message;
+            string? legacyDeleteError = null;
+            if (result.Status == BackendResultStatuses.Ok && string.Equals(rule.Capability, "cpuSet", StringComparison.OrdinalIgnoreCase))
+            {
+                var legacy = _gameRules.FirstOrDefault(r => r.Capability.Equals("affinity", StringComparison.OrdinalIgnoreCase)
+                    && r.ExecutablePath.Equals(rule.ExecutablePath, StringComparison.OrdinalIgnoreCase));
+                if (legacy is not null)
+                {
+                    var deleteResult = await BackendProcmanService.Instance.InvokeAsync(BackendCommands.ProcmanRulesDelete,
+                        new ProcmanRulesDeleteArgs { ExecutablePath = legacy.ExecutablePath, Capability = legacy.Capability });
+                    if (deleteResult.Status != BackendResultStatuses.Ok)
+                    {
+                        legacyDeleteError = deleteResult.Message;
+                    }
+                }
+            }
+            GameRuleNoteText.Text = result.Status != BackendResultStatuses.Ok
+                ? "规则保存失败：" + result.Message
+                : legacyDeleteError is not null
+                    ? $"新规则已保存，但旧版硬锁核规则未能删除（{legacyDeleteError}），请手动删除旧规则。"
+                    : "规则已保存" + (rule.Enabled ? "（帧格后台功能运行时应用）" : "（已停用）") + "。";
             await LoadGameRulesAsync();
         }
         catch (Exception ex)

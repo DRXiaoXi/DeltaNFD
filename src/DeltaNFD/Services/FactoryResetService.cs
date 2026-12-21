@@ -41,7 +41,7 @@ internal sealed class FactoryResetService
                     var caller = new BackendCaller(BackendModules.Gpu);
                     try
                     {
-                        var response = await caller.InvokeReconcileAsync(BackendCommands.GpuRecover, new RecoverArgs { Scope = "all" }, null, default);
+                        var response = await caller.InvokeReconcileAsync(BackendCommands.GpuRecover, new RecoverArgs { Scope = "spoof" }, null, default);
                         var recovery = BackendResults.RequireData<RecoverOutcome>(response, "显卡型号恢复");
                         if (!recovery.Success || !recovery.Verified || recovery.VerifiedSnapshot is not { Complete: true, Module: BackendModules.Gpu })
                             throw new IOException("显卡原值恢复未确认：" + recovery.Message);

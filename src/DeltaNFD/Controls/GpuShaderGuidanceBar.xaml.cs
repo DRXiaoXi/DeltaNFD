@@ -29,6 +29,7 @@ public sealed partial class GpuShaderGuidanceBar : UserControl
     }
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        if (IsLoaded) return;
         _attached = false;
         GpuShaderGuidanceSession.Shared.Changed -= QueueRefresh;
         ServiceLocator.GameTarget.Changed -= OnTargetChanged;

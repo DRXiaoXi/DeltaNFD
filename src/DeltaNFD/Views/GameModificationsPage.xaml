@@ -36,7 +36,7 @@
                     <InfoBar x:Name="StatusBar" IsOpen="True" IsClosable="False" Severity="Informational" Title="正在读取游戏文件状态" AutomationProperties.LiveSetting="Polite"/>
                 </StackPanel>
 
-                <ui:DeskSectionPicker x:Name="GameModificationTasks" Labels="全屏显示|录制组件" AutomationProperties.Name="选择游戏配置任务"/>
+                <ui:DeskSectionPicker x:Name="GameModificationTasks" Labels="全屏显示|录制组件|Reflex 修复" AutomationProperties.Name="选择游戏配置任务"/>
                 <Grid>
                     <Grid x:Name="FullscreenWorkspace" ui:DeskSectionPicker.Index="0" ui:DeskSectionPicker.Owner="{Binding ElementName=GameModificationTasks}">
                         <Border x:Name="FsoCard" Style="{StaticResource CardBorderStyle}" Padding="16">
@@ -101,6 +101,20 @@
                                 </DataTemplate>
                             </ItemsControl.ItemTemplate>
                         </ItemsControl>
+                    </StackPanel>
+                    <StackPanel x:Name="GraphicsTools" Spacing="12" ui:DeskSectionPicker.Index="2" ui:DeskSectionPicker.Owner="{Binding ElementName=GameModificationTasks}">
+                        <Border Style="{StaticResource CardBorderStyle}" Padding="16">
+                            <StackPanel Spacing="10">
+                                <TextBlock Text="NVIDIA Reflex 冷启动修复" Style="{StaticResource H2Style}"/>
+                                <TextBlock Text="修复冷启动时两个开关不一致的问题。退出游戏后选择模式，确认前可查看当前值。撤销仅移除旧开关，保留所选模式。" TextWrapping="Wrap"/>
+                                <ui:DeskFlowPanel Spacing="8" RowSpacing="6">
+                                    <Button Content="低延迟" Tag="1" Click="Graphics_Click"/>
+                                    <Button Content="低延迟 + 增强" Tag="2" Click="Graphics_Click"/>
+                                    <Button Content="关闭 Reflex" Tag="0" Click="Graphics_Click"/>
+                                    <Button Content="撤销补键" Tag="-1" Click="Graphics_Click"/>
+                                </ui:DeskFlowPanel>
+                            </StackPanel>
+                        </Border>
                     </StackPanel>
                 </Grid>
             </StackPanel>

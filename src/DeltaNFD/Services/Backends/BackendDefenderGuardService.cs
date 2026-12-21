@@ -41,6 +41,7 @@ internal sealed class BackendDefenderGuardService : IDefenderGuardService
 
     public async Task<DefenderPostApplyResult> PostApplyAsync(bool batchNotStarted = false)
     {
+        using var cleanupScope = PlayBackendPolicy.FinishRestore(BackendModules.System);
         var result = await Invoke(BackendCommands.SystemDefenderPostApply, new DefenderPostApplyArgs(batchNotStarted));
         if (result is { Status: BackendResultStatuses.Partial, PendingRestore: true, Data: { } data })
         {

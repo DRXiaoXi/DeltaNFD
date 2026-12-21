@@ -113,7 +113,7 @@ public static class AgentCatalog
         var nullable = Nullable.GetUnderlyingType(original);
         var type = nullable ?? original;
         JsonObject result;
-        if (type.IsEnum) result = new() { ["type"] = "string", ["enum"] = new JsonArray(Enum.GetNames(type).Select(s => (JsonNode?)JsonValue.Create(s)).ToArray()) };
+        if (type.IsEnum) result = new() { ["type"] = "string", ["enum"] = new JsonArray(EnumNames(type).Select(s => (JsonNode?)JsonValue.Create(s)).ToArray()) };
         else if (type == typeof(string) || type == typeof(Guid) || type == typeof(DateTimeOffset)) result = new() { ["type"] = "string", ["maxLength"] = 8192 };
         else if (type == typeof(bool)) result = new() { ["type"] = "boolean" };
         else if (type.IsPrimitive || type == typeof(decimal)) result = new() { ["type"] = type == typeof(float) || type == typeof(double) || type == typeof(decimal) ? "number" : "integer" };
@@ -136,6 +136,41 @@ public static class AgentCatalog
         if (nullable is not null) return new() { ["anyOf"] = new JsonArray(result, new JsonObject { ["type"] = "null" }) };
         return result;
     }
+
+    private static string[] EnumNames(Type enumType) => enumType switch
+    {
+        _ when enumType == typeof(RuntimeFileUseScope) => Enum.GetNames<RuntimeFileUseScope>(),
+        _ when enumType == typeof(Vc14Baseline) => Enum.GetNames<Vc14Baseline>(),
+        _ when enumType == typeof(Vc14RepairMode) => Enum.GetNames<Vc14RepairMode>(),
+        _ when enumType == typeof(RuntimeGuardMode) => Enum.GetNames<RuntimeGuardMode>(),
+        _ when enumType == typeof(SystemTweak) => Enum.GetNames<SystemTweak>(),
+        _ when enumType == typeof(LowMemoryAction) => Enum.GetNames<LowMemoryAction>(),
+        _ when enumType == typeof(NvSettingKind) => Enum.GetNames<NvSettingKind>(),
+        _ when enumType == typeof(FrameCpuPriority) => Enum.GetNames<FrameCpuPriority>(),
+        _ when enumType == typeof(FrameIoPriority) => Enum.GetNames<FrameIoPriority>(),
+        _ when enumType == typeof(FrameMemoryPriority) => Enum.GetNames<FrameMemoryPriority>(),
+        _ when enumType == typeof(FrameGpuPriority) => Enum.GetNames<FrameGpuPriority>(),
+        _ when enumType == typeof(DefenderGuardDecision) => Enum.GetNames<DefenderGuardDecision>(),
+        _ when enumType == typeof(ClockEnvironmentAction) => Enum.GetNames<ClockEnvironmentAction>(),
+        _ when enumType == typeof(ClockValueAction) => Enum.GetNames<ClockValueAction>(),
+        _ when enumType == typeof(OptimalClockScanMode) => Enum.GetNames<OptimalClockScanMode>(),
+        _ when enumType == typeof(RtssLimiterMode) => Enum.GetNames<RtssLimiterMode>(),
+        _ when enumType == typeof(StartupItemScope) => Enum.GetNames<StartupItemScope>(),
+        _ when enumType == typeof(StartupItemAction) => Enum.GetNames<StartupItemAction>(),
+        _ when enumType == typeof(NvContainerTarget) => Enum.GetNames<NvContainerTarget>(),
+        _ when enumType == typeof(ManualAsdStage) => Enum.GetNames<ManualAsdStage>(),
+        _ when enumType == typeof(ShaderDriverState) => Enum.GetNames<ShaderDriverState>(),
+        _ when enumType == typeof(ShaderGpuDetectionState) => Enum.GetNames<ShaderGpuDetectionState>(),
+        _ when enumType == typeof(ShaderDiagLevel) => Enum.GetNames<ShaderDiagLevel>(),
+        _ when enumType == typeof(ShaderCacheLayout) => Enum.GetNames<ShaderCacheLayout>(),
+        _ when enumType == typeof(DeltaNFD.Services.TweakDb.BxState) => Enum.GetNames<DeltaNFD.Services.TweakDb.BxState>(),
+        _ when enumType == typeof(AdvancedRisk) => Enum.GetNames<AdvancedRisk>(),
+        _ when enumType == typeof(AdvancedCategory) => Enum.GetNames<AdvancedCategory>(),
+        _ when enumType == typeof(AceVirtStatus) => Enum.GetNames<AceVirtStatus>(),
+        _ when enumType == typeof(AceCoreCheckLevel) => Enum.GetNames<AceCoreCheckLevel>(),
+        _ when enumType == typeof(Vc14Severity) => Enum.GetNames<Vc14Severity>(),
+        _ => throw new NotSupportedException("MCP 参数枚举未在 AOT 映射表中登记：" + enumType.FullName),
+    };
 
     private static void ValidateShape(JsonElement schema, JsonElement value, string path)
     {

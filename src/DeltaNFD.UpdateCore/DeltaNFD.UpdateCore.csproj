@@ -1,9 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net8.0-windows</TargetFramework>
+    <IsAotCompatible>true</IsAotCompatible>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.9603</Version>
-    <InformationalVersion>Alpha0.96-RC3</InformationalVersion>
+    <Version>0.9700</Version>
+    <InformationalVersion>Alpha0.97</InformationalVersion>
   </PropertyGroup>
 </Project>

@@ -53,7 +53,7 @@ public static class PageMotion
     public static void SetStagger(DependencyObject d, bool value) => d.SetValue(StaggerProperty, value);
     public static bool GetStagger(DependencyObject d) => (bool)d.GetValue(StaggerProperty);
 
-    private static bool IsHome(Type? type) => type?.FullName == "DeltaNFD.Views.DashboardPage";
+    private static bool IsHome(Type? type) => type == typeof(Views.DashboardPage);
 
     private static void Changed(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {

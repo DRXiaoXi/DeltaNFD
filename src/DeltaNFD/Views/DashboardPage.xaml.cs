@@ -123,6 +123,7 @@ public sealed partial class DashboardPage : Page
 
     private void Page_Unloaded(object sender, RoutedEventArgs e)
     {
+        if (IsLoaded) return;
         if (_attached) DetachArtworkTone();
         _attached = false; _timerGeneration++;
         _manualRefreshPending = false;

@@ -137,11 +137,19 @@ public sealed partial class SystemOptimizePage : Page
 
     private async void Page_Loaded(object sender, RoutedEventArgs e)
     {
-        if (_load.Attached || !OwnsCurrentPage()) return;
-        OptimizationScan.Changed += OnInventoryChanged;
-        ViewModel.Bx.PropertyChanged += OnActivityChanged;
-        ViewModel.PropertyChanged += OnActivityChanged;
-        await _load.EnterAsync();
+        try
+        {
+            if (_load.Attached || !OwnsCurrentPage()) return;
+            OptimizationScan.Changed += OnInventoryChanged;
+            ViewModel.Bx.PropertyChanged += OnActivityChanged;
+            ViewModel.PropertyChanged += OnActivityChanged;
+            await _load.EnterAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("系统优化页加载异常", ex);
+            App.MainWindow?.ReportPageOperationResult("系统优化页加载未完成", ex.Message);
+        }
     }
 
     protected override void OnNavigatedFrom(Microsoft.UI.Xaml.Navigation.NavigationEventArgs e)
@@ -183,7 +191,15 @@ public sealed partial class SystemOptimizePage : Page
     }
     private async void ReloadInventory_Click(object sender, RoutedEventArgs e)
     {
-        if (_load.CanRetry && !WorkInProgress) await _load.ReadAsync(true);
+        try
+        {
+            if (_load.CanRetry && !WorkInProgress) await _load.ReadAsync(true);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("重新读取系统优化状态异常", ex);
+            ViewModel.Bx.StatusText = "重新检测失败：" + ex.Message;
+        }
     }
 
     private static string BuildGroupHeader(string groupName, int warningCount) =>
@@ -230,10 +246,18 @@ public sealed partial class SystemOptimizePage : Page
 
     private async void RestoreSecurityItem_Click(object sender, RoutedEventArgs e)
     {
-        if (!CanEditLoadedPage() || sender is not Button { DataContext: BxItemVm row } || !ViewModel.Bx.Items.Contains(row)
-            || !row.ShowSecurityRestore || !row.CanEdit) return;
-        await ViewModel.Bx.ToggleAsync(row, false);
-        ViewModel.Bx.StatusText = row.DisplayName + "：已准备恢复本项原值，请点击应用更改；其他条目不受此按钮影响。";
+        try
+        {
+            if (!CanEditLoadedPage() || sender is not Button { DataContext: BxItemVm row } || !ViewModel.Bx.Items.Contains(row)
+                || !row.ShowSecurityRestore || !row.CanEdit) return;
+            await ViewModel.Bx.ToggleAsync(row, false);
+            ViewModel.Bx.StatusText = row.DisplayName + "：已准备恢复本项原值，请点击应用更改；其他条目不受此按钮影响。";
+        }
+        catch (Exception ex)
+        {
+            Log.Error("准备恢复安全条目异常", ex);
+            ViewModel.Bx.StatusText = "恢复准备失败：" + ex.Message;
+        }
     }
 
     /// <summary>多档位条目：切换档位仅记录意图，应用由「应用更改」统一执行。</summary>
@@ -259,7 +283,15 @@ public sealed partial class SystemOptimizePage : Page
 
     private async void BxRefreshButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_load.Ready && !WorkInProgress) await _load.ReadAsync(true);
+        try
+        {
+            if (_load.Ready && !WorkInProgress) await _load.ReadAsync(true);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("刷新扩展优化库状态异常", ex);
+            ViewModel.Bx.StatusText = "刷新失败：" + ex.Message;
+        }
     }
 
     // ---------------- UP推荐：虚拟内存（页面文件）设置 ----------------
@@ -285,101 +317,125 @@ public sealed partial class SystemOptimizePage : Page
 
     private async void ApplyPagefileButton_Click(object sender, RoutedEventArgs e)
     {
-        var request = ViewModel.PreparePagefile();
-        if (request is null) return;
-
-        var confirm = new ContentDialog
+        try
         {
-            XamlRoot = XamlRoot,
-            Title = "设置虚拟内存？",
-            Content = $"将在 {request.Drive}: 创建固定大小页面文件：\n"
-                      + $"· 最小 {request.MinMb / 1024} GB / 最大 {request.MaxMb / 1024} GB（关闭系统自动管理）\n"
-                      + "· 重启电脑后生效\n"
-                      + "· 随时可点「恢复系统托管」交还给 Windows 自动管理\n\n"
-                      + "确定继续？",
-            PrimaryButtonText = "应用",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-        };
+            var request = ViewModel.PreparePagefile();
+            if (request is null || XamlRoot is null) return;
 
-        if (await confirm.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner) != ContentDialogResult.Primary)
-        {
-            return;
-        }
-
-        var result = await ViewModel.ApplyPagefileAsync(request);
-        if (result is { Success: false })
-        {
-            await new ContentDialog
+            var confirm = new ContentDialog
             {
                 XamlRoot = XamlRoot,
-                Title = "设置失败",
-                Content = result.Message,
-                CloseButtonText = "知道了",
-                DefaultButton = ContentDialogButton.Close,
-            }.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner);
+                Title = "设置虚拟内存？",
+                Content = $"将在 {request.Drive}: 创建固定大小页面文件：\n"
+                          + $"· 最小 {request.MinMb / 1024} GB / 最大 {request.MaxMb / 1024} GB（关闭系统自动管理）\n"
+                          + "· 重启电脑后生效\n"
+                          + "· 随时可点「恢复系统托管」交还给 Windows 自动管理\n\n"
+                          + "确定继续？",
+                PrimaryButtonText = "应用",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary,
+            };
+
+            if (await confirm.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner) != ContentDialogResult.Primary)
+            {
+                return;
+            }
+
+            var result = await ViewModel.ApplyPagefileAsync(request);
+            if (result is { Success: false } && XamlRoot is not null)
+            {
+                await new ContentDialog
+                {
+                    XamlRoot = XamlRoot,
+                    Title = "设置失败",
+                    Content = result.Message,
+                    CloseButtonText = "知道了",
+                    DefaultButton = ContentDialogButton.Close,
+                }.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("设置虚拟内存异常", ex);
+            App.MainWindow?.ReportPageOperationResult("设置虚拟内存未完成", ex.Message);
         }
     }
 
     private async void RestorePagefileButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!CanEditLoadedPage()) return;
-        var confirm = new ContentDialog
+        try
         {
-            XamlRoot = XamlRoot,
-            Title = "恢复系统托管？",
-            Content = "将先保存首次修改前的配置，再交还 Windows 自动管理所有驱动器的分页文件大小（重启电脑后生效）。\n\n确定继续？",
-            PrimaryButtonText = "恢复",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close,
-        };
-
-        if (await confirm.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner) != ContentDialogResult.Primary)
-        {
-            return;
-        }
-
-        var result = await ViewModel.RestorePagefileAutomaticAsync();
-        if (result is { Success: false })
-        {
-            await new ContentDialog
+            if (!CanEditLoadedPage() || XamlRoot is null) return;
+            var confirm = new ContentDialog
             {
                 XamlRoot = XamlRoot,
-                Title = "恢复失败",
-                Content = result.Message,
-                CloseButtonText = "知道了",
+                Title = "恢复系统托管？",
+                Content = "将先保存首次修改前的配置，再交还 Windows 自动管理所有驱动器的分页文件大小（重启电脑后生效）。\n\n确定继续？",
+                PrimaryButtonText = "恢复",
+                CloseButtonText = "取消",
                 DefaultButton = ContentDialogButton.Close,
-            }.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner);
+            };
+
+            if (await confirm.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner) != ContentDialogResult.Primary)
+            {
+                return;
+            }
+
+            var result = await ViewModel.RestorePagefileAutomaticAsync();
+            if (result is { Success: false } && XamlRoot is not null)
+            {
+                await new ContentDialog
+                {
+                    XamlRoot = XamlRoot,
+                    Title = "恢复失败",
+                    Content = result.Message,
+                    CloseButtonText = "知道了",
+                    DefaultButton = ContentDialogButton.Close,
+                }.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("恢复虚拟内存系统托管异常", ex);
+            App.MainWindow?.ReportPageOperationResult("恢复系统托管未完成", ex.Message);
         }
     }
 
     private async void RestoreOriginalPagefileButton_Click(object sender, RoutedEventArgs e)
     {
-        if (!CanEditLoadedPage()) return;
-        var confirm = new ContentDialog
+        try
         {
-            XamlRoot = XamlRoot,
-            Title = "恢复修改前的虚拟内存配置？",
-            Content = "将使用首次修改前的备份恢复页面文件配置，重启电脑后生效。",
-            PrimaryButtonText = "恢复",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close,
-        };
-        if (await confirm.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner) != ContentDialogResult.Primary)
-        {
-            return;
-        }
-
-        var result = await ViewModel.RestorePagefileOriginalAsync();
-        if (result is { Success: false })
-        {
-            await new ContentDialog
+            if (!CanEditLoadedPage() || XamlRoot is null) return;
+            var confirm = new ContentDialog
             {
                 XamlRoot = XamlRoot,
-                Title = "恢复失败",
-                Content = result.Message,
-                CloseButtonText = "知道了",
-            }.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner);
+                Title = "恢复修改前的虚拟内存配置？",
+                Content = "将使用首次修改前的备份恢复页面文件配置，重启电脑后生效。",
+                PrimaryButtonText = "恢复",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close,
+            };
+            if (await confirm.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner) != ContentDialogResult.Primary)
+            {
+                return;
+            }
+
+            var result = await ViewModel.RestorePagefileOriginalAsync();
+            if (result is { Success: false } && XamlRoot is not null)
+            {
+                await new ContentDialog
+                {
+                    XamlRoot = XamlRoot,
+                    Title = "恢复失败",
+                    Content = result.Message,
+                    CloseButtonText = "知道了",
+                }.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("恢复修改前虚拟内存配置异常", ex);
+            App.MainWindow?.ReportPageOperationResult("恢复虚拟内存配置未完成", ex.Message);
         }
     }
 

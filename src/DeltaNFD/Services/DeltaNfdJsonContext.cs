@@ -192,6 +192,7 @@ internal sealed partial class DeltaNfdDefaultJsonContext : JsonSerializerContext
 [JsonSerializable(typeof(McpFrameStatusPayload))]
 [JsonSerializable(typeof(McpReviewResultPayload))]
 [JsonSerializable(typeof(IReadOnlyList<NvSettingDef>))]
+[JsonSerializable(typeof(NvSettingDef[]))]
 [JsonSerializable(typeof(DefenderPostApplyArgs))]
 [JsonSerializable(typeof(RtssLocateArgs))]
 [JsonSerializable(typeof(SystemTweakArg))]

@@ -222,7 +222,11 @@ public sealed partial class PluginDeclarativeView : UserControl
             {
                 var button = new Button { Content = control.Label ?? control.OperationId };
                 var operationId = control.OperationId!;
-                button.Click += async (_, _) => await RunOperationAsync(operationId);
+                button.Click += async (_, _) =>
+                {
+                    try { await RunOperationAsync(operationId); }
+                    catch (Exception ex) { Log.Error("插件声明式操作异常", ex); StatusText.Text = "执行失败：" + ex.Message; }
+                };
                 return button;
             }
             case PluginControlType.Progress:
@@ -244,7 +248,12 @@ public sealed partial class PluginDeclarativeView : UserControl
 
         var values = new Dictionary<string, object?>(StringComparer.Ordinal);
         foreach (var (id, reader) in _valueReaders)
-            values[id] = reader();
+        {
+            var val = reader();
+            if (val is null && ui.FindControl(id) is { Type: PluginControlType.Select, DefaultSelect: null })
+                continue;
+            values[id] = val;
+        }
         if (!PluginUiParser.TryValidateValues(ui, values, out var validationError))
         {
             StatusText.Text = "输入无效：" + validationError;
@@ -281,7 +290,14 @@ public sealed partial class PluginDeclarativeView : UserControl
         if (_entry is null || _ui is null || _valueReaders.Count == 0 || (!_configurationWritable && !showSuccess)) return;
         if (!ServiceLocator.Plugins.Index.TryGet(_entry.Id, out var current, out _) || current is null ||
             current.Version != _entry.Version || current.PackageSha256 != _entry.PackageSha256) return;
-        var values = _valueReaders.ToDictionary(p => p.Key, p => p.Value(), StringComparer.Ordinal);
+        var values = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var (key, reader) in _valueReaders)
+        {
+            var val = reader();
+            if (val is null && _ui.FindControl(key) is { Type: PluginControlType.Select, DefaultSelect: null })
+                continue;
+            values[key] = val;
+        }
         var jsonValues = new System.Text.Json.Nodes.JsonObject();
         foreach (var (key, val) in values)
         {

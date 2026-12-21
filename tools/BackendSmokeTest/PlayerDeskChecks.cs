@@ -8,7 +8,7 @@ using DeltaNFD.ViewModels;
 internal static class PlayerDeskChecks
 {
     internal static readonly string[] LegacyTags = ["frame", "rtss", "lab", "clock", "nvsettings", "shader", "spoof", "gamemods", "runtime", "ace", "system", "process", "plugins"];
-    internal static readonly string[] BuiltInTags = [.. LegacyTags, "color-display"];
+    internal static readonly string[] BuiltInTags = [.. LegacyTags, "color-display", "fsr4", "deltagc"];
     private static int _count;
     private static void Check(bool ok, string reason) { if (!ok) throw new InvalidOperationException(reason); _count++; }
     internal static void Run()
@@ -49,7 +49,7 @@ internal static class PlayerDeskChecks
         }
         Check(Find("进图卡顿　ＰＳＯｃａｃｈｅ").SetEquals(["shader"]) && Find("限制游戏帧率 运行库").Count == 0,
             "mixed original aliases and task wording can be jointly searched, without crossing tool identities");
-        foreach (var (key, tags) in new[] { ("play", "frame rtss lab clock"), ("graphics", "color-display nvsettings shader spoof"), ("game", "gamemods runtime ace"), ("system", "system process plugins") })
+        foreach (var (key, tags) in new[] { ("play", "frame rtss lab clock"), ("graphics", "color-display nvsettings shader spoof"), ("game", "gamemods fsr4 deltagc runtime ace"), ("system", "system process plugins") })
         {
             var group = tools.Groups.Single(g => g.Key == key);
             Check(group.Entries.Select(e => e.Tag).ToHashSet().SetEquals(tags.Split(' ')), "correct destinations in scenario: " + key);
@@ -78,8 +78,8 @@ internal static class PlayerDeskChecks
     private static void RoutePolicy()
     {
         const string customWhy = "fixture custom target", readOnlyWhy = "fixture system read-only";
-        var locked = new HashSet<string>(["spoof", "shader", "ace", "runtime", "gamemods"]);
-        var deltaOnly = new HashSet<string>(["shader", "ace", "gamemods"]);
+        var locked = new HashSet<string>(["spoof", "shader", "ace", "runtime", "gamemods", "fsr4"]);
+        var deltaOnly = new HashSet<string>(["shader", "ace", "gamemods", "fsr4"]);
         string[] roots = ["dashboard", "playdesk", "toolsdesk", "historydesk", "helpdesk", "settings"];
         foreach (var tag in roots.Concat(BuiltInTags))
         {
@@ -89,6 +89,7 @@ internal static class PlayerDeskChecks
             {
                 var (allowed, why) = PlayerDeskRoutePolicy.Evaluate(tag, game, custom, runtime, clock, supported, false, customWhy, readOnlyWhy);
                 var expected = (!custom || !deltaOnly.Contains(tag)) && (game == false || !locked.Contains(tag))
+                    && !(game == true && tag is "deltagc" or "nvsettings")
                     && (tag != "runtime" || runtime) && (tag != "clock" || clock && supported);
                 Check(allowed == expected && (allowed || !string.IsNullOrWhiteSpace(why)), $"{tag}: allowed/disabled explanation at game={game}, custom={custom}, release={runtime}/{clock}, supported={supported}: {why}");
                 if (tag == "system" && game != false) Check(allowed && why == readOnlyWhy, "system remains readable and explains write restrictions");

@@ -15,8 +15,7 @@ public static class ServiceLocator
                 File.Exists(Path.Combine(AppDataPaths.Root, "frame_power_scheme_snapshot.json")))
                 reasons.Add("帧格电源设置待恢复");
             if (FrameLazy.IsValueCreated && FrameLazy.Value.FrameModeActive) reasons.Add("帧格模式");
-            if (CpuFrameStatusState.DualCcdSchedulingActive || CpuFrameStatusState.SingleCcdExcludeActive
-                || CpuFrameStatusState.DualCcdSchedulingActive || CpuFrameStatusState.SingleCcdExcludeActive) reasons.Add("CPU 调度");
+            if (CpuFrameStatusState.DualCcdSchedulingActive || CpuFrameStatusState.SingleCcdExcludeActive) reasons.Add("CPU 调度");
             return reasons;
         };
     }
@@ -31,6 +30,7 @@ public static class ServiceLocator
     private static readonly Lazy<IRuntimeGuardService> GuardLazy = new(() => new Backends.BackendRuntimeGuardService());
     private static readonly Lazy<IAceService> AceLazy = new(() => new Backends.BackendAceService());
     private static readonly Lazy<IShaderService> ShaderLazy = new(() => new Backends.BackendShaderService());
+    private static readonly Lazy<Backends.BackendManualAsdService> ManualAsdLazy = new(() => new Backends.BackendManualAsdService());
     private static readonly Lazy<IGameRecordingService> GameRecordingLazy = new(() => new Backends.BackendGameRecordingService());
     private static readonly Lazy<IAppControlService> AppControlLazy = new(() => new AppControlService());
     private static readonly Lazy<ICpuTopologyService> CpuLazy = new(() => new Backends.BackendCpuTopologyService());
@@ -105,6 +105,7 @@ public static class ServiceLocator
 
     /// <summary>着色器维护：N 卡驱动体检 + PSOCache 旧着色器清理。</summary>
     public static IShaderService Shader => Backends.PageBackendSessions.Service(ShaderLazy, () => new Backends.BackendShaderService(), "shader");
+    internal static Backends.BackendManualAsdService ManualAsd => Backends.PageBackendSessions.Service(ManualAsdLazy, () => new Backends.BackendManualAsdService(), "shader");
     public static IGameRecordingService GameRecording => Backends.PageBackendSessions.Service(GameRecordingLazy, () => new Backends.BackendGameRecordingService(), "gamemods");
 
     /// <summary>应用级控制：开机自启、关闭到托盘。</summary>

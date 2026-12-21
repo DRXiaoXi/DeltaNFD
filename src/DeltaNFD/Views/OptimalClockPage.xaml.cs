@@ -197,12 +197,17 @@ public sealed partial class OptimalClockPage : Page, INotifyPropertyChanged
     }
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        if (IsLoaded) return;
         _loaded = false; _statusTimer.Stop(); Backend.StatusUpdated -= OnStatusUpdated; _scanCancellation?.Cancel();
     }
     private async void OnStatusTick(object? sender, object e)
     {
-        if (!_loaded || !_statusTimer.IsEnabled || App.MainWindow?.IsUiPresented == false) return;
-        RaiseAll(); if (!_applying) await RefreshAsync();
+        try
+        {
+            if (!_loaded || !_statusTimer.IsEnabled || App.MainWindow?.IsUiPresented == false) return;
+            RaiseAll(); if (!_applying) await RefreshAsync();
+        }
+        catch (Exception ex) { Log.Warn("钟摆状态轮询异常：" + ex.Message); }
     }
     private void OnStatusUpdated(ProcmanStatusSnapshot snapshot) => DispatcherQueue?.TryEnqueue(RaiseAll);
     private async Task RefreshAsync()
@@ -217,13 +222,25 @@ public sealed partial class OptimalClockPage : Page, INotifyPropertyChanged
         catch (Exception ex) { _refreshError = ex.Message; }
         finally { RaiseAll(); _refreshing = false; }
     }
-    private async void Refresh_Click(object sender, RoutedEventArgs e) => await RefreshAsync();
+    private async void Refresh_Click(object sender, RoutedEventArgs e)
+    {
+        try { await RefreshAsync(); }
+        catch (Exception ex) { _refreshError = ex.Message; RaiseAll(); Log.Warn("刷新钟摆状态异常：" + ex.Message); }
+    }
     private async void Global_Toggled(object sender, RoutedEventArgs e)
     {
-        if (!_loaded || _refreshing || _applying || sender is not ToggleSwitch toggle || toggle.IsOn == GlobalIsOn) return;
-        await ConfigureGlobalAsync(toggle.IsOn);
+        try
+        {
+            if (!_loaded || _refreshing || _applying || sender is not ToggleSwitch toggle || toggle.IsOn == GlobalIsOn) return;
+            await ConfigureGlobalAsync(toggle.IsOn);
+        }
+        catch (Exception ex) { _operationText = "全局精度设置异常：" + ex.Message; RaiseAll(); Log.Error("全局精度开关异常", ex); }
     }
-    private async void RegisterGlobal_Click(object sender, RoutedEventArgs e) => await ConfigureGlobalAsync(true);
+    private async void RegisterGlobal_Click(object sender, RoutedEventArgs e)
+    {
+        try { await ConfigureGlobalAsync(true); }
+        catch (Exception ex) { _operationText = "全局精度登记异常：" + ex.Message; RaiseAll(); Log.Error("全局精度登记异常", ex); }
+    }
     private async Task ConfigureGlobalAsync(bool enabled)
     {
         if (!Editable) { RaiseAll(); return; }
@@ -232,10 +249,11 @@ public sealed partial class OptimalClockPage : Page, INotifyPropertyChanged
         {
             var selected = await PendulumGlobalInspection.ReadAsync();
             if (!selected.Readable) throw new InvalidOperationException(selected.Message);
+            if (XamlRoot is null) return;
             if (await new ContentDialog { XamlRoot = XamlRoot, Title = enabled ? "允许计时设置对其他程序生效？" : "关闭全局计时设置？",
                 Content = "将保存固定的系统全局计时器设置，并备份修改前的值。必须手动重启电脑后，系统设置才会生效。工具不会自动重启。"
                     + (enabled ? "\n重启前钟摆计划不能扫描或锁定。" : "\n关闭后钟摆计划停止扫描与锁定，帧格其他功能可继续使用。"),
-                PrimaryButtonText = "保存设置", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }.ShowAsync() != ContentDialogResult.Primary) return;
+                PrimaryButtonText = "保存设置", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary) return;
             if (PageBackendSessions.SystemWriteBlocker is { } blocked) throw new InvalidOperationException(blocked);
             var response = await _system.InvokeAsync(BackendCommands.SystemPendulumGlobalConfigure,
                 new PendulumGlobalArgs(enabled, selected.Fingerprint), null, CancellationToken.None);
@@ -253,15 +271,30 @@ public sealed partial class OptimalClockPage : Page, INotifyPropertyChanged
         OptimalClockScanMode.StableLatency => "算法2（更激进）",
         _ => "原算法1",
     };
-    private async void Scan_Click(object sender, RoutedEventArgs e) => await ScanAsync(false, burst: true);
-    private async void CompareScan_Click(object sender, RoutedEventArgs e) => await ScanAsync(false);
-    private async void QuickScan_Click(object sender, RoutedEventArgs e) => await ScanAsync(true);
-    private async void Compatibility_Click(object sender, RoutedEventArgs e) => await ScanAsync(true, true);
+    private async void Scan_Click(object sender, RoutedEventArgs e) => await SafeScanAsync(false, burst: true);
+    private async void CompareScan_Click(object sender, RoutedEventArgs e) => await SafeScanAsync(false);
+    private async void QuickScan_Click(object sender, RoutedEventArgs e) => await SafeScanAsync(true);
+    private async void Compatibility_Click(object sender, RoutedEventArgs e) => await SafeScanAsync(true, true);
+    private async Task SafeScanAsync(bool quick, bool compatibilityOnly = false, bool basicDpc = false, bool burst = false)
+    {
+        try { await ScanAsync(quick, compatibilityOnly, basicDpc, burst); }
+        catch (Exception ex) { _operationText = "钟摆计划扫描异常：" + ex.Message; RaiseAll(); Log.Error("钟摆扫描入口异常", ex); }
+    }
     private async void DriverGuide_Click(object sender, RoutedEventArgs e)
     {
-        await new ContentDialog { XamlRoot = XamlRoot, Title = "准备 Win10 钟摆驱动",
-            Content = "玩家自行准备原版DPC Latency Checker 1.4.0 EXE（306928字节）。工具仅记录并核验本地原件，不提供下载、嵌入或提取驱动。\n\n核验文件只记录路径。“仅检测”不保存设置；只有想让帧格使用基础 1 ms 时，才选“检测并保存”。帧格关闭或退出工具时会释放 DPC。原版自行加载其驱动并固定申请1ms。DPC已知有CVE-2025-51619蓝屏缺陷，有签名不代表反作弊兼容。系统阻止时不会关闭安全保护。\n\n先前研究插件或外部DPC应自行释放，本工具不会接管。释放未确认会保留专用记录；请关闭帧格后点“释放并核对DPC”。\n\n旧自研驱动、测试证书与TESTSIGNING不会被自动改动。恢复旧环境的方法见程序目录Docs/Pendulum/Win10-DPC.md。",
-            CloseButtonText = "知道了" }.ShowAsync();
+        try
+        {
+            if (XamlRoot is null) return;
+            await new ContentDialog { XamlRoot = XamlRoot, Title = "准备 Win10 钟摆驱动",
+                Content = "玩家自行准备原版DPC Latency Checker 1.4.0 EXE（306928字节）。工具仅记录并核验本地原件，不提供下载、嵌入或提取驱动。\n\n核验文件只记录路径。“仅检测”不保存设置；只有想让帧格使用基础 1 ms 时，才选“检测并保存”。帧格关闭或退出工具时会释放 DPC。原版自行加载其驱动并固定申请1ms。DPC已知有CVE-2025-51619蓝屏缺陷，有签名不代表反作弊兼容。系统阻止时不会关闭安全保护。\n\n先前研究插件或外部DPC应自行释放，本工具不会接管。释放未确认会保留专用记录；请关闭帧格后点“释放并核对DPC”。\n\n旧自研驱动、测试证书与TESTSIGNING不会被自动改动。恢复旧环境的方法见程序目录Docs/Pendulum/Win10-DPC.md。",
+                CloseButtonText = "知道了" }.ShowWithBackendRecoveryAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("显示 Win10 钟摆驱动说明异常", ex);
+            _operationText = "无法打开说明窗口：" + ex.Message;
+            RaiseAll();
+        }
     }
     private async void PrepareDriver_Click(object sender, RoutedEventArgs e)
     {
@@ -270,10 +303,10 @@ public sealed partial class OptimalClockPage : Page, INotifyPropertyChanged
         {
             if (App.MainWindow is null) return;
             var path = DeltaNFD.Native.FolderPickerDialog.PickExecutable(WinRT.Interop.WindowNative.GetWindowHandle(App.MainWindow), AppSettingsStore.Read().OptimalClockDpcExePath, "选择原版 DPC EXE");
-            if (path is null) return;
+            if (path is null || XamlRoot is null) return;
             if (await new ContentDialog { XamlRoot = XamlRoot, Title = "记录并使用自备 DPC？",
                 Content = "将核验所选原版1.4.0文件（306928字节），只保存路径，不复制或运行原件。\n\n之后检测/帧格会启动该程序，它会自行加载旧内核驱动并申请1ms。存在CVE-2025-51619蓝屏缺陷，反作弊兼容性未验收；文件有签名不等于安全保证。工具不修改证书、TESTSIGNING或启动保护。\n\n请仅在已接受这些限制的Win10环境使用，并先退出游戏。",
-                PrimaryButtonText = "同意并核验", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }.ShowAsync() != ContentDialogResult.Primary) return;
+                PrimaryButtonText = "同意并核验", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary) return;
             await ConfigureDpcAsync(path);
         }
         catch (Exception ex) { _operationText = "DPC 文件选择未完成：" + ex.Message; RaiseAll(); }
@@ -286,13 +319,21 @@ public sealed partial class OptimalClockPage : Page, INotifyPropertyChanged
         catch (Exception ex) { _operationText = "DPC 配置未完成：" + ex.Message; }
         finally { _applying = false; await RefreshAsync(); RaiseAll(); }
     }
-    private async void ClearDpc_Click(object sender, RoutedEventArgs e) { if (CanPrepareDriver) await ConfigureDpcAsync(""); }
+    private async void ClearDpc_Click(object sender, RoutedEventArgs e)
+    {
+        try { if (CanPrepareDriver) await ConfigureDpcAsync(""); }
+        catch (Exception ex) { _operationText = "清除 DPC 配置异常：" + ex.Message; RaiseAll(); Log.Error("清除 DPC 配置异常", ex); }
+    }
     private async void ReleaseDpc_Click(object sender, RoutedEventArgs e)
     {
-        if (!CanRefresh) return; _applying = true; RaiseAll();
-        try { _operationText = (await Backend.ReleaseClockAsync()).Message; }
-        catch (Exception ex) { _operationText = "DPC 释放核对未完成：" + ex.Message; }
-        finally { _applying = false; await RefreshAsync(); }
+        try
+        {
+            if (!CanRefresh) return; _applying = true; RaiseAll();
+            try { _operationText = (await Backend.ReleaseClockAsync()).Message; }
+            catch (Exception ex) { _operationText = "DPC 释放核对未完成：" + ex.Message; }
+            finally { _applying = false; await RefreshAsync(); }
+        }
+        catch (Exception ex) { _operationText = "DPC 释放异常：" + ex.Message; RaiseAll(); Log.Error("DPC 释放异常", ex); }
     }
     private async void DriverFolder_Click(object sender, RoutedEventArgs e)
     {
@@ -304,7 +345,7 @@ public sealed partial class OptimalClockPage : Page, INotifyPropertyChanged
         }
         catch (Exception ex) { _operationText = ex.Message; Raise(nameof(OperationText)); }
     }
-    private async void BasicDpcSave_Click(object sender, RoutedEventArgs e) => await ScanAsync(false, basicDpc: true);
+    private async void BasicDpcSave_Click(object sender, RoutedEventArgs e) => await SafeScanAsync(false, basicDpc: true);
     private void CancelScan_Click(object sender, RoutedEventArgs e) { _scanCancellation?.Cancel(); _operationText = "正在取消并释放临时请求，请稍候…"; RaiseAll(); }
     private async Task LoadSamplingCpusAsync()
     {
@@ -390,13 +431,17 @@ public sealed partial class OptimalClockPage : Page, INotifyPropertyChanged
         _applying = true; _scanCancellation = new(); RaiseAll();
         try
         {
-            if ((Experimental || !compatibilityOnly && !basicDpc) && await new ContentDialog { XamlRoot = XamlRoot, Title = Experimental ? "临时运行自备 DPC？有蓝屏风险" : burst ? "开始全范围扫描？" : "开始比较计时设置？",
-                Content = compatibilityOnly || basicDpc
-                    ? "将临时运行原版DPC并核对1ms，结束后正常关闭；不测量Sleep或施加CPU负载。" + (compatibilityOnly ? "本次只检测，不保存。" : "通过后保存基础1ms方式。")
-                    : (Experimental ? "将临时运行自备 DPC，反作弊兼容性未经验证。" : "") + "请关闭帧格并退出游戏。"
-                        + (burst ? $"将在 {samplingCpu?.Display} 上测量 51 档。前置检测会临时忽略可核验进程小于 0.5500 ms 的请求，结束后恢复。领先档位各复测两次，预计约 3～5 分钟。"
-                            : "测量会施加 CPU 负载，比较独立进程的唤醒表现；结束后释放，仅生成报告。"),
-                PrimaryButtonText = "开始检测", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }.ShowAsync() != ContentDialogResult.Primary) return;
+            if (Experimental || !compatibilityOnly && !basicDpc)
+            {
+                if (XamlRoot is null) return;
+                if (await new ContentDialog { XamlRoot = XamlRoot, Title = Experimental ? "临时运行自备 DPC？有蓝屏风险" : burst ? "开始全范围扫描？" : "开始比较计时设置？",
+                    Content = compatibilityOnly || basicDpc
+                        ? "将临时运行原版DPC并核对1ms，结束后正常关闭；不测量Sleep或施加CPU负载。" + (compatibilityOnly ? "本次只检测，不保存。" : "通过后保存基础1ms方式。")
+                        : (Experimental ? "将临时运行自备 DPC，反作弊兼容性未经验证。" : "") + "请关闭帧格并退出游戏。"
+                            + (burst ? $"将在 {samplingCpu?.Display} 上测量 51 档。前置检测会临时忽略可核验进程小于 0.5500 ms 的请求，结束后恢复。领先档位各复测两次，预计约 3～5 分钟。"
+                                : "测量会施加 CPU 负载，比较独立进程的唤醒表现；结束后释放，仅生成报告。"),
+                    PrimaryButtonText = "开始检测", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close }.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary) return;
+            }
             if (samplingCpu is not null) AppSettingsStore.UpdateRequired(s => s.OptimalClockSamplingMask = samplingCpu);
             var mode = AppSettingsStore.Read().OptimalClockPreferredScanMode;
             _operationText = burst ? "正在逐档测量独立进程的 Sleep(1)…"

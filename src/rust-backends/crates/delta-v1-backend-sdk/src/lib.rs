@@ -1,9 +1,12 @@
+pub mod emergency;
 pub mod host;
 pub mod json_strict;
 pub mod modules;
 pub mod paths;
 pub mod pipe;
 pub mod protocol;
+pub mod settings_lock;
+pub mod win_sec;
 
 pub use host::{
     current_exe_path_and_sha256, current_process_start_utc_ticks, run_backend_host,
@@ -16,7 +19,12 @@ pub use modules::{
     runtime_module_spec, system_module_spec, BackendModuleSpec, MODULE_ACE, MODULE_CPUFRAME,
     MODULE_GPU, MODULE_PROCMAN, MODULE_RUNTIME, MODULE_SYSTEM,
 };
-pub use paths::{app_data_root, configure_isolated_from_env};
+pub use emergency::{
+    current_emergency_decision, emergency_block_reason, EmergencyPolicy, EmergencyPolicyDecision,
+};
+pub use paths::{
+    app_data_root, configure_isolated_from_env, machine_data_root, set_host_data_directory,
+};
 pub use protocol::{
     encode_envelope, encode_frame_bytes, encode_pong, encode_progress, encode_ready,
     encode_result, encode_status, parse_cancel, parse_frame, parse_hello, parse_invoke,
@@ -24,6 +32,44 @@ pub use protocol::{
     BackendProgress, BackendReady, BackendResult, BackendResultItem, BackendStatus,
     OperationResult, MAX_FRAME_BYTES, PROTOCOL_MAJOR, PROTOCOL_MINOR, PROTOCOL_VERSION,
 };
+pub use settings_lock::{
+    acquire_settings_mutex, full_windows_path, read_settings_json_object, settings_mutex_name,
+    update_app_settings_json, update_settings_json_file, SettingsMutexGuard,
+};
+pub use win_sec::{
+    ensure_admin_only_directory, has_reparse_point_in_chain, read_pe_version_and_product,
+    read_pe_version_details, verify_authenticode_signer, verify_path_admin_protected,
+    PeVersionDetails,
+};
+
+pub fn strip_utf8_bom_bytes(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)
+}
+
+pub fn strip_utf8_bom_str(s: &str) -> &str {
+    s.trim_start_matches('\u{FEFF}')
+}
+
+pub fn atomic_replace_file(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        MoveFileExW, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH,
+    };
+    let src_w: Vec<u16> = src.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let dst_w: Vec<u16> = dst.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let ok = unsafe {
+        MoveFileExW(
+            src_w.as_ptr(),
+            dst_w.as_ptr(),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    };
+    if ok != 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -135,5 +181,27 @@ mod tests {
             l2,
             "commands=ace.clean,ace.core,ace.core.clean,ace.reconcile,ace.scan,ace.vircheck"
         );
+    }
+
+    #[test]
+    fn bom_helpers_strip_utf8_bom_only_at_start() {
+        assert_eq!(strip_utf8_bom_bytes(b"\xEF\xBB\xBF{\"k\":1}"), b"{\"k\":1}");
+        assert_eq!(strip_utf8_bom_bytes(b"{\"k\":1}"), b"{\"k\":1}");
+        assert_eq!(strip_utf8_bom_str("\u{FEFF}{\"k\":1}"), "{\"k\":1}");
+        assert_eq!(strip_utf8_bom_str("{\"k\":1}"), "{\"k\":1}");
+    }
+
+    #[test]
+    fn atomic_replace_file_replaces_existing_destination() {
+        let dir = std::env::temp_dir().join(format!("delta-sdk-mv-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.tmp");
+        let dst = dir.join("dst.json");
+        std::fs::write(&dst, b"old").unwrap();
+        std::fs::write(&src, b"new").unwrap();
+        atomic_replace_file(&src, &dst).unwrap();
+        assert!(!src.exists());
+        assert_eq!(std::fs::read(&dst).unwrap(), b"new");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

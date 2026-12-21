@@ -5,9 +5,10 @@ $script = Join-Path $root 'installer/DeploymentControl.ps1'
 $gate = Join-Path $PSScriptRoot 'Check-DeploymentScript.ps1'
 $fixture = Join-Path $root ('artifacts/deployment-encoding-' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($fixture)
+try {
 $data = [IO.File]::ReadAllBytes($script)
 & $gate -ScriptPath $script
-if ($LASTEXITCODE -ne 0) { throw 'Production script host check failed.' }
+if (-not $?) { throw 'Production script host check failed.' }
 Write-Output 'PASS: production script is parsed and initialized by actual Windows PowerShell 5.1.'
 $bad = Join-Path $fixture 'no-bom.ps1'
 [IO.File]::WriteAllBytes($bad, $data[3..($data.Length-1)])
@@ -28,4 +29,9 @@ try { & $gate -ScriptPath $broken } catch { $rejected = $true }
 if (-not $rejected) { throw 'Windows PowerShell syntax error was accepted.' }
 Write-Output 'PASS: Windows PowerShell 5.1 syntax errors cannot reach installer generation.'
 Write-Output 'Deployment encoding checks passed (4 cases). No setup/uninstall was executed.'
+} finally {
+    if (Test-Path -LiteralPath $fixture) {
+        Remove-Item -LiteralPath $fixture -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
 exit 0

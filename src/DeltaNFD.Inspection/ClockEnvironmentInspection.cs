@@ -181,7 +181,7 @@ public static class ClockEnvironmentInspection
         if (!values.Contains(@"ACPI\PNP0103", StringComparer.OrdinalIgnoreCase)) throw new IOException("HPET 硬件标识未通过交叉核对。");
         NativeOk(CM_Get_DevNode_Status(out var status, out var problem, node, 0));
         using var key = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + id) ?? throw new IOException("设备身份登记不可读。");
-        var identity = ClockEnvironmentPolicy.Hash(System.Text.Json.JsonSerializer.Serialize(new HpetDeviceIdentityFingerprint(id.ToUpperInvariant(), values.Select(v => v.ToUpperInvariant()).Order().ToArray(),
+        var identity = ClockEnvironmentPolicy.Hash(System.Text.Json.JsonSerializer.Serialize(new HpetDeviceIdentityFingerprint(id.ToUpperInvariant(), values.Select(v => v.ToUpperInvariant()).Order(StringComparer.Ordinal).ToArray(),
             key.GetValue("ClassGUID") as string ?? "", key.GetValue("Service") as string ?? "", key.GetValue("Driver") as string ?? ""), InspectionJsonContext.Default.HpetDeviceIdentityFingerprint));
         return new(id, identity, "高精度事件计时器", status, problem);
     }

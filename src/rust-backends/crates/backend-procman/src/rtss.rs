@@ -1,6 +1,10 @@
 use crate::capabilities::{enumerate_pids, try_identify};
 use crate::stores::{read_app_settings_json, settings_str};
-use delta_v1_backend_sdk::{app_data_root, BackendCommandContext, BackendResult, CancelToken};
+use delta_v1_backend_sdk::{
+    app_data_root, ensure_admin_only_directory, has_reparse_point_in_chain,
+    read_pe_version_and_product, verify_authenticode_signer, verify_path_admin_protected,
+    BackendCommandContext, BackendResult, CancelToken,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -34,6 +38,9 @@ const GAME_PROFILE_FILE: &str = "DeltaForceClient-Win64-Shipping.exe.cfg";
 const MAX_PROFILE_BYTES: usize = 256 * 1024;
 const PACKAGE_SHA256: &str = "9B084A8CB3E53EC1A673894D0B66E22B16C9FD8785636B020B2D422F3F2A820E";
 const PACKAGE_SIZE: u64 = 17_998_383;
+const EXECUTABLE_SHA256: &str = "04F4704CED86A68B650BF87156C02E69160E6C049B576661250250BEEABAA5EF";
+const EXECUTABLE_SIZE: u64 = 18_078_504;
+const RTSS_PUBLISHER: &str = "MICRO-STAR INTERNATIONAL CO., LTD.";
 const PACKAGE_URL: &str =
     "https://ftp.nluug.nl/pub/games/PC/guru3d/afterburner/%5BGuru3D%5D-RTSSSetup737Build28314.zip";
 
@@ -101,36 +108,6 @@ extern "system" {
         startup_info: *const StartupInfoW,
         process_information: *mut ProcessInformation,
     ) -> i32;
-}
-
-#[link(name = "wintrust")]
-extern "system" {
-    fn WinVerifyTrust(hwnd: isize, action_id: *const [u8; 16], data: *mut WinTrustData) -> i32;
-}
-
-#[repr(C)]
-struct WinTrustFileInfo {
-    cb_struct: u32,
-    pcwsz_file_path: *const u16,
-    h_file: HANDLE,
-    pg_known_subject: *const c_void,
-}
-
-#[repr(C)]
-struct WinTrustData {
-    cb_struct: u32,
-    p_policy_callback_data: *const c_void,
-    p_sip_client_data: *const c_void,
-    dw_ui_choice: u32,
-    fdw_revocation_checks: u32,
-    dw_union_choice: u32,
-    p_file: *const WinTrustFileInfo,
-    dw_state_action: u32,
-    h_wvt_state_data: isize,
-    pwsz_url_reference: *const u16,
-    dw_prov_flags: u32,
-    dw_ui_context: u32,
-    p_signature_settings: *const c_void,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -244,16 +221,17 @@ fn has_original_backup() -> bool {
     has_original_backup_in(&app_data_root())
 }
 
-fn is_offline_mode_blocking() -> bool {
-    let path = app_data_root().join("offline-mode.json");
-    if !path.exists() {
-        return false;
-    }
-    let Ok(bytes) = std::fs::read(&path) else {
-        return true;
+fn is_offline_mode_blocking_in(root: &Path) -> bool {
+    let path = root.join("offline-mode.json");
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        Err(_) => return true, // fail-closed if unreadable
     };
-    let Ok(val) = serde_json::from_slice::<Value>(&bytes) else {
-        return true;
+    let Ok(val) =
+        serde_json::from_slice::<Value>(delta_v1_backend_sdk::strip_utf8_bom_bytes(&bytes))
+    else {
+        return true; // fail-closed if corrupt
     };
     let Some(obj) = val.as_object() else {
         return true;
@@ -264,14 +242,48 @@ fn is_offline_mode_blocking() -> bool {
             .and_then(Value::as_bool)
             .unwrap_or(false)
     };
-    if flag("OfflineModeEnabled", "offlineModeEnabled")
-        || flag("BlocksNormalAutomation", "blocksNormalAutomation")
-        || flag("PendingRestore", "pendingRestore")
-        || flag("Transitioning", "transitioning")
-    {
-        return true;
-    }
-    false
+    let enabled = flag("OfflineModeEnabled", "offlineModeEnabled");
+    let cancel_req = flag("CancelRequested", "cancelRequested");
+    let explicit_blocks = flag("BlocksNormalAutomation", "blocksNormalAutomation");
+    let has_saved_prefs = obj
+        .get("SavedPreferences")
+        .or_else(|| obj.get("savedPreferences"))
+        .is_some_and(|v| !v.is_null());
+    let has_changes = obj
+        .get("CpuSetChanges")
+        .or_else(|| obj.get("cpuSetChanges"))
+        .and_then(Value::as_array)
+        .is_some_and(|a| !a.is_empty());
+    let has_helper_pid = obj
+        .get("HelperProcessId")
+        .or_else(|| obj.get("helperProcessId"))
+        .is_some_and(|v| !v.is_null());
+    let status = obj
+        .get("Status")
+        .or_else(|| obj.get("status"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let status_blocks = match status {
+        "" => true,
+        s if s.eq_ignore_ascii_case("Off")
+            || s.eq_ignore_ascii_case("Ready")
+            || s.eq_ignore_ascii_case("Kept") =>
+        {
+            false
+        }
+        _ => true, // Preparing, WaitingForGame, Applying, RestorePending, Failed, or unknown
+    };
+    enabled
+        || cancel_req
+        || explicit_blocks
+        || has_saved_prefs
+        || has_changes
+        || has_helper_pid
+        || status_blocks
+}
+
+pub(crate) fn is_offline_mode_blocking() -> bool {
+    is_offline_mode_blocking_in(&app_data_root())
 }
 
 fn is_deployment_mutex_present() -> bool {
@@ -348,14 +360,13 @@ fn find_rtss_server(dir: &Path) -> Result<Option<RtssServerIdentity>, String> {
 }
 
 fn start_rtss_minimized(dir: &Path) -> Result<(), String> {
+    verify_path_admin_protected(dir)
+        .map_err(|e| format!("RTSS 目录未受管理员保护，已拒绝高权限启动：{e}"))?;
     let exe = dir.join("RTSS.exe");
     let dll = dir.join("RTSSHooks64.dll");
-    if !exe.is_file() || !verify_authenticode(&exe) {
-        return Err("RTSS 主程序不存在或数字签名未通过核验。".to_string());
-    }
-    if !dll.is_file() || !verify_authenticode(&dll) {
-        return Err("RTSS SDK 库签名未通过核验，已拒绝启动。".to_string());
-    }
+    verify_rtss_main_exe(&exe)?;
+    verify_msi_authenticode(&dll)
+        .map_err(|e| format!("RTSS SDK 库签名未通过核验，已拒绝启动：{e}"))?;
     if find_rtss_server(dir)?.is_some() {
         return Err("RTSS 进程状态已变化，已跳过重复启动，请刷新。".to_string());
     }
@@ -507,42 +518,160 @@ pub fn is_elevated() -> bool {
     ok != 0 && elev.TokenIsElevated != 0
 }
 
-fn verify_authenticode(path: &Path) -> bool {
-    let wide = to_wide(&path.to_string_lossy());
-    let file_info = WinTrustFileInfo {
-        cb_struct: std::mem::size_of::<WinTrustFileInfo>() as u32,
-        pcwsz_file_path: wide.as_ptr(),
-        h_file: std::ptr::null_mut(),
-        pg_known_subject: std::ptr::null(),
+fn verify_msi_authenticode(path: &Path) -> Result<(), String> {
+    if has_reparse_point_in_chain(path) {
+        return Err("路径包含符号链接或目录联接。".to_string());
+    }
+    let signer = verify_authenticode_signer(path)?;
+    if !signer.trim().eq_ignore_ascii_case(RTSS_PUBLISHER) {
+        return Err(format!(
+            "签名发布者不匹配（期望 {RTSS_PUBLISHER}，实际 {signer}）。"
+        ));
+    }
+    Ok(())
+}
+
+fn verify_rtss_main_exe(exe: &Path) -> Result<String, String> {
+    verify_msi_authenticode(exe)?;
+    let (ver, product) = read_pe_version_and_product(exe)?;
+    if !product.eq_ignore_ascii_case("RTSS") {
+        return Err(format!("文件 ProductName 不匹配（实际：{product}）。"));
+    }
+    if (ver.0, ver.1, ver.2) < (7, 3, 5) {
+        return Err(format!(
+            "RTSS 版本过低（{}.{}.{}.{}，要求 ≥ 7.3.5）。",
+            ver.0, ver.1, ver.2, ver.3
+        ));
+    }
+    Ok(format!("{}.{}.{}.{}", ver.0, ver.1, ver.2, ver.3))
+}
+
+fn read_hklm_multi_sz(subkey: &str, value_name: &str) -> Result<Option<Vec<String>>, String> {
+    let sub_w = to_wide(subkey);
+    let val_w = to_wide(value_name);
+    let mut hkey: HKEY = std::ptr::null_mut();
+    let st = unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            sub_w.as_ptr(),
+            0,
+            KEY_READ | KEY_WOW64_64KEY,
+            &mut hkey,
+        )
     };
-    // WINTRUST_ACTION_GENERIC_VERIFY_V2: {00AAC56B-CD44-11D0-8CC2-00C04FC295EE}
-    let action: [u8; 16] = [
-        0x6B, 0xC5, 0xAA, 0x00, 0x44, 0xCD, 0xD0, 0x11, 0x8C, 0xC2, 0x00, 0xC0, 0x4F, 0xC2, 0x95,
-        0xEE,
-    ];
-    let mut data = WinTrustData {
-        cb_struct: std::mem::size_of::<WinTrustData>() as u32,
-        p_policy_callback_data: std::ptr::null(),
-        p_sip_client_data: std::ptr::null(),
-        dw_ui_choice: 2, // WTD_UI_NONE
-        fdw_revocation_checks: 0,
-        dw_union_choice: 1, // WTD_CHOICE_FILE
-        p_file: &file_info,
-        dw_state_action: 1, // WTD_STATEACTION_VERIFY
-        h_wvt_state_data: 0,
-        pwsz_url_reference: std::ptr::null(),
-        dw_prov_flags: 0x1000, // WTD_CACHE_ONLY_URL_RETRIEVAL
-        dw_ui_context: 0,
-        p_signature_settings: std::ptr::null(),
+    if st != ERROR_SUCCESS {
+        return Err(format!("无法读取注册表键（Win32 {st}）"));
+    }
+    let mut kind = 0u32;
+    let mut size = 0u32;
+    let r = unsafe {
+        RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            std::ptr::null_mut(),
+            &mut size,
+        )
     };
-    let status = unsafe { WinVerifyTrust(-1, &action, &mut data) };
-    if data.h_wvt_state_data != 0 {
-        data.dw_state_action = 2; // WTD_STATEACTION_CLOSE
-        unsafe {
-            WinVerifyTrust(-1, &action, &mut data);
+    if r == 2 {
+        unsafe { RegCloseKey(hkey) };
+        return Ok(None);
+    }
+    if r != ERROR_SUCCESS {
+        unsafe { RegCloseKey(hkey) };
+        return Err(format!("读取待重启文件操作失败（Win32 {r}）"));
+    }
+    if kind != 7 {
+        unsafe { RegCloseKey(hkey) };
+        return Err("Windows 的待重启文件操作格式无法识别。".to_string());
+    }
+    if size == 0 {
+        unsafe { RegCloseKey(hkey) };
+        return Ok(Some(Vec::new()));
+    }
+    let mut buf = vec![0u8; size as usize];
+    let r2 = unsafe {
+        RegQueryValueExW(
+            hkey,
+            val_w.as_ptr(),
+            std::ptr::null_mut(),
+            &mut kind,
+            buf.as_mut_ptr(),
+            &mut size,
+        )
+    };
+    unsafe { RegCloseKey(hkey) };
+    if r2 != ERROR_SUCCESS {
+        return Err(format!("读取待重启文件操作内容失败（Win32 {r2}）"));
+    }
+    let u16s: Vec<u16> = buf[..(size as usize).min(buf.len())]
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let out: Vec<String> = u16s
+        .split(|&c| c == 0)
+        .filter(|s| !s.is_empty())
+        .map(String::from_utf16_lossy)
+        .collect();
+    Ok(Some(out))
+}
+
+fn is_rtss_installer_running() -> bool {
+    for pid in enumerate_pids() {
+        if let Some(id) = try_identify(pid) {
+            let fname = Path::new(&id.executable_path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            if fname.eq_ignore_ascii_case("RTSSSetup737.exe")
+                || fname.eq_ignore_ascii_case("RTSSSetup.exe")
+            {
+                return true;
+            }
         }
     }
-    status == 0
+    false
+}
+
+fn has_pending_rtss_file_rename() -> Result<bool, String> {
+    let mut dirs: Vec<String> = Vec::new();
+    for env_key in ["ProgramFiles(x86)", "ProgramFiles"] {
+        if let Ok(pf) = std::env::var(env_key) {
+            dirs.push(
+                PathBuf::from(pf)
+                    .join("RivaTuner Statistics Server")
+                    .to_string_lossy()
+                    .to_ascii_lowercase(),
+            );
+        }
+    }
+    for name in ["PendingFileRenameOperations", "PendingFileRenameOperations2"] {
+        if let Some(entries) = read_hklm_multi_sz(
+            r"SYSTEM\CurrentControlSet\Control\Session Manager",
+            name,
+        )? {
+            for entry in entries {
+                let mut p = entry.as_str();
+                if let Some(rest) = p.strip_prefix("*1") {
+                    p = rest;
+                } else {
+                    p = p.trim_start_matches('!');
+                }
+                if let Some(rest) = p.strip_prefix(r"\??\") {
+                    p = rest;
+                }
+                let low = p.to_ascii_lowercase();
+                if dirs
+                    .iter()
+                    .any(|d| low == *d || low.starts_with(&format!("{d}\\")))
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn read_hklm_string(subkey: &str, value_name: &str, wow64_flag: u32) -> Option<String> {
@@ -758,23 +887,54 @@ fn parse_profile_bytes(bytes: &[u8]) -> Result<ParsedProfile, String> {
     })
 }
 
-fn update_profile_bytes(bytes: &[u8], fps: i32, mode: Option<i32>) -> Result<Vec<u8>, String> {
-    let is_utf16le = bytes.starts_with(&[0xFF, 0xFE]);
-    let is_utf8bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
-    let text = if is_utf16le {
-        let u16s: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .collect();
-        String::from_utf16_lossy(&u16s)
-    } else if is_utf8bom {
-        String::from_utf8_lossy(&bytes[3..]).into_owned()
+fn split_bytes_lines(body: &[u8]) -> (Vec<(Vec<u8>, &'static [u8])>, &'static [u8]) {
+    let default_eol: &'static [u8] = if body.windows(2).any(|w| w == b"\r\n") {
+        b"\r\n"
     } else {
-        bytes.iter().map(|&b| b as char).collect()
+        b"\n"
     };
+    let mut out = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < body.len() {
+        if body[i] == b'\r' && i + 1 < body.len() && body[i + 1] == b'\n' {
+            out.push((body[start..i].to_vec(), b"\r\n".as_slice()));
+            i += 2;
+            start = i;
+        } else if body[i] == b'\n' {
+            out.push((body[start..i].to_vec(), b"\n".as_slice()));
+            i += 1;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < body.len() || out.is_empty() {
+        out.push((body[start..].to_vec(), b"".as_slice()));
+    }
+    (out, default_eol)
+}
 
-    let nl = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut lines: Vec<String> = text.split(nl).map(String::from).collect();
+fn trim_ascii_bytes(mut s: &[u8]) -> &[u8] {
+    while let Some(&b) = s.first() {
+        if matches!(b, b' ' | b'\t' | b'\r') {
+            s = &s[1..];
+        } else {
+            break;
+        }
+    }
+    while let Some(&b) = s.last() {
+        if matches!(b, b' ' | b'\t' | b'\r') {
+            s = &s[..s.len() - 1];
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+fn rewrite_ascii_ini_bytes(body: &[u8], fps: i32, mode: Option<i32>) -> Vec<u8> {
+    let (mut lines, default_eol) = split_bytes_lines(body);
     let mut in_framerate = false;
     let mut has_section = false;
     let mut sec_end = lines.len();
@@ -784,14 +944,13 @@ fn update_profile_bytes(bytes: &[u8], fps: i32, mode: Option<i32>) -> Result<Vec
     let mut set_sync = false;
 
     for idx in 0..lines.len() {
-        let trimmed = lines[idx].trim().to_string();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
+        let trimmed = trim_ascii_bytes(&lines[idx].0);
+        if trimmed.starts_with(b"[") && trimmed.ends_with(b"]") {
             if in_framerate {
                 sec_end = idx;
             }
-            in_framerate = trimmed[1..trimmed.len() - 1]
-                .trim()
-                .eq_ignore_ascii_case("Framerate");
+            let inner = trim_ascii_bytes(&trimmed[1..trimmed.len() - 1]);
+            in_framerate = inner.eq_ignore_ascii_case(b"Framerate");
             if in_framerate {
                 has_section = true;
             }
@@ -800,69 +959,264 @@ fn update_profile_bytes(bytes: &[u8], fps: i32, mode: Option<i32>) -> Result<Vec
         if !in_framerate {
             continue;
         }
-        if let Some(eq) = lines[idx].find('=') {
-            let key = lines[idx][..eq].trim().to_ascii_lowercase();
-            let prefix = &lines[idx][..=eq];
-            match key.as_str() {
-                "limit" => {
-                    lines[idx] = format!("{prefix}{fps}");
-                    set_limit = true;
-                }
-                "limitdenominator" => {
-                    lines[idx] = format!("{prefix}1");
-                    set_denom = true;
-                }
-                "limittime" => {
-                    lines[idx] = format!("{prefix}0");
-                    set_time = true;
-                }
-                "synclimiter" => {
-                    if let Some(m) = mode {
-                        lines[idx] = format!("{prefix}{m}");
-                        set_sync = true;
-                    }
-                }
-                _ => {}
+        if let Some(eq) = lines[idx].0.iter().position(|&b| b == b'=') {
+            let key = trim_ascii_bytes(&lines[idx].0[..eq]);
+            let replacement: Option<String> = if key.eq_ignore_ascii_case(b"limit") {
+                set_limit = true;
+                Some(fps.to_string())
+            } else if key.eq_ignore_ascii_case(b"limitdenominator") {
+                set_denom = true;
+                Some("1".to_string())
+            } else if key.eq_ignore_ascii_case(b"limittime") {
+                set_time = true;
+                Some("0".to_string())
+            } else if key.eq_ignore_ascii_case(b"synclimiter") {
+                mode.map(|m| {
+                    set_sync = true;
+                    m.to_string()
+                })
+            } else {
+                None
+            };
+            if let Some(val_str) = replacement {
+                let mut rebuilt = lines[idx].0[..=eq].to_vec();
+                rebuilt.extend_from_slice(val_str.as_bytes());
+                lines[idx].0 = rebuilt;
             }
         }
     }
 
-    let mut additions = Vec::new();
+    let mut additions: Vec<Vec<u8>> = Vec::new();
     if !has_section {
-        additions.push("[Framerate]".to_string());
+        additions.push(b"[Framerate]".to_vec());
     }
     if !set_limit {
-        additions.push(format!("Limit={fps}"));
+        additions.push(format!("Limit={fps}").into_bytes());
     }
     if !set_denom {
-        additions.push("LimitDenominator=1".to_string());
+        additions.push(b"LimitDenominator=1".to_vec());
     }
     if !set_time {
-        additions.push("LimitTime=0".to_string());
+        additions.push(b"LimitTime=0".to_vec());
     }
     if let Some(m) = mode {
         if !set_sync {
-            additions.push(format!("SyncLimiter={m}"));
+            additions.push(format!("SyncLimiter={m}").into_bytes());
         }
     }
-    for (offset, add) in additions.into_iter().enumerate() {
-        lines.insert(sec_end + offset, add);
+    if !additions.is_empty() {
+        // Ensure a trailing newline exists before appending at EOF when last line had no EOL.
+        if sec_end == lines.len() && !lines.is_empty() {
+            let last = lines.len() - 1;
+            if lines[last].0.is_empty() && lines[last].1.is_empty() {
+                // Insert before trailing empty EOF sentinel so we keep final newline clean.
+                sec_end = last;
+            } else if lines[last].1.is_empty() {
+                lines[last].1 = default_eol;
+            }
+        }
+        for (offset, add) in additions.into_iter().enumerate() {
+            lines.insert(sec_end + offset, (add, default_eol));
+        }
     }
 
-    let joined = lines.join(nl);
-    let mut out = Vec::new();
-    if is_utf16le {
+    let mut out = Vec::with_capacity(body.len() + 64);
+    for (content, eol) in lines {
+        out.extend_from_slice(&content);
+        out.extend_from_slice(eol);
+    }
+    out
+}
+
+fn rewrite_utf16_ini(units: &[u16], fps: i32, mode: Option<i32>) -> Vec<u16> {
+    const CR: u16 = b'\r' as u16;
+    const LF: u16 = b'\n' as u16;
+    let crlf: &[u16] = &[CR, LF];
+    let lf: &[u16] = &[LF];
+    let empty: &[u16] = &[];
+    let default_eol: &[u16] = if units.windows(2).any(|w| w == crlf) {
+        crlf
+    } else {
+        lf
+    };
+
+    let mut lines: Vec<(Vec<u16>, &'static [u16])> = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while i < units.len() {
+        if units[i] == CR && i + 1 < units.len() && units[i + 1] == LF {
+            lines.push((units[start..i].to_vec(), &[CR, LF]));
+            i += 2;
+            start = i;
+        } else if units[i] == LF {
+            lines.push((units[start..i].to_vec(), &[LF]));
+            i += 1;
+            start = i;
+        } else {
+            i += 1;
+        }
+    }
+    if start < units.len() || lines.is_empty() {
+        lines.push((units[start..].to_vec(), empty));
+    }
+
+    fn trim_u16(mut s: &[u16]) -> &[u16] {
+        const CR: u16 = b'\r' as u16;
+        while let Some(&u) = s.first() {
+            if u == b' ' as u16 || u == b'\t' as u16 || u == CR {
+                s = &s[1..];
+            } else {
+                break;
+            }
+        }
+        while let Some(&u) = s.last() {
+            if u == b' ' as u16 || u == b'\t' as u16 || u == CR {
+                s = &s[..s.len() - 1];
+            } else {
+                break;
+            }
+        }
+        s
+    }
+    let eq_ascii_u16 = |s: &[u16], target: &[u8]| -> bool {
+        s.len() == target.len()
+            && s.iter()
+                .zip(target.iter())
+                .all(|(&u, &b)| u <= 0x7F && (u as u8).eq_ignore_ascii_case(&b))
+    };
+
+    let mut in_framerate = false;
+    let mut has_section = false;
+    let mut sec_end = lines.len();
+    let mut set_limit = false;
+    let mut set_denom = false;
+    let mut set_time = false;
+    let mut set_sync = false;
+
+    for idx in 0..lines.len() {
+        let trimmed = trim_u16(&lines[idx].0);
+        if trimmed.first() == Some(&(b'[' as u16)) && trimmed.last() == Some(&(b']' as u16)) && trimmed.len() >= 2 {
+            if in_framerate {
+                sec_end = idx;
+            }
+            let inner = trim_u16(&trimmed[1..trimmed.len() - 1]);
+            in_framerate = eq_ascii_u16(inner, b"Framerate");
+            if in_framerate {
+                has_section = true;
+            }
+            continue;
+        }
+        if !in_framerate {
+            continue;
+        }
+        if let Some(eq) = lines[idx].0.iter().position(|&u| u == b'=' as u16) {
+            let key = trim_u16(&lines[idx].0[..eq]);
+            let replacement: Option<String> = if eq_ascii_u16(key, b"limit") {
+                set_limit = true;
+                Some(fps.to_string())
+            } else if eq_ascii_u16(key, b"limitdenominator") {
+                set_denom = true;
+                Some("1".to_string())
+            } else if eq_ascii_u16(key, b"limittime") {
+                set_time = true;
+                Some("0".to_string())
+            } else if eq_ascii_u16(key, b"synclimiter") {
+                mode.map(|m| {
+                    set_sync = true;
+                    m.to_string()
+                })
+            } else {
+                None
+            };
+            if let Some(val_str) = replacement {
+                let mut rebuilt = lines[idx].0[..=eq].to_vec();
+                rebuilt.extend(val_str.encode_utf16());
+                lines[idx].0 = rebuilt;
+            }
+        }
+    }
+
+    let mut additions: Vec<Vec<u16>> = Vec::new();
+    if !has_section {
+        additions.push("[Framerate]".encode_utf16().collect());
+    }
+    if !set_limit {
+        additions.push(format!("Limit={fps}").encode_utf16().collect());
+    }
+    if !set_denom {
+        additions.push("LimitDenominator=1".encode_utf16().collect());
+    }
+    if !set_time {
+        additions.push("LimitTime=0".encode_utf16().collect());
+    }
+    if let Some(m) = mode {
+        if !set_sync {
+            additions.push(format!("SyncLimiter={m}").encode_utf16().collect());
+        }
+    }
+    if !additions.is_empty() {
+        let eol_static: &'static [u16] = if default_eol == crlf { &[CR, LF] } else { &[LF] };
+        if sec_end == lines.len() && !lines.is_empty() {
+            let last = lines.len() - 1;
+            if lines[last].0.is_empty() && lines[last].1.is_empty() {
+                sec_end = last;
+            } else if lines[last].1.is_empty() {
+                lines[last].1 = eol_static;
+            }
+        }
+        for (offset, add) in additions.into_iter().enumerate() {
+            lines.insert(sec_end + offset, (add, eol_static));
+        }
+    }
+
+    let mut out = Vec::with_capacity(units.len() + 64);
+    for (content, eol) in lines {
+        out.extend_from_slice(&content);
+        out.extend_from_slice(eol);
+    }
+    out
+}
+
+fn update_profile_bytes(bytes: &[u8], fps: i32, mode: Option<i32>) -> Result<Vec<u8>, String> {
+    if bytes.starts_with(&[0xFF, 0xFE]) {
+        if (bytes.len() - 2) % 2 != 0 {
+            return Err("RTSS UTF-16LE 配置文件字节长度异常。".to_string());
+        }
+        let u16s: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        let rewritten = rewrite_utf16_ini(&u16s, fps, mode);
+        let mut out = Vec::with_capacity(2 + rewritten.len() * 2);
         out.extend_from_slice(&[0xFF, 0xFE]);
-        for u in joined.encode_utf16() {
+        for u in rewritten {
             out.extend_from_slice(&u.to_le_bytes());
         }
-    } else if is_utf8bom {
+        Ok(out)
+    } else if bytes.starts_with(&[0xFE, 0xFF]) {
+        if (bytes.len() - 2) % 2 != 0 {
+            return Err("RTSS UTF-16BE 配置文件字节长度异常。".to_string());
+        }
+        let u16s: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        let rewritten = rewrite_utf16_ini(&u16s, fps, mode);
+        let mut out = Vec::with_capacity(2 + rewritten.len() * 2);
+        out.extend_from_slice(&[0xFE, 0xFF]);
+        for u in rewritten {
+            out.extend_from_slice(&u.to_be_bytes());
+        }
+        Ok(out)
+    } else if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        let rewritten = rewrite_ascii_ini_bytes(&bytes[3..], fps, mode);
+        let mut out = Vec::with_capacity(3 + rewritten.len());
         out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-        out.extend_from_slice(joined.as_bytes());
+        out.extend_from_slice(&rewritten);
+        Ok(out)
     } else {
-        out.extend_from_slice(joined.as_bytes());
+        Ok(rewrite_ascii_ini_bytes(bytes, fps, mode))
     }
-    Ok(out)
 }
 
 fn compute_profile_fingerprint(profile_path: &Path, manual: bool, bytes: &[u8]) -> String {
@@ -912,6 +1266,35 @@ pub fn read_installer_status() -> RtssInstallerStatus {
             ..Default::default()
         },
         Ok(None) => {
+            if is_rtss_installer_running() {
+                return RtssInstallerStatus {
+                    installation_detected: true,
+                    detection_complete: true,
+                    message: "检测到 RTSS 安装器正在运行，已禁止重复安装。".to_string(),
+                    ..Default::default()
+                };
+            }
+            match has_pending_rtss_file_rename() {
+                Err(e) => {
+                    return RtssInstallerStatus {
+                        installation_detected: true,
+                        detection_complete: false,
+                        message: format!("RTSS 安装状态读取失败，已禁止重复安装：{e}"),
+                        ..Default::default()
+                    };
+                }
+                Ok(true) => {
+                    return RtssInstallerStatus {
+                        installation_detected: false,
+                        detection_complete: true,
+                        package_ready: false,
+                        restart_required: true,
+                        version: "7.3.7".to_string(),
+                        message: "Windows 正等待重启清理 RTSS 残留文件，请重启后再安装。".to_string(),
+                    };
+                }
+                Ok(false) => {}
+            }
             let pkg = installer_cache_dir().join("RTSS-7.3.7-verified.zip");
             let ready = verify_package_file(&pkg);
             RtssInstallerStatus {
@@ -935,11 +1318,14 @@ fn installer_cache_dir() -> PathBuf {
     PathBuf::from(base).join("DeltaNFD RTSS Installer")
 }
 
-fn verify_package_file(path: &Path) -> bool {
+fn verify_sha256_and_size(path: &Path, expected_size: u64, expected_sha_upper: &str) -> bool {
+    if has_reparse_point_in_chain(path) {
+        return false;
+    }
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    if meta.len() != PACKAGE_SIZE {
+    if meta.len() != expected_size {
         return false;
     }
     let Ok(bytes) = std::fs::read(path) else {
@@ -947,11 +1333,23 @@ fn verify_package_file(path: &Path) -> bool {
     };
     let mut h = Sha256::new();
     h.update(&bytes);
-    hex_upper(&h.finalize()) == PACKAGE_SHA256
+    hex_upper(&h.finalize()) == expected_sha_upper
 }
 
-pub fn read_rtss_status() -> RtssFrameLimiterStatus {
-    read_rtss_status_with_applied(None)
+fn verify_package_file(path: &Path) -> bool {
+    verify_sha256_and_size(path, PACKAGE_SIZE, PACKAGE_SHA256)
+}
+
+fn verify_installer_exe_file(path: &Path) -> Result<(), String> {
+    if !verify_sha256_and_size(path, EXECUTABLE_SIZE, EXECUTABLE_SHA256) {
+        return Err("RTSS 安装器大小或 SHA-256 校验未通过。".to_string());
+    }
+    verify_msi_authenticode(path)
+}
+
+pub fn read_rtss_status(bg: &RtssBackgroundManager) -> RtssFrameLimiterStatus {
+    let applied = bg.applied_snapshot();
+    read_rtss_status_with_applied(applied.as_ref())
 }
 
 fn read_rtss_status_with_applied(applied: Option<&AppliedRtssState>) -> RtssFrameLimiterStatus {
@@ -995,13 +1393,34 @@ fn read_rtss_status_with_applied(applied: Option<&AppliedRtssState>) -> RtssFram
         };
     };
 
+    let version_str = match verify_rtss_main_exe(&dir.join("RTSS.exe")) {
+        Ok(v) => v,
+        Err(e) => {
+            return RtssFrameLimiterStatus {
+                location_protocol_version: RTSS_LOCATION_PROTOCOL_VERSION,
+                resolved_directory: dir.to_string_lossy().into_owned(),
+                installer,
+                version: String::new(),
+                message: format!("RTSS 主程序核验失败：{e}"),
+                fingerprint: String::new(),
+                fps: None,
+                mode: None,
+                has_limit: false,
+                has_original_backup: has_backup,
+                recovery_pending: false,
+                management_needs_sync: false,
+                management_message: String::new(),
+            };
+        }
+    };
+
     let profiles = dir.join("Profiles");
     if !profiles.is_dir() {
         return RtssFrameLimiterStatus {
             location_protocol_version: RTSS_LOCATION_PROTOCOL_VERSION,
             resolved_directory: dir.to_string_lossy().into_owned(),
             installer,
-            version: "7.3.5+".to_string(),
+            version: version_str,
             message: MISSING_PROFILES_MSG.to_string(),
             fingerprint: String::new(),
             fps: None,
@@ -1020,7 +1439,7 @@ fn read_rtss_status_with_applied(applied: Option<&AppliedRtssState>) -> RtssFram
             location_protocol_version: RTSS_LOCATION_PROTOCOL_VERSION,
             resolved_directory: dir.to_string_lossy().into_owned(),
             installer,
-            version: "7.3.5+".to_string(),
+            version: version_str,
             message: MISSING_GAME_MSG.to_string(),
             fingerprint: String::new(),
             fps: None,
@@ -1040,7 +1459,7 @@ fn read_rtss_status_with_applied(applied: Option<&AppliedRtssState>) -> RtssFram
                 location_protocol_version: RTSS_LOCATION_PROTOCOL_VERSION,
                 resolved_directory: dir.to_string_lossy().into_owned(),
                 installer,
-                version: "7.3.5+".to_string(),
+                version: version_str,
                 message: format!("未能核对 RTSS 配置：{msg}"),
                 fingerprint: String::new(),
                 fps: None,
@@ -1073,10 +1492,10 @@ fn read_rtss_status_with_applied(applied: Option<&AppliedRtssState>) -> RtssFram
                 let already_applied = applied.is_some_and(|a| {
                     a.server == server && a.settings == desired && a.fingerprint == fp
                 });
-                if shm_ready && value_matches && (already_applied || applied.is_none()) {
+                if shm_ready && value_matches && already_applied {
                     (false, "RTSS 后台已就绪，三角洲配置已核对并请求重载。".to_string())
                 } else if shm_ready {
-                    (true, "RTSS 已在后台运行，等待应用已保存的配置。".to_string())
+                    (true, "RTSS 已在后台运行，等待应用并重载已保存的配置。".to_string())
                 } else {
                     (false, "RTSS 进程已启动，正在等待服务就绪。".to_string())
                 }
@@ -1088,7 +1507,7 @@ fn read_rtss_status_with_applied(applied: Option<&AppliedRtssState>) -> RtssFram
         location_protocol_version: RTSS_LOCATION_PROTOCOL_VERSION,
         resolved_directory: dir.to_string_lossy().into_owned(),
         installer,
-        version: "7.3.5+".to_string(),
+        version: version_str,
         message: format!(
             "三角洲专用配置：{}{}",
             parsed.limit_label,
@@ -1147,12 +1566,12 @@ pub fn probe_manual_location(path: &str, is_executable: bool) -> RtssLocationPro
         PathBuf::from(trimmed.trim_end_matches('\\'))
     };
     let exe = dir.join("RTSS.exe");
-    if !exe.is_file() || !verify_authenticode(&exe) {
+    if let Err(e) = verify_rtss_main_exe(&exe) {
         return RtssLocationProbe {
             protocol_version: RTSS_LOCATION_PROTOCOL_VERSION,
             verified: false,
             directory: String::new(),
-            message: "所选 RTSS 位置未通过核验：RTSS 主程序不存在或数字签名未通过核验。".to_string(),
+            message: format!("所选 RTSS 位置未通过核验：{e}"),
         };
     }
     let has_cfg = dir.join("Profiles").join(GAME_PROFILE_FILE).is_file();
@@ -1172,10 +1591,11 @@ fn try_reload_rtss_profiles(dir: &Path) -> Result<bool, String> {
     if !has_ready_rtss_shared_memory() {
         return Ok(false);
     }
+    verify_path_admin_protected(dir)
+        .map_err(|e| format!("RTSS 目录未受管理员保护，已拒绝加载 SDK 库：{e}"))?;
     let dll = dir.join("RTSSHooks64.dll");
-    if !dll.is_file() || !verify_authenticode(&dll) {
-        return Err("RTSS SDK 库发布者、签名或原版 x64 重载接口未通过核验。".to_string());
-    }
+    verify_msi_authenticode(&dll)
+        .map_err(|e| format!("RTSS SDK 库发布者或签名未通过核验：{e}"))?;
     let wide = to_wide(&dll.to_string_lossy());
     let h = unsafe { LoadLibraryExW(wide.as_ptr(), std::ptr::null_mut(), 0x800) };
     if h.is_null() {
@@ -1195,7 +1615,51 @@ fn try_reload_rtss_profiles(dir: &Path) -> Result<bool, String> {
     res
 }
 
-pub fn apply_rtss_change(change: &RtssFrameLimiterChange, cmd: &str) -> BackendResult {
+fn atomic_write_bytes(path: &Path, content: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("profile");
+    let tmp = path.with_file_name(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        if let Err(e) = f.write_all(content).and_then(|()| f.sync_all()) {
+            drop(f);
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.to_string());
+        }
+    }
+    delta_v1_backend_sdk::atomic_replace_file(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
+}
+
+pub fn apply_rtss_change(
+    change: &RtssFrameLimiterChange,
+    cmd: &str,
+    bg: &RtssBackgroundManager,
+) -> BackendResult {
+    let _op_guard = bg.op_lock.lock().unwrap();
+    let mut applied = bg.applied_snapshot();
+    let res = apply_rtss_change_core(change, cmd, &mut applied);
+    bg.update_applied(applied);
+    res
+}
+
+fn apply_rtss_change_core(
+    change: &RtssFrameLimiterChange,
+    cmd: &str,
+    applied_slot: &mut Option<AppliedRtssState>,
+) -> BackendResult {
     let valid_fps = (0..=1000).contains(&change.fps);
     let valid_mode = if change.fps == 0 {
         change.mode.is_none()
@@ -1233,15 +1697,36 @@ pub fn apply_rtss_change(change: &RtssFrameLimiterChange, cmd: &str) -> BackendR
         let backup_dir = app_data_root().join("rtss-profile-backups");
         let _ = std::fs::create_dir_all(&backup_dir);
         let backup_file = backup_dir.join(format!("DeltaForce-{}.bak", uuid::Uuid::new_v4().simple()));
-        if let Err(e) = std::fs::write(&backup_file, &original) {
+        if let Err(e) = atomic_write_bytes(&backup_file, &original) {
             return BackendResult::failed(cmd, format!("RTSS 未写入：原配置备份失败：{e}"));
         }
-        if let Err(e) = std::fs::write(&profile_path, &updated) {
+        if let Err(e) = atomic_write_bytes(&profile_path, &updated) {
             return BackendResult::failed(cmd, format!("RTSS 写入失败，原配置已备份：{e}"));
         }
+        // Profile changed on disk; clear stale applied state until reload succeeds.
+        *applied_slot = None;
     }
-    let status = read_rtss_status();
-    match try_reload_rtss_profiles(&dir) {
+    let reload = try_reload_rtss_profiles(&dir);
+    if matches!(reload, Ok(true)) {
+        let settings = read_app_settings_json();
+        let desired = read_effective_rtss_management(&settings);
+        if desired.enabled
+            && desired.is_valid()
+            && change.fps == desired.fps
+            && change.mode == Some(desired.mode)
+        {
+            if let Ok(Some(server)) = find_rtss_server(&dir) {
+                let new_fp = compute_profile_fingerprint(&profile_path, manual, &updated);
+                *applied_slot = Some(AppliedRtssState {
+                    server,
+                    settings: desired,
+                    fingerprint: new_fp,
+                });
+            }
+        }
+    }
+    let status = read_rtss_status_with_applied(applied_slot.as_ref());
+    match reload {
         Ok(true) => BackendResult::ok(
             cmd,
             "配置已核对，已请求所选 RTSS 重载；未验证游戏内实际帧率。",
@@ -1400,32 +1885,23 @@ fn maintain_rtss_internal(
             false,
         );
     }
-    let res = apply_rtss_change(
+    apply_rtss_change_core(
         &RtssFrameLimiterChange {
             fps: desired.fps,
             mode: Some(desired.mode),
             fingerprint: status.fingerprint,
         },
         cmd,
-    );
-    if res.status == "ok" {
-        if let Some(ref data) = res.data {
-            if let Ok(confirmed) = serde_json::from_value::<RtssFrameLimiterStatus>(data.clone()) {
-                *applied_slot = Some(AppliedRtssState {
-                    server,
-                    settings: desired,
-                    fingerprint: confirmed.fingerprint,
-                });
-            }
-        }
-    }
-    res
+        applied_slot,
+    )
 }
 
-pub fn maintain_rtss(cmd: &str) -> BackendResult {
-    let mut applied = None;
-    let mut last_start = None;
-    maintain_rtss_internal(cmd, &mut applied, &mut last_start)
+pub fn maintain_rtss(cmd: &str, bg: &RtssBackgroundManager) -> BackendResult {
+    let _op_guard = bg.op_lock.lock().unwrap();
+    let (mut applied, mut last_start) = bg.maintain_slots();
+    let res = maintain_rtss_internal(cmd, &mut applied, &mut last_start);
+    bg.commit_maintain_slots(applied, last_start, &res);
+    res
 }
 
 struct RtssBgState {
@@ -1440,6 +1916,8 @@ struct RtssBgState {
 
 pub struct RtssBackgroundManager {
     inner: Arc<Mutex<RtssBgState>>,
+    op_lock: Arc<Mutex<()>>,
+    worker_handle: Mutex<Option<std::thread::JoinHandle<()>>>,
     stopped: Arc<AtomicBool>,
 }
 
@@ -1455,12 +1933,54 @@ impl RtssBackgroundManager {
                 applied: None,
                 in_progress: false,
             })),
+            op_lock: Arc::new(Mutex::new(())),
+            worker_handle: Mutex::new(None),
             stopped: Arc::new(AtomicBool::new(false)),
         }
     }
 
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Release);
+        if let Some(handle) = self.worker_handle.lock().unwrap().take() {
+            let _ = handle.join();
+        }
+    }
+
+    fn applied_snapshot(&self) -> Option<AppliedRtssState> {
+        self.inner.lock().unwrap().applied.clone()
+    }
+
+    fn update_applied(&self, applied: Option<AppliedRtssState>) {
+        self.inner.lock().unwrap().applied = applied;
+    }
+
+    fn maintain_slots(&self) -> (Option<AppliedRtssState>, Option<Instant>) {
+        let g = self.inner.lock().unwrap();
+        (g.applied.clone(), g.last_start)
+    }
+
+    fn commit_maintain_slots(
+        &self,
+        applied: Option<AppliedRtssState>,
+        last_start: Option<Instant>,
+        res: &BackendResult,
+    ) {
+        let settings = read_app_settings_json();
+        let desired = read_effective_rtss_management(&settings);
+        let profile = res
+            .data
+            .as_ref()
+            .and_then(|d| serde_json::from_value::<RtssFrameLimiterStatus>(d.clone()).ok());
+        let mut g = self.inner.lock().unwrap();
+        g.applied = applied;
+        g.last_start = last_start;
+        if desired.enabled {
+            g.status = Some(RtssBackgroundStatus {
+                settings: desired,
+                profile,
+                message: res.message.clone(),
+            });
+        }
     }
 
     pub fn snapshot_json(&self) -> Value {
@@ -1492,9 +2012,15 @@ impl RtssBackgroundManager {
             guard.in_progress = true;
         }
 
+        let prev_handle = self.worker_handle.lock().unwrap().take();
+        if let Some(h) = prev_handle {
+            let _ = h.join();
+        }
+
         let inner = Arc::clone(&self.inner);
+        let op_lock = Arc::clone(&self.op_lock);
         let stopped = Arc::clone(&self.stopped);
-        std::thread::spawn(move || {
+        let handle = std::thread::spawn(move || {
             struct ProgressGuard(Arc<Mutex<RtssBgState>>);
             impl Drop for ProgressGuard {
                 fn drop(&mut self) {
@@ -1507,11 +2033,20 @@ impl RtssBackgroundManager {
             if stopped.load(Ordering::Acquire) {
                 return;
             }
-            Self::run_check_once(&inner, &stopped);
+            Self::run_check_once(&inner, &op_lock, &stopped);
         });
+        *self.worker_handle.lock().unwrap() = Some(handle);
     }
 
-    fn run_check_once(inner: &Arc<Mutex<RtssBgState>>, stopped: &Arc<AtomicBool>) {
+    fn run_check_once(
+        inner: &Arc<Mutex<RtssBgState>>,
+        op_lock: &Arc<Mutex<()>>,
+        stopped: &Arc<AtomicBool>,
+    ) {
+        let _op_guard = op_lock.lock().unwrap();
+        if stopped.load(Ordering::Acquire) {
+            return;
+        }
         let settings = read_app_settings_json();
         let desired = read_effective_rtss_management(&settings);
         if !desired.enabled {
@@ -1626,7 +2161,7 @@ pub fn download_rtss_installer(ctx: &BackendCommandContext) -> BackendResult {
         return BackendResult::failed(cmd, "隔离后端测试拒绝联网下载 RTSS 安装包。");
     }
     let status = read_installer_status();
-    if !status.detection_complete || status.installation_detected {
+    if !status.detection_complete || status.installation_detected || status.restart_required {
         return BackendResult::failed(cmd, status.message);
     }
     if status.package_ready {
@@ -1642,8 +2177,8 @@ pub fn download_rtss_installer(ctx: &BackendCommandContext) -> BackendResult {
     }
     ctx.report_progress("正在从固定镜像下载 RTSS 安装包…", Some(10), "rtss-installer-download");
     let dir = installer_cache_dir();
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        return BackendResult::failed(cmd, format!("创建安装缓存目录失败：{e}"));
+    if let Err(e) = ensure_admin_only_directory(&dir) {
+        return BackendResult::failed(cmd, format!("锁定安装缓存目录权限失败：{e}"));
     }
     let dest = dir.join("RTSS-7.3.7-verified.zip");
     let tmp = dir.join(format!(".rtss-download-{}.tmp", uuid::Uuid::new_v4().simple()));
@@ -1685,12 +2220,9 @@ pub fn download_rtss_installer(ctx: &BackendCommandContext) -> BackendResult {
             BackendResult::failed(cmd, format!("RTSS 下载失败：{e}"))
         }
         CmdOutcome::Exited(0) if verify_package_file(&tmp) => {
-            if std::fs::rename(&tmp, &dest).is_err() {
-                let _ = std::fs::remove_file(&dest);
-                if let Err(e) = std::fs::rename(&tmp, &dest) {
-                    let _ = std::fs::remove_file(&tmp);
-                    return BackendResult::failed(cmd, format!("保存已校验 RTSS 安装包失败：{e}"));
-                }
+            if let Err(e) = delta_v1_backend_sdk::atomic_replace_file(&tmp, &dest) {
+                let _ = std::fs::remove_file(&tmp);
+                return BackendResult::failed(cmd, format!("保存已校验 RTSS 安装包失败：{e}"));
             }
             let final_status = read_installer_status();
             BackendResult::ok(
@@ -1723,7 +2255,7 @@ pub fn install_rtss_silent(ctx: &BackendCommandContext) -> BackendResult {
     }
     let _ = enumerate_pids();
     let status = read_installer_status();
-    if !status.detection_complete || status.installation_detected {
+    if !status.detection_complete || status.installation_detected || status.restart_required {
         return BackendResult::failed(cmd, status.message);
     }
     if !status.package_ready {
@@ -1739,12 +2271,17 @@ pub fn install_rtss_silent(ctx: &BackendCommandContext) -> BackendResult {
         return BackendResult::cancelled(cmd, "RTSS 安装已取消（尚未启动安装器）。", Vec::new());
     }
     let dir = installer_cache_dir();
+    if let Err(e) = ensure_admin_only_directory(&dir) {
+        return BackendResult::failed(cmd, format!("锁定安装缓存目录权限失败：{e}"));
+    }
     let pkg = dir.join("RTSS-7.3.7-verified.zip");
     if !verify_package_file(&pkg) {
         return BackendResult::failed(cmd, "RTSS 安装包 SHA-256 复核失败。");
     }
     let extract_dir = dir.join(format!("extract-{}", uuid::Uuid::new_v4().simple()));
-    let _ = std::fs::create_dir_all(&extract_dir);
+    if let Err(e) = ensure_admin_only_directory(&extract_dir) {
+        return BackendResult::failed(cmd, format!("创建受保护解包目录失败：{e}"));
+    }
     ctx.report_progress("正在解包并校验 RTSS 安装器…", Some(40), "rtss-installer-verify");
     let pkg_str = pkg.to_string_lossy().into_owned();
     let ext_str = extract_dir.to_string_lossy().into_owned();
@@ -1760,7 +2297,7 @@ pub fn install_rtss_silent(ctx: &BackendCommandContext) -> BackendResult {
         CmdOutcome::Cancelled => BackendResult::cancelled(cmd, "RTSS 安装已取消。", Vec::new()),
         CmdOutcome::TimedOut => BackendResult::failed(cmd, "RTSS 安装器解包超时。"),
         CmdOutcome::SpawnFailed(e) => BackendResult::failed(cmd, format!("RTSS 安装器解包失败：{e}")),
-        CmdOutcome::Exited(0) if exe.is_file() && verify_authenticode(&exe) => {
+        CmdOutcome::Exited(0) if exe.is_file() && verify_installer_exe_file(&exe).is_ok() => {
             if ctx.is_cancelled() {
                 BackendResult::cancelled(cmd, "RTSS 安装已取消（尚未启动安装器）。", Vec::new())
             } else {
@@ -1769,7 +2306,7 @@ pub fn install_rtss_silent(ctx: &BackendCommandContext) -> BackendResult {
                     CmdOutcome::Exited(0) => {
                         match discover_rtss_directory() {
                             Ok(Some((installed_dir, _)))
-                                if verify_authenticode(&installed_dir.join("RTSS.exe")) =>
+                                if verify_rtss_main_exe(&installed_dir.join("RTSS.exe")).is_ok() =>
                             {
                                 let final_status = read_installer_status();
                                 BackendResult::ok(
@@ -1896,5 +2433,112 @@ mod tests {
             Some(&token),
         );
         assert!(matches!(outcome, CmdOutcome::Cancelled));
+    }
+
+    #[test]
+    fn update_profile_bytes_preserves_non_ascii_mixed_newlines_and_utf16be() {
+        // 1. Non-ASCII GBK/UTF-8 bytes (>= 0x80) MUST NOT be double-UTF8-encoded,
+        //    and mixed CRLF + bare LF lines MUST NOT merge adjacent keys.
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"; \xD6\xD0\xCE\xC4 comment\r\n"); // GBK "中文"
+        raw.extend_from_slice(b"[Framerate]\r\n");
+        raw.extend_from_slice(b"Limit=60\nLimitDenominator=1\r\nLimitTime=0\r\n");
+        let updated = update_profile_bytes(&raw, 144, Some(3)).expect("rewrite raw");
+        assert!(
+            updated.windows(4).any(|w| w == [0xD6, 0xD0, 0xCE, 0xC4]),
+            "non-ASCII bytes must survive verbatim without double UTF-8 encoding"
+        );
+        let parsed = parse_profile_bytes(&updated).expect("parse rewritten raw");
+        assert_eq!(parsed.fps, Some(144));
+        assert_eq!(parsed.mode, Some(3));
+        assert!(
+            updated.windows(b"LimitDenominator=1".len()).any(|w| w == b"LimitDenominator=1"),
+            "bare LF line after Limit=60 must not be swallowed"
+        );
+
+        // 2. UTF-16BE with BOM ([0xFE, 0xFF]) round-trips cleanly.
+        let src = "[Framerate]\r\nLimit=120\r\nLimitDenominator=1\r\n";
+        let mut be = vec![0xFE, 0xFF];
+        for u in src.encode_utf16() {
+            be.extend_from_slice(&u.to_be_bytes());
+        }
+        let updated_be = update_profile_bytes(&be, 165, Some(2)).expect("rewrite utf16be");
+        assert!(updated_be.starts_with(&[0xFE, 0xFF]));
+        let parsed_be = parse_profile_bytes(&updated_be).expect("parse rewritten utf16be");
+        assert_eq!(parsed_be.fps, Some(165));
+        assert_eq!(parsed_be.mode, Some(2));
+    }
+
+    #[test]
+    fn offline_mode_json_matches_csharp_schema_and_bom() {
+        let root = std::env::temp_dir().join(format!("deltanfd-rtss-bom-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap();
+
+        // Missing file -> does not block
+        assert!(!is_offline_mode_blocking_in(&root));
+
+        // Clean Off state with UTF-8 BOM -> does not block
+        let mut content = vec![0xEF, 0xBB, 0xBF];
+        content.extend_from_slice(
+            br#"{"OfflineModeEnabled":false,"Status":"Off","CancelRequested":false,"SavedPreferences":null,"CpuSetChanges":[],"HelperProcessId":null}"#,
+        );
+        std::fs::write(root.join("offline-mode.json"), &content).unwrap();
+        assert!(!is_offline_mode_blocking_in(&root));
+
+        // RestorePending + CancelRequested (C# offline recovery state) -> MUST block
+        std::fs::write(
+            root.join("offline-mode.json"),
+            br#"{"OfflineModeEnabled":false,"Status":"RestorePending","CancelRequested":true,"SavedPreferences":null,"CpuSetChanges":[]}"#,
+        )
+        .unwrap();
+        assert!(is_offline_mode_blocking_in(&root));
+
+        // Non-empty CpuSetChanges -> MUST block
+        std::fs::write(
+            root.join("offline-mode.json"),
+            br#"{"OfflineModeEnabled":false,"Status":"Off","CancelRequested":false,"CpuSetChanges":[{"ProcessId":1}]}"#,
+        )
+        .unwrap();
+        assert!(is_offline_mode_blocking_in(&root));
+
+        // Non-null HelperProcessId -> MUST block
+        std::fs::write(
+            root.join("offline-mode.json"),
+            br#"{"OfflineModeEnabled":false,"Status":"Off","CancelRequested":false,"HelperProcessId":42}"#,
+        )
+        .unwrap();
+        assert!(is_offline_mode_blocking_in(&root));
+
+        // Missing Status -> fail-closed (blocks)
+        std::fs::write(
+            root.join("offline-mode.json"),
+            br#"{"OfflineModeEnabled":false}"#,
+        )
+        .unwrap();
+        assert!(is_offline_mode_blocking_in(&root));
+
+        // Corrupt JSON -> fail-closed (blocks)
+        std::fs::write(root.join("offline-mode.json"), b"{bad json").unwrap();
+        assert!(is_offline_mode_blocking_in(&root));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn atomic_write_bytes_replaces_target_cleanly_without_leaving_tmp() {
+        let root = std::env::temp_dir().join(format!("deltanfd-rtss-atomic-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&root).unwrap();
+        let target = root.join("DeltaForceClient-Win64-Shipping.exe.cfg");
+        atomic_write_bytes(&target, b"[Framerate]\r\nLimit=120\r\n").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"[Framerate]\r\nLimit=120\r\n");
+        atomic_write_bytes(&target, b"[Framerate]\r\nLimit=144\r\n").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"[Framerate]\r\nLimit=144\r\n");
+        let tmp_count = std::fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .count();
+        assert_eq!(tmp_count, 0);
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

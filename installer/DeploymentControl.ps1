@@ -62,7 +62,7 @@ function Get-ScopedProcessIdentity($Process, [string]$Image, [string]$Root) {
 function Get-ProductProcesses([string]$Root) {
     $names = @('DeltaNFD', 'DeltaOptimizer', 'DeltaNFD.Backend.Ace', 'DeltaNFD.Backend.Runtime',
         'DeltaNFD.Backend.Gpu', 'DeltaNFD.Backend.CpuFrame', 'DeltaNFD.Backend.SystemMaintenance', 'DeltaNFD.Backend.Procman',
-        'DeltaNFD.OfflineHelper')
+        'DeltaNFD.FileUpdater', 'DeltaNFD.Mcp', 'DeltaNFD.OfflineHelper')
     foreach ($name in $names) {
         foreach ($process in [Diagnostics.Process]::GetProcessesByName($name)) {
             try {

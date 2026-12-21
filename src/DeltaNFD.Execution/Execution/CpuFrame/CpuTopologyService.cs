@@ -55,11 +55,11 @@ public sealed class CpuTopologyService : ICpuTopologyService
         }
 
         // 大小核（P/E 核）判定。
-        // ⚠ Intel 语义：GetLogicalProcessorInformationEx 的 EfficiencyClass 对 **P 核返回 0**、
-        //    对 E 核返回 1（而 AMD 上该字段恒为 0，不以 0 代表 P 核）。
-        //    因此「EfficiencyClass > 0 = P 核」是错的——在 Intel 上会把 P 核和 E 核完全判反。
-        //    正确做法：把类值升序排名，**等于最大值的那一档才是 P 核**，其余为 E 核。
-        //    单档（非大小核）时全部核心同类，isHybrid = false。
+        // 按 Microsoft Win32 PROCESSOR_RELATIONSHIP.EfficiencyClass 官方语义：
+        //   数值越大代表性能越高（功耗越高），因此 Intel 混合架构上 P 核为最高档（如 1），
+        //   E 核为较低档（如 0）；同构 CPU（如非混合 AMD/Intel）所有核心同档（通常全 0）。
+        //   正确做法：把类值升序排列，等于最大值（distinctClasses[^1]）的那一档是 P 核，其余归 E 核。
+        //   单档（非大小核）时全部核心同类，isHybrid = false。
         var hybrid = ClassifyHybridCores(cores);
 
         var pCores = cores.Where(c => (hybrid.PCoreMask & c.Mask) != 0).ToList();
@@ -111,13 +111,13 @@ public sealed class CpuTopologyService : ICpuTopologyService
     /// <summary>
     /// 按 EfficiencyClass 分类 P 核 / E 核（纯函数，便于单测）。
     ///
-    /// 这是全项目最容易搞反的一处，务必看清语义：
-    ///   **Intel 12 代及以后，P 核 EfficiencyClass = 0，E 核 = 1。**
-    ///   （AMD 上该字段恒为 0，不以 0 代表 P 核。）
+    /// 按 Microsoft Win32 PROCESSOR_RELATIONSHIP.EfficiencyClass 规范：
+    ///   数值越大代表性能越高（功耗越高）；在 Intel 12/13/14 代及 Core Ultra 混合架构上，
+    ///   P 核拥有最高 EfficiencyClass（如 1，三档时为 2），E 核为较低值（如 0）。
+    ///   （同构架构如普通 AMD / Intel 所有核心该字段相同，通常全 0。）
     /// 因此：
-    ///   · 不能按「&gt; 0 = P 核」归类 —— 在 Intel 上会把 P 核和 E 核完全判反；
-    ///   · **类值最小**的那一档才是 P 核（Intel 语义：更"高效"的 E 核排在后面）。
-    /// 单档（所有核心同类，如普通 AMD / Intel 非混合架构）→ IsHybrid = false，两个掩码均为 0。
+    ///   · 当存在 2 种及以上类值时，**类值最大**（distinctClasses[^1]）的那一档为 P 核，其余归 E 核；
+    ///   · 单档（所有核心同类）→ IsHybrid = false，两个掩码均为 0。
     /// </summary>
     internal static HybridClassification ClassifyHybridCores(IReadOnlyList<CpuCoreInfo> cores)
     {
@@ -133,8 +133,8 @@ public sealed class CpuTopologyService : ICpuTopologyService
             return new HybridClassification(false, 0, 0, distinctClasses.Count);
         }
 
-        // Intel 语义：类值最小的档 = P 核（P 核为 0，E 核为 1）
-        var pClass = distinctClasses[0];
+        // Win32 PROCESSOR_RELATIONSHIP 规范：EfficiencyClass 最大值 = 性能核（P 核），较低值 = 能效核（E 核）
+        var pClass = distinctClasses[^1];
         ulong pMask = 0, eMask = 0;
         foreach (var core in cores)
         {

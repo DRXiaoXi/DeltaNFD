@@ -401,6 +401,7 @@ public sealed partial class MainWindow : Window
         }
         _ = CheckGameVersionsAsync(force: true);
         // Win10 now uses a player-supplied DPC EXE; never resume legacy TESTSIGNING/certificate preparation.
+        if (retiredRecovery.Success && !_exitRequested && !_deploymentInProgress) FsrMonitor.ResumeApproved();
         if (retiredRecovery.Success) await InitializeFrameSessionAsync();
         else RefreshFrameRecoveryNotice();
 
@@ -786,10 +787,15 @@ public sealed partial class MainWindow : Window
             }
         });
 
-        _ = progressDialog.ShowWithBackendRecoveryAsync();
+        using var dialogCts = new CancellationTokenSource();
+        var dialogTask = progressDialog.ShowGatedAsync(dialogCts.Token);
         try { await searchTask; }
         catch (OperationCanceledException) { }
-        progressDialog.Hide();
+        finally
+        {
+            dialogCts.Cancel();
+            try { await dialogTask; } catch { }
+        }
 
         if (cts.IsCancellationRequested)
         {
@@ -1044,7 +1050,7 @@ public sealed partial class MainWindow : Window
             || CpuFrameStatusState.SingleCcdExcludeActive
             || CpuFrameStatusState.DualCcdSchedulingActive;
 
-        return frameMonitoringActive || cpuSchedulingActive;
+        return frameMonitoringActive || cpuSchedulingActive || FsrMonitor.Active || DeltaGcPage.RequiresResident;
     }
 
     private void RestoreFromTray()
@@ -1143,6 +1149,7 @@ public sealed partial class MainWindow : Window
         var exitOperations = new Services.Backends.ExitOperationScope();
         Microsoft.UI.Dispatching.DispatcherQueueTimer? exitTimer = null;
 
+        var backendDrainAttempted = false;
         try
         {
             // 托盘退出也恢复可见窗口，避免长时间恢复设置时看起来只剩后台进程。
@@ -1181,6 +1188,7 @@ public sealed partial class MainWindow : Window
             {
                 if (_pluginExitInProgress && !_exitRequested) ExitStageText.Text = message;
             });
+            backendDrainAttempted = true;
             var backendFailures = await Services.Backends.BackendLifecycle.PrepareHandoverAsync("退出", progress: exitProgress);
             if (backendFailures.Count > 0)
             {
@@ -1230,6 +1238,13 @@ public sealed partial class MainWindow : Window
 
             // Only failed/cancelled exit releases admission; success blocks late callbacks.
             exitOperations.Dispose();
+            if (!_exitRequested && backendDrainAttempted && !App.WindowsSessionEnding
+                && !SingleInstanceGuard.DeploymentInProgress()
+                && !Services.Backends.BackendSessions.Snapshot().Any(c => c.RequiresAttention)
+                && Services.Backends.BackendUnconfirmedStore.PendingModules().Count == 0)
+            {
+                _ = ServiceLocator.GameMonitor.ReconnectAsync();
+            }
         }
     }
 
@@ -1291,11 +1306,12 @@ public sealed partial class MainWindow : Window
         return FindPlayerDeskItem(tag) is { IsEnabled: true } ? policy : (false, "该入口当前不可用。");
     }
 
-    private (bool Enabled, string Reason) ReadPlayerDeskPolicy(string tag) => PlayerDeskRoutePolicy.Evaluate(tag,
+    private (bool Enabled, string Reason) ReadPlayerDeskPolicy(string tag) =>
+        PlayerDeskRoutePolicy.Evaluate(tag,
         PageBackendSessions.Manager.DeltaRunning, ServiceLocator.GameTarget.IsCustom, ReleaseFeatures.RuntimeUiEnabled,
         ReleaseFeaturePolicy.PendulumEnabled, DeltaNFD.Inspection.PendulumGlobalInspection.Supported,
         PluginNavigationCatalog.ResolvePluginId(tag) is { } id && _pluginNavItems.ContainsKey(id),
-        GameTargetService.DeltaOnlyMessage, PageBackendSessions.SystemWriteBlocker ?? "");
+        GameTargetService.DeltaOnlyMessage, PageBackendSessions.SystemWriteBlocker ?? "", PageBackendSessions.Manager.Reduced);
 
     /// <summary>快捷入口、旧页返回、侧栏一律导航到实际地址，不依赖 SelectedItem 是否发生变化。</summary>
     public void NavigateByTag(string tag) => TryNavigatePlayerDesk(tag);
@@ -1328,6 +1344,8 @@ public sealed partial class MainWindow : Window
             "spoof" => typeof(GpuSpoofPage),
             "nvsettings" => ResolveGraphicsSettingsPage(),
             "gamemods" => typeof(GameModificationsPage),
+            "fsr4" => typeof(Fsr4Page),
+            "deltagc" => typeof(DeltaGcPage),
             "frame" => typeof(FramePage),
             "rtss" => typeof(RtssPage),
             "clock" => typeof(OptimalClockPage),
@@ -1555,8 +1573,9 @@ public sealed partial class MainWindow : Window
         _pendulumUnsupportedDialogOpen = true;
         try
         {
+            if (ContentFrame.XamlRoot is null) return;
             await new ContentDialog { XamlRoot = ContentFrame.XamlRoot, Title = "钟摆计划暂不可用",
-                Content = "钟摆计划需要 Windows 10 1809 或更新系统；Win10 提供兼容性检测。", CloseButtonText = "知道了" }.ShowAsync();
+                Content = "钟摆计划需要 Windows 10 1809 或更新系统；Win10 提供兼容性检测。", CloseButtonText = "知道了" }.ShowWithBackendRecoveryAsync();
         }
         catch (Exception ex) { Services.Log.Warn("钟摆计划系统提示未显示：" + ex.Message); }
         finally { _pendulumUnsupportedDialogOpen = false; }

@@ -6,7 +6,10 @@ use crate::stores::{
     read_app_settings_json, settings_bool, settings_str, settings_u32, update_app_settings_json,
     utc_now_iso,
 };
-use delta_v1_backend_sdk::{BackendCommandContext, OperationResult};
+use delta_v1_backend_sdk::{
+    app_data_root, full_windows_path, has_reparse_point_in_chain, BackendCommandContext,
+    OperationResult,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -27,6 +30,7 @@ extern "system" {
     fn NtQueryTimerResolution(min_100ns: *mut u32, max_100ns: *mut u32, cur_100ns: *mut u32)
         -> i32;
     fn NtSetTimerResolution(desired_100ns: u32, set_res: u8, cur_100ns: *mut u32) -> i32;
+    fn RtlGetVersion(info: *mut OsVersionInfoW) -> i32;
 }
 
 #[link(name = "kernel32")]
@@ -34,7 +38,352 @@ extern "system" {
     fn QueryPerformanceCounter(lp: *mut i64) -> i32;
     fn QueryPerformanceFrequency(lp: *mut i64) -> i32;
     fn Sleep(ms: u32);
-    fn GetVersionExW(info: *mut OsVersionInfoW) -> i32;
+    fn GetCurrentThread() -> isize;
+    fn SetThreadGroupAffinity(
+        thread: isize,
+        group_affinity: *const ThreadGroupAffinity,
+        previous_group_affinity: *mut ThreadGroupAffinity,
+    ) -> i32;
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct ThreadGroupAffinity {
+    mask: usize,
+    group: u16,
+    reserved: [u16; 3],
+}
+
+fn pin_current_thread_group_affinity(group: u16, mask: u64) -> bool {
+    if mask == 0 {
+        return false;
+    }
+    let aff = ThreadGroupAffinity {
+        mask: mask as usize,
+        group,
+        reserved: [0; 3],
+    };
+    let mut prev = ThreadGroupAffinity::default();
+    unsafe { SetThreadGroupAffinity(GetCurrentThread(), &aff, &mut prev) != 0 }
+}
+
+fn sha256_upper_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02X}");
+    }
+    out
+}
+
+fn read_windows_version_parts() -> (u32, u32, u32, u32) {
+    let mut info = OsVersionInfoW {
+        dw_os_version_info_size: std::mem::size_of::<OsVersionInfoW>() as u32,
+        dw_major_version: 0,
+        dw_minor_version: 0,
+        dw_build_number: 0,
+        dw_platform_id: 0,
+        sz_csd_version: [0; 128],
+    };
+    let (major, minor, build) =
+        if unsafe { RtlGetVersion(&mut info) } == 0 && info.dw_build_number >= 10240 {
+            (
+                info.dw_major_version,
+                info.dw_minor_version,
+                info.dw_build_number,
+            )
+        } else {
+            (10, 0, windows_build_number())
+        };
+    // Read UBR from HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+        KEY_WOW64_64KEY, REG_DWORD,
+    };
+    let mut ubr = 0u32;
+    let sub: Vec<u16> = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let val: Vec<u16> = "UBR".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut hkey: HKEY = std::ptr::null_mut();
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_LOCAL_MACHINE,
+            sub.as_ptr(),
+            0,
+            KEY_READ | KEY_WOW64_64KEY,
+            &mut hkey,
+        )
+    } == ERROR_SUCCESS
+    {
+        let mut kind = 0u32;
+        let mut data = 0u32;
+        let mut size = 4u32;
+        let rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                val.as_ptr(),
+                std::ptr::null_mut(),
+                &mut kind,
+                &mut data as *mut u32 as *mut u8,
+                &mut size,
+            )
+        };
+        unsafe { RegCloseKey(hkey) };
+        if rc == ERROR_SUCCESS && kind == REG_DWORD {
+            ubr = data;
+        }
+    }
+    (major, minor, build, ubr)
+}
+
+fn win10_dpc_platform_id(settings: &Value) -> String {
+    let dpc_path = settings_str(settings, "OptimalClockDpcExePath").trim();
+    if dpc_path.is_empty() {
+        return String::new();
+    }
+    let (major, minor, build, ubr) = read_windows_version_parts();
+    let canonical = full_windows_path(Path::new(dpc_path));
+    let source_id = sha256_upper_hex(canonical.to_uppercase().as_bytes());
+    format!("win10-dpc-exe-v1/{major}.{minor}.{build}.{ubr}/{DPC_EXE_SHA256}/{source_id}")
+}
+
+fn compute_custom_platform(settings: &Value) -> String {
+    if is_windows_11() {
+        let (major, minor, build, _) = read_windows_version_parts();
+        format!("win11-custom-v1/{major}.{minor}.{build}.0")
+    } else {
+        let base = win10_dpc_platform_id(settings);
+        if base.is_empty() {
+            String::new()
+        } else {
+            format!("{base}/custom-v1")
+        }
+    }
+}
+
+fn compute_scan_platform(settings: &Value, is_algorithm_scan: bool) -> String {
+    if is_windows_11() {
+        // PendulumFramePolicy.AutomaticPrepared requires OptimalClockScanPlatform == "" on Win11.
+        String::new()
+    } else {
+        let base = win10_dpc_platform_id(settings);
+        if base.is_empty() {
+            String::new()
+        } else if is_algorithm_scan {
+            format!("{base}/algorithms-v1")
+        } else {
+            base
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ClockEnvStepDisk {
+    key: String,
+    identity: String,
+    original: String,
+    applied: String,
+    #[serde(default)]
+    attempted: bool,
+    #[serde(default)]
+    verified: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct ClockEnvBackupDisk {
+    schema: i32,
+    id: String,
+    kind: String,
+    machine: String,
+    sid: String,
+    entry_id: String,
+    inheritance: String,
+    boot_id: String,
+    phase: String,
+    updated_utc: String,
+    steps: Vec<ClockEnvStepDisk>,
+}
+
+/// Escapes a JSON string identically to .NET `System.Text.Encodings.Web.JavaScriptEncoder.Default`.
+fn write_dotnet_default_escaped_json_string(out: &mut String, s: &str) {
+    use std::fmt::Write as _;
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str(r"\u0022"),
+            '\\' => out.push_str(r"\\"),
+            '\u{0008}' => out.push_str(r"\b"),
+            '\u{000C}' => out.push_str(r"\f"),
+            '\n' => out.push_str(r"\n"),
+            '\r' => out.push_str(r"\r"),
+            '\t' => out.push_str(r"\t"),
+            '&' => out.push_str(r"\u0026"),
+            '<' => out.push_str(r"\u003C"),
+            '>' => out.push_str(r"\u003E"),
+            '+' => out.push_str(r"\u002B"),
+            '\'' => out.push_str(r"\u0027"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04X}", c as u32);
+            }
+            c if (c as u32) >= 0x7F => {
+                let mut utf16 = [0u16; 2];
+                for unit in c.encode_utf16(&mut utf16) {
+                    let _ = write!(out, "\\u{unit:04X}");
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Normalizes an ISO-8601 timestamp to match .NET `System.Text.Json` `DateTimeOffset` serialization:
+/// `Z`/`z` becomes `+00:00`, fractional seconds are trimmed of trailing zeros (up to 7 digits),
+/// and `+` is NOT escaped to `\u002B` (matching `Utf8JsonWriter.WriteStringValue(DateTimeOffset)`).
+fn normalize_dotnet_datetime_offset(raw: &str) -> String {
+    let s = raw.trim();
+    let Some(t_pos) = s.find('T').or_else(|| s.find('t')) else {
+        return s.to_string();
+    };
+    let date_part = &s[..t_pos];
+    let rest = &s[t_pos + 1..];
+    let (time_body, tz_part) = if let Some(stripped) = rest.strip_suffix('Z').or_else(|| rest.strip_suffix('z')) {
+        (stripped, "+00:00")
+    } else if let Some(pos) = rest.rfind(|c| c == '+' || c == '-') {
+        (&rest[..pos], &rest[pos..])
+    } else {
+        (rest, "+00:00")
+    };
+    let normalized_time = if let Some((hms, frac)) = time_body.split_once('.') {
+        let clamped = if frac.len() > 7 { &frac[..7] } else { frac };
+        let trimmed = clamped.trim_end_matches('0');
+        if trimmed.is_empty() {
+            hms.to_string()
+        } else {
+            format!("{hms}.{trimmed}")
+        }
+    } else {
+        time_body.to_string()
+    };
+    format!("{date_part}T{normalized_time}{tz_part}")
+}
+
+fn serialize_clock_env_backup_csharp_compact(b: &ClockEnvBackupDisk) -> String {
+    use std::fmt::Write as _;
+    let restored = b.phase == "Restored";
+    let settled = b.phase == "Applied" || b.phase == "Restored";
+    let attempted = b.steps.iter().any(|s| s.attempted);
+    let updated_utc = normalize_dotnet_datetime_offset(&b.updated_utc);
+
+    let mut out = String::with_capacity(512);
+    out.push_str(r#"{"Schema":"#);
+    let _ = write!(&mut out, "{}", b.schema);
+    out.push_str(r#","Id":"#);
+    write_dotnet_default_escaped_json_string(&mut out, &b.id);
+    out.push_str(r#","Kind":"#);
+    write_dotnet_default_escaped_json_string(&mut out, &b.kind);
+    out.push_str(r#","Machine":"#);
+    write_dotnet_default_escaped_json_string(&mut out, &b.machine);
+    out.push_str(r#","Sid":"#);
+    write_dotnet_default_escaped_json_string(&mut out, &b.sid);
+    out.push_str(r#","EntryId":"#);
+    write_dotnet_default_escaped_json_string(&mut out, &b.entry_id);
+    out.push_str(r#","Inheritance":"#);
+    write_dotnet_default_escaped_json_string(&mut out, &b.inheritance);
+    out.push_str(r#","BootId":"#);
+    write_dotnet_default_escaped_json_string(&mut out, &b.boot_id);
+    out.push_str(r#","Phase":"#);
+    write_dotnet_default_escaped_json_string(&mut out, &b.phase);
+    out.push_str(r#","UpdatedUtc":""#);
+    // DateTimeOffset is written directly by Utf8JsonWriter without escaping `+`.
+    for ch in updated_utc.chars() {
+        match ch {
+            '"' => out.push_str(r"\u0022"),
+            '\\' => out.push_str(r"\\"),
+            c => out.push(c),
+        }
+    }
+    out.push_str(r#"","Steps":["#);
+    for (idx, step) in b.steps.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push_str(r#"{"Key":"#);
+        write_dotnet_default_escaped_json_string(&mut out, &step.key);
+        out.push_str(r#","Identity":"#);
+        write_dotnet_default_escaped_json_string(&mut out, &step.identity);
+        out.push_str(r#","Original":"#);
+        write_dotnet_default_escaped_json_string(&mut out, &step.original);
+        out.push_str(r#","Applied":"#);
+        write_dotnet_default_escaped_json_string(&mut out, &step.applied);
+        out.push_str(r#","Attempted":"#);
+        out.push_str(if step.attempted { "true" } else { "false" });
+        out.push_str(r#","Verified":"#);
+        out.push_str(if step.verified { "true" } else { "false" });
+        out.push('}');
+    }
+    out.push_str(r#"],"Restored":"#);
+    out.push_str(if restored { "true" } else { "false" });
+    out.push_str(r#","Settled":"#);
+    out.push_str(if settled { "true" } else { "false" });
+    out.push_str(r#","Attempted":"#);
+    out.push_str(if attempted { "true" } else { "false" });
+    out.push('}');
+    out
+}
+
+fn compute_clock_env_backup_digest(b: &ClockEnvBackupDisk) -> String {
+    let compact = serialize_clock_env_backup_csharp_compact(b);
+    sha256_upper_hex(compact.as_bytes())
+}
+
+fn clock_environment_store_dir() -> std::path::PathBuf {
+    if std::env::var("DELTANFD_BACKEND_ISOLATED_ROOT")
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return app_data_root().join("DeltaNFD Clock Environment");
+    }
+    let base = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".to_string());
+    Path::new(&base).join("DeltaNFD Clock Environment")
+}
+
+fn read_clock_environment_revision_in(dir: &Path) -> String {
+    if !dir.is_dir() {
+        return String::new();
+    }
+    let mut digests: Vec<String> = Vec::new();
+    for kind in ["source", "hpet"] {
+        let p = dir.join(format!("{kind}.json"));
+        if !p.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read(&p) else {
+            continue;
+        };
+        let slice = raw.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(&raw);
+        let Ok(backup) = serde_json::from_slice::<ClockEnvBackupDisk>(slice) else {
+            continue;
+        };
+        digests.push(compute_clock_env_backup_digest(&backup));
+    }
+    if digests.is_empty() {
+        return String::new();
+    }
+    match serde_json::to_string(&digests) {
+        Ok(arr_json) => sha256_upper_hex(arr_json.as_bytes()),
+        Err(_) => String::new(),
+    }
+}
+
+fn read_clock_environment_revision() -> String {
+    read_clock_environment_revision_in(&clock_environment_store_dir())
 }
 
 #[repr(C)]
@@ -75,7 +424,7 @@ pub fn release_timer_100ns(desired: u32) {
 }
 
 pub fn windows_build_number() -> u32 {
-    // Prefer reading CurrentBuildNumber from registry or RtlGetVersion; fallback to GetVersionExW
+    // RtlGetVersion ignores application manifests and returns the true Windows build on Win10 & Win11.
     let mut info = OsVersionInfoW {
         dw_os_version_info_size: std::mem::size_of::<OsVersionInfoW>() as u32,
         dw_major_version: 0,
@@ -84,16 +433,72 @@ pub fn windows_build_number() -> u32 {
         dw_platform_id: 0,
         sz_csd_version: [0; 128],
     };
-    unsafe {
-        if GetVersionExW(&mut info) != 0 && info.dw_build_number >= 10240 {
-            return info.dw_build_number;
+    if unsafe { RtlGetVersion(&mut info) } == 0 && info.dw_build_number >= 10240 {
+        return info.dw_build_number;
+    }
+    // Fallback to HKLM CurrentBuildNumber if RtlGetVersion ever fails.
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
+        KEY_WOW64_64KEY,
+    };
+    let sub: Vec<u16> = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let val: Vec<u16> = "CurrentBuildNumber"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut hkey: HKEY = std::ptr::null_mut();
+    if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, sub.as_ptr(), 0, KEY_READ | KEY_WOW64_64KEY, &mut hkey) }
+        == ERROR_SUCCESS
+    {
+        let mut kind = 0u32;
+        let mut size = 64u32;
+        let mut buf = vec![0u8; size as usize];
+        let rc = unsafe {
+            RegQueryValueExW(
+                hkey,
+                val.as_ptr(),
+                std::ptr::null_mut(),
+                &mut kind,
+                buf.as_mut_ptr(),
+                &mut size,
+            )
+        };
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        if rc == ERROR_SUCCESS && size >= 2 {
+            let u16s: Vec<u16> = buf[..size as usize]
+                .chunks_exact(2)
+                .map(|c| u16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            let end = u16s.iter().position(|&c| c == 0).unwrap_or(u16s.len());
+            if let Ok(b) = String::from_utf16_lossy(&u16s[..end]).trim().parse::<u32>() {
+                return b;
+            }
         }
     }
-    22000
+    0
 }
 
 pub fn is_windows_11() -> bool {
     windows_build_number() >= 22000
+}
+
+/// Lightweight read-only probe checking whether a global 0.5ms timer request is observable
+/// from an independent requestless child process. Returns (before_100ns, reachable, median_ms).
+pub fn probe_global_timer_reachability() -> Option<(u32, bool, f64)> {
+    let before = query_current_100ns();
+    let (mut child, _granted, _cur) = OptimalClockManager::spawn_holder(5000).ok()?;
+    let meas = OptimalClockManager::run_requestless_measure(11, 0);
+    let _ = child.kill();
+    let _ = child.wait();
+    let (st, _, _) = meas.ok()?;
+    let reachable = st.median <= 2.5;
+    Some((before, reachable, st.median))
 }
 
 fn qpc_now() -> i64 {
@@ -210,6 +615,16 @@ pub fn try_run_probe_child(args: &[String]) -> Option<i32> {
                 .get(2)
                 .and_then(|s| s.parse::<i32>().ok())
                 .unwrap_or(0);
+            if let Some(aff_arg) = args.get(3) {
+                if let Some((g_str, m_str)) = aff_arg.split_once(':') {
+                    if let (Ok(g), Ok(m)) = (
+                        g_str.parse::<u16>(),
+                        u64::from_str_radix(m_str.trim_start_matches("0x"), 16),
+                    ) {
+                        let _ = pin_current_thread_group_affinity(g, m);
+                    }
+                }
+            }
             let before = query_current_100ns();
             let st = measure_sleep_1ms(samples, spin);
             let after = query_current_100ns();
@@ -436,6 +851,21 @@ pub struct OptimalClockManager {
     state: Mutex<ClockRuntime>,
 }
 
+pub(crate) fn parse_resolution_100ns(args: &Value) -> Result<Option<u32>, String> {
+    let Some(raw) = args.get("resolution100ns") else {
+        return Ok(None);
+    };
+    if raw.is_null() {
+        return Ok(None);
+    }
+    let Some(v) = raw.as_u64() else {
+        return Err("resolution100ns 参数格式无效或为负数。".to_string());
+    };
+    u32::try_from(v)
+        .map(Some)
+        .map_err(|_| "resolution100ns 超出 32 位无符号整数范围。".to_string())
+}
+
 impl OptimalClockManager {
     pub fn new() -> Self {
         Self {
@@ -444,7 +874,24 @@ impl OptimalClockManager {
     }
 
     pub fn snapshot(&self) -> OptimalClockSnapshot {
-        let rt = self.state.lock().unwrap();
+        let mut rt = self.state.lock().unwrap();
+        // Detect unexpectedly exited holder children via try_wait()!
+        if let Some(ref mut child) = rt.holder {
+            if matches!(child.try_wait(), Ok(Some(_)) | Err(_)) {
+                rt.holder = None;
+                rt.holding = false;
+                rt.verified_global = false;
+                rt.kernel_resolution_verified = false;
+                rt.has_error = true;
+                rt.message = "钟摆持有进程已异常退出，请重新同步帧格。".to_string();
+            }
+        }
+        if let Some(ref mut dpc) = rt.dpc_holder {
+            if matches!(dpc.try_wait(), Ok(Some(_)) | Err(_)) {
+                rt.dpc_holder = None;
+                rt.dpc_process_verified = false;
+            }
+        }
         let settings = read_app_settings_json();
         let use_custom = settings_bool(&settings, "OptimalClockUseCustomResolution", false);
         let saved = if use_custom {
@@ -453,11 +900,22 @@ impl OptimalClockManager {
             settings_u32(&settings, "OptimalClockResolution100ns", 0)
         };
         let exp_win10 = !is_windows_11();
+        let has_verified_meta = if use_custom {
+            !settings_str(&settings, "OptimalClockCustomVerifiedUtc")
+                .trim()
+                .is_empty()
+        } else {
+            !settings_str(&settings, "OptimalClockScanUtc")
+                .trim()
+                .is_empty()
+                || settings_u32(&settings, "OptimalClockBestStable100ns", 0) >= 5000
+                || saved == 5000
+        };
         OptimalClockSnapshot {
             clock_value_protocol_version: 1,
             custom_resolution_active: use_custom,
             sleep_test: rt.sleep_test.clone(),
-            prepared: saved >= 5000,
+            prepared: (5000..=156250).contains(&saved) && has_verified_meta,
             saved_resolution100ns: saved,
             uses_game_default: saved == 5000,
             supported: true,
@@ -596,13 +1054,27 @@ impl OptimalClockManager {
     }
 
     fn run_requestless_measure(samples: i32, spin: i32) -> Result<(SampleStats, u32, u32), String> {
+        Self::run_requestless_measure_with_affinity(samples, spin, None)
+    }
+
+    fn run_requestless_measure_with_affinity(
+        samples: i32,
+        spin: i32,
+        affinity: Option<(u16, u64)>,
+    ) -> Result<(SampleStats, u32, u32), String> {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let mut args = vec![
+            "--optimal-clock-measure".to_string(),
+            samples.to_string(),
+            spin.to_string(),
+        ];
+        if let Some((group, mask)) = affinity {
+            if mask != 0 {
+                args.push(format!("{group}:0x{mask:X}"));
+            }
+        }
         let output = Command::new(exe)
-            .args([
-                "--optimal-clock-measure",
-                &samples.to_string(),
-                &spin.to_string(),
-            ])
+            .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -633,10 +1105,102 @@ impl OptimalClockManager {
         Ok((stats, before, after))
     }
 
+    pub fn is_ready_for_timer_ignore(&self) -> bool {
+        let mut rt = self.state.lock().unwrap();
+        if !rt.holding || rt.has_error || rt.resolution_100ns < 5000 {
+            return false;
+        }
+        let holder_alive = match rt.holder.as_mut() {
+            Some(child) => matches!(child.try_wait(), Ok(None)),
+            None => false,
+        };
+        if !holder_alive {
+            return false;
+        }
+        let cur = query_current_100ns();
+        if cur == 0 {
+            return false;
+        }
+        if rt.dpc_process_verified && !rt.verified_global {
+            return cur <= 10000;
+        }
+        if !rt.verified_global {
+            return false;
+        }
+        cur <= rt.resolution_100ns.saturating_add(150)
+    }
+
+    fn current_holding_resolution(&self) -> Option<u32> {
+        let mut rt = self.state.lock().unwrap();
+        if !rt.holding || rt.resolution_100ns < 5000 {
+            return None;
+        }
+        let alive = rt
+            .holder
+            .as_mut()
+            .is_some_and(|c| matches!(c.try_wait(), Ok(None)));
+        alive.then_some(rt.resolution_100ns)
+    }
+
+    fn restore_previous_hold_if_frame_active(&self, prev_res: Option<u32>) {
+        if let Some(res) = prev_res {
+            let settings = read_app_settings_json();
+            if settings_bool(&settings, "FrameModeActive", false)
+                && settings_bool(&settings, "FramePendulumEnabled", true)
+            {
+                let _ = self.apply(Some(res));
+            }
+        }
+    }
+
+    /// Auto-apply or release Optimal Clock in sync with Frame Mode + FramePendulumEnabled.
+    pub fn sync_for_frame(&self, settings: &Value) -> OperationResult {
+        if !settings_bool(settings, "FrameModeActive", false)
+            || !settings_bool(settings, "FramePendulumEnabled", true)
+        {
+            return self.release();
+        }
+        let use_custom = settings_bool(settings, "OptimalClockUseCustomResolution", false);
+        let saved = if use_custom {
+            settings_u32(settings, "OptimalClockCustomResolution100ns", 0)
+        } else {
+            settings_u32(settings, "OptimalClockResolution100ns", 0)
+        };
+        let has_verified_meta = if use_custom {
+            !settings_str(settings, "OptimalClockCustomVerifiedUtc")
+                .trim()
+                .is_empty()
+        } else {
+            !settings_str(settings, "OptimalClockScanUtc")
+                .trim()
+                .is_empty()
+                || settings_u32(settings, "OptimalClockBestStable100ns", 0) >= 5000
+        };
+        if !(5000..=156250).contains(&saved) || !has_verified_meta {
+            let _ = self.release();
+            let mut rt = self.state.lock().unwrap();
+            rt.has_error = false;
+            rt.message = "帧格已开启；请先扫描最佳值或验证保存自定义值。".to_string();
+            return OperationResult::ok(rt.message.clone());
+        }
+        // If already holding this exact target and holder child is still alive, keep holding cleanly.
+        {
+            let mut rt = self.state.lock().unwrap();
+            if rt.holding && rt.resolution_100ns == saved {
+                if let Some(ref mut child) = rt.holder {
+                    if matches!(child.try_wait(), Ok(None)) {
+                        return OperationResult::ok(rt.message.clone());
+                    }
+                }
+            }
+        }
+        self.apply(Some(saved))
+    }
+
     pub fn apply(&self, resolution: Option<u32>) -> OperationResult {
         let settings = read_app_settings_json();
         if !settings_bool(&settings, "FrameModeActive", false)
-            || !settings_bool(&settings, "FramePendulumEnabled", false)
+            || !settings_bool(&settings, "FramePendulumEnabled", true)
         {
             return OperationResult::fail("请先开启一键帧格及其中的「钟摆计划」开关。");
         }
@@ -663,7 +1227,8 @@ impl OptimalClockManager {
                 rt.enabled = true;
                 rt.resolution_100ns = target;
                 rt.granted_100ns = granted;
-                rt.kernel_resolution_verified = (cur as i64 - target as i64).abs() <= 150;
+                rt.kernel_resolution_verified =
+                    cur > 0 && cur <= target.saturating_add(150);
                 if let Ok((st, _, _)) = meas {
                     rt.requestless_ms = Some(st.median);
                     let global = st.median <= 2.5 && rt.kernel_resolution_verified;
@@ -735,22 +1300,36 @@ impl OptimalClockManager {
             .and_then(Value::as_bool)
             .unwrap_or(false);
         if exe_path.is_empty() {
-            let _ = update_app_settings_json(|m| {
+            if let Err(e) = update_app_settings_json(|m| {
                 m.insert("OptimalClockDpcExePath".to_string(), Value::String(String::new()));
-            });
+                m.insert(
+                    "OptimalClockDpcAcceptedSha".to_string(),
+                    Value::String(String::new()),
+                );
+            }) {
+                return OperationResult::fail(format!("清除 DPC 路径失败：{e}"));
+            }
             return OperationResult::ok("已清除自备 DPC 工具路径。");
         }
         if !confirmed {
             return OperationResult::fail("请先确认后再保存自备 DPC 工具路径。");
         }
         let path = Path::new(exe_path);
+        if has_reparse_point_in_chain(path) {
+            return OperationResult::fail("DPC 文件与记录路径不能经过重解析点。");
+        }
         if let Err(e) = Self::verify_dpc_exe(path) {
             return OperationResult::fail(e);
         }
+        let canonical = full_windows_path(path);
         if let Err(e) = update_app_settings_json(|m| {
             m.insert(
                 "OptimalClockDpcExePath".to_string(),
-                Value::String(exe_path.to_string()),
+                Value::String(canonical.clone()),
+            );
+            m.insert(
+                "OptimalClockDpcAcceptedSha".to_string(),
+                Value::String(DPC_EXE_SHA256.to_string()),
             );
         }) {
             return OperationResult::fail(format!("保存 DPC 路径失败：{e}"));
@@ -807,8 +1386,98 @@ impl OptimalClockManager {
     }
 
     pub fn scan(&self, ctx: &BackendCommandContext, quick: bool, mode_label: &str) -> OperationResult {
+        let compatibility_only = ctx
+            .args
+            .get("compatibilityOnly")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let prev_hold = if compatibility_only {
+            self.current_holding_resolution()
+        } else {
+            None
+        };
         let _ = self.release();
+        let res = self.scan_inner(ctx, quick, mode_label, compatibility_only);
+        if compatibility_only {
+            self.restore_previous_hold_if_frame_active(prev_hold);
+        }
+        res
+    }
+
+    fn scan_inner(
+        &self,
+        ctx: &BackendCommandContext,
+        quick: bool,
+        mode_label: &str,
+        compatibility_only: bool,
+    ) -> OperationResult {
         let is_burst = mode_label.contains("burst-scan");
+        let dpc_algorithm_scan = ctx
+            .args
+            .get("dpcAlgorithmScan")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let scan_mode: i32 = if mode_label == "procman.clock.burst-scan.v1" {
+            2 // FirstPassing
+        } else if is_burst {
+            3 // FullRange
+        } else {
+            match ctx.args.get("scanMode") {
+                Some(Value::Number(n)) => n.as_i64().unwrap_or(0).clamp(0, 3) as i32,
+                Some(Value::String(s)) => match s.trim().to_ascii_lowercase().as_str() {
+                    "stablelatency" | "stable" | "1" => 1,
+                    "firstpassing" | "2" => 2,
+                    "fullrange" | "3" => 3,
+                    _ => 0,
+                },
+                _ => 0,
+            }
+        };
+
+        // Parse optional sampling CPU / affinity mask args (burst-scan.v4/v5/v6/v7).
+        let mut sampling_affinity: Option<(u16, u64)> = None;
+        let mut sampling_cpu_json: Option<Value> = None;
+        let mut sampling_mask_json: Option<Value> = None;
+        if mode_label == "procman.clock.burst-scan.v4" {
+            sampling_affinity = Some((0, 1u64 << 0));
+        } else if mode_label == "procman.clock.burst-scan.v5" {
+            sampling_affinity = Some((0, 1u64 << 2));
+        } else if let Some(aff) = ctx.args.get("affinity").and_then(Value::as_object) {
+            let group = aff
+                .get("group")
+                .or_else(|| aff.get("Group"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u16;
+            let mask = aff
+                .get("mask")
+                .or_else(|| aff.get("Mask"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            if mask == 0 {
+                return OperationResult::fail("采样处理器掩码无效（不能为空）。");
+            }
+            sampling_affinity = Some((group, mask));
+            sampling_mask_json = Some(json!({ "Group": group, "Mask": mask }));
+        } else if let Some(cpu) = ctx.args.get("cpu").and_then(Value::as_object) {
+            let group = cpu
+                .get("group")
+                .or_else(|| cpu.get("Group"))
+                .and_then(Value::as_u64)
+                .unwrap_or(0) as u16;
+            let index = cpu
+                .get("index")
+                .or_else(|| cpu.get("Index"))
+                .and_then(Value::as_i64)
+                .unwrap_or(-1);
+            if !(0..64).contains(&index) {
+                return OperationResult::fail("采样逻辑 CPU 编号无效（需在 0–63 范围内）。");
+            }
+            let mask = 1u64 << (index as u32);
+            sampling_affinity = Some((group, mask));
+            sampling_cpu_json = Some(json!({ "Group": group, "Index": index }));
+            sampling_mask_json = Some(json!({ "Group": group, "Mask": mask }));
+        }
+
         let cpu_count = std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(4);
@@ -822,10 +1491,16 @@ impl OptimalClockManager {
             Some(10),
             "clock-scan",
         );
-        let candidates: &[u32] = if quick {
-            &[5000, 5070, 5200, 6000, 8000, 10000]
+        let candidates: &[u32] = if is_burst {
+            if quick {
+                &[5000, 5050, 5100, 5200, 5300, 5500, 5800, 6000]
+            } else {
+                &[5000, 5030, 5060, 5100, 5130, 5200, 5300, 5400, 5500, 5700, 6000]
+            }
+        } else if quick {
+            &[5100, 5130, 5200, 5500, 6000, 8000, 10000]
         } else {
-            &[5000, 5050, 5070, 5100, 5200, 5500, 6000, 7500, 10000]
+            &[5100, 5130, 5200, 5300, 5500, 6000, 7500, 10000]
         };
         let samples = if quick { 21 } else { 41 };
         let mut load_child = if load_threads > 0 {
@@ -835,6 +1510,7 @@ impl OptimalClockManager {
         };
         let mut best_typical: Option<(u32, SampleStats)> = None;
         let mut best_stable: Option<(u32, SampleStats)> = None;
+        let mut first_passing: Option<(u32, SampleStats)> = None;
         for (i, &cand) in candidates.iter().enumerate() {
             if ctx.is_cancelled() {
                 if let Some(mut c) = load_child.take() {
@@ -850,27 +1526,39 @@ impl OptimalClockManager {
                 "clock-scan",
             );
             if let Ok((mut child, _, _)) = Self::spawn_holder(cand) {
-                let measured = Self::run_requestless_measure(samples, 0);
+                let measured =
+                    Self::run_requestless_measure_with_affinity(samples, 0, sampling_affinity);
+                let holder_alive = matches!(child.try_wait(), Ok(None));
                 let _ = child.kill();
                 let _ = child.wait();
-                if let Ok((st, _, _)) = measured {
-                    let better_typ = match &best_typical {
-                        None => true,
-                        Some((_, prev)) => st.median < prev.median,
-                    };
-                    if better_typ {
-                        best_typical = Some((cand, st.clone()));
-                    }
-                    let better_stab = match &best_stable {
-                        None => true,
-                        Some((_, prev)) => {
-                            st.over130_pct < prev.over130_pct
-                                || ((st.over130_pct - prev.over130_pct).abs() < 0.1
-                                    && st.p95 < prev.p95)
+                if holder_alive {
+                    if let Ok((st, _, _)) = measured {
+                        let better_typ = match &best_typical {
+                            None => true,
+                            Some((_, prev)) => st.median < prev.median,
+                        };
+                        if better_typ {
+                            best_typical = Some((cand, st.clone()));
                         }
-                    };
-                    if better_stab {
-                        best_stable = Some((cand, st));
+                        let better_stab = match &best_stable {
+                            None => true,
+                            Some((_, prev)) => {
+                                st.over130_pct < prev.over130_pct
+                                    || ((st.over130_pct - prev.over130_pct).abs() < 0.1
+                                        && st.p95 < prev.p95)
+                            }
+                        };
+                        if better_stab {
+                            best_stable = Some((cand, st.clone()));
+                        }
+                        if scan_mode == 2
+                            && first_passing.is_none()
+                            && st.over130_pct <= 5.0
+                            && st.median <= 1.25
+                        {
+                            first_passing = Some((cand, st));
+                            break;
+                        }
                     }
                 }
             }
@@ -879,32 +1567,77 @@ impl OptimalClockManager {
             let _ = c.kill();
             let _ = c.wait();
         }
-        let Some((win_res, win_st)) = best_stable.clone().or_else(|| best_typical.clone()) else {
+        let chosen = match scan_mode {
+            2 => first_passing.or_else(|| best_stable.clone()).or_else(|| best_typical.clone()),
+            0 => best_typical.clone().or_else(|| best_stable.clone()),
+            _ => best_stable.clone().or_else(|| best_typical.clone()),
+        };
+        let Some((win_res, win_st)) = chosen else {
             return OperationResult::fail("扫描未得到有效的候选测量结果，原设置保持不变。");
         };
         let typ_res = best_typical.as_ref().map(|(r, _)| *r).unwrap_or(win_res);
         let typ_med = best_typical.as_ref().map(|(_, s)| s.median).unwrap_or(win_st.median);
         let now = utc_now_iso();
-        let _ = update_app_settings_json(|m| {
-            m.insert("OptimalClockUseCustomResolution".to_string(), Value::Bool(false));
-            m.insert("OptimalClockResolution100ns".to_string(), json!(win_res));
-            m.insert("OptimalClockScanUtc".to_string(), Value::String(now.clone()));
-            m.insert("OptimalClockBestTypical100ns".to_string(), json!(typ_res));
-            m.insert("OptimalClockBestStable100ns".to_string(), json!(win_res));
-        });
+        let current_settings = read_app_settings_json();
+        let scan_platform =
+            compute_scan_platform(&current_settings, is_burst || dpc_algorithm_scan);
+        let scan_env = read_clock_environment_revision();
+        if !compatibility_only {
+            if let Err(e) = update_app_settings_json(|m| {
+                m.insert("OptimalClockUseCustomResolution".to_string(), Value::Bool(false));
+                m.insert("OptimalClockResolution100ns".to_string(), json!(win_res));
+                m.insert("OptimalClockScanUtc".to_string(), Value::String(now.clone()));
+                m.insert("OptimalClockBestTypical100ns".to_string(), json!(typ_res));
+                m.insert("OptimalClockBestStable100ns".to_string(), json!(win_res));
+                m.insert("OptimalClockScanMode".to_string(), json!(scan_mode));
+                m.insert(
+                    "OptimalClockScanPlatform".to_string(),
+                    Value::String(scan_platform.clone()),
+                );
+                m.insert(
+                    "OptimalClockScanEnvironment".to_string(),
+                    Value::String(scan_env.clone()),
+                );
+                m.insert(
+                    "OptimalClockScanLoadThreads".to_string(),
+                    json!(load_threads as i32),
+                );
+                if let Some(ref c) = sampling_cpu_json {
+                    m.insert("OptimalClockSamplingCpu".to_string(), c.clone());
+                }
+                if let Some(ref mk) = sampling_mask_json {
+                    m.insert("OptimalClockSamplingMask".to_string(), mk.clone());
+                }
+            }) {
+                return OperationResult::fail(format!("扫描结果保存失败：{e}"));
+            }
+        }
         let cond_str = if is_burst {
-            format!("BurstLoad({load_threads}T)+P95+Over1.30ms")
+            format!("BurstLoad({load_threads}T)+Mode({scan_mode})+P95+Over1.30ms")
+        } else if scan_mode == 1 {
+            "StableLatency+P95+Over1.30ms".to_string()
         } else {
-            "IdleBaseline+P95+Over1.30ms".to_string()
+            "LowestLatency+P95+Over1.30ms".to_string()
         };
-        let msg = format!(
-            "钟摆扫描完成：推荐锁定 {:.4} ms（稳定中位 {:.4} ms，P95 {:.4} ms，超 1.3ms {:.1}%；最低延迟 {:.4} ms）。",
-            win_res as f64 / 10000.0,
-            win_st.median,
-            win_st.p95,
-            win_st.over130_pct,
-            typ_res as f64 / 10000.0
-        );
+        let msg = if compatibility_only {
+            format!(
+                "钟摆兼容性检测完成（未改写原设置）：参考锁定 {:.4} ms（稳定中位 {:.4} ms，P95 {:.4} ms，超 1.3ms {:.1}%；最低延迟 {:.4} ms）。",
+                win_res as f64 / 10000.0,
+                win_st.median,
+                win_st.p95,
+                win_st.over130_pct,
+                typ_res as f64 / 10000.0
+            )
+        } else {
+            format!(
+                "钟摆扫描完成：推荐锁定 {:.4} ms（稳定中位 {:.4} ms，P95 {:.4} ms，超 1.3ms {:.1}%；最低延迟 {:.4} ms）。",
+                win_res as f64 / 10000.0,
+                win_st.median,
+                win_st.p95,
+                win_st.over130_pct,
+                typ_res as f64 / 10000.0
+            )
+        };
         {
             let mut rt = self.state.lock().unwrap();
             rt.best_typical = Some(typ_res);
@@ -922,6 +1655,11 @@ impl OptimalClockManager {
                 "scan",
                 json!({
                     "modeLabel": mode_label,
+                    "scanMode": scan_mode,
+                    "dpcAlgorithmScan": dpc_algorithm_scan,
+                    "samplingAffinity": sampling_affinity,
+                    "scanPlatform": scan_platform,
+                    "scanEnvironment": scan_env,
                     "loadThreads": load_threads,
                     "bestTypical100ns": typ_res,
                     "bestStable100ns": win_res,
@@ -952,10 +1690,10 @@ impl OptimalClockManager {
             },
             _ => -1,
         };
-        let req_res = args
-            .get("resolution100ns")
-            .and_then(Value::as_u64)
-            .map(|v| v as u32);
+        let req_res = match parse_resolution_100ns(args) {
+            Ok(v) => v,
+            Err(e) => return OperationResult::fail(e),
+        };
         let settings = read_app_settings_json();
         match action {
             // 0 = SaveCustom
@@ -964,12 +1702,14 @@ impl OptimalClockManager {
                 if !(5000..=156250).contains(&target) {
                     return OperationResult::fail("自定义范围为 0.5000～15.6250ms。");
                 }
+                let prev_hold = self.current_holding_resolution();
                 let _ = self.release();
                 let verified = match Self::spawn_holder(target) {
                     Ok((mut child, granted, cur)) => {
                         let ok = granted > 0
-                            && (granted as i64 - target as i64).abs() <= 50
-                            && (cur as i64 - target as i64).abs() <= 50;
+                            && granted <= target.saturating_add(50)
+                            && cur > 0
+                            && cur <= target.saturating_add(50);
                         let _ = child.kill();
                         let _ = child.wait();
                         ok
@@ -977,14 +1717,29 @@ impl OptimalClockManager {
                     Err(_) => false,
                 };
                 if !verified {
+                    self.restore_previous_hold_if_frame_active(prev_hold);
                     return OperationResult::fail("自定义值持有与回读核验未通过，未保存。");
                 }
                 let now = utc_now_iso();
-                let _ = update_app_settings_json(|m| {
+                let custom_platform = compute_custom_platform(&settings);
+                let custom_env = read_clock_environment_revision();
+                if let Err(e) = update_app_settings_json(|m| {
                     m.insert("OptimalClockCustomResolution100ns".to_string(), json!(target));
                     m.insert("OptimalClockCustomVerifiedUtc".to_string(), Value::String(now));
                     m.insert("OptimalClockUseCustomResolution".to_string(), Value::Bool(true));
-                });
+                    m.insert(
+                        "OptimalClockCustomPlatform".to_string(),
+                        Value::String(custom_platform),
+                    );
+                    m.insert(
+                        "OptimalClockCustomEnvironment".to_string(),
+                        Value::String(custom_env),
+                    );
+                }) {
+                    self.restore_previous_hold_if_frame_active(prev_hold);
+                    return OperationResult::fail(format!("保存自定义钟摆分辨率失败：{e}"));
+                }
+                self.restore_previous_hold_if_frame_active(prev_hold);
                 OperationResult::ok(format!(
                     "已验证并保存自定义 {:.4}ms；开启帧格后使用，原自动扫描结果保留。",
                     target as f64 / 10000.0
@@ -996,9 +1751,11 @@ impl OptimalClockManager {
                 if auto_val < 5000 {
                     return OperationResult::fail("尚无与当前准备状态匹配的自动保存值，请先完成检测或扫描。");
                 }
-                let _ = update_app_settings_json(|m| {
+                if let Err(e) = update_app_settings_json(|m| {
                     m.insert("OptimalClockUseCustomResolution".to_string(), Value::Bool(false));
-                });
+                }) {
+                    return OperationResult::fail(format!("切换回自动扫描值失败：{e}"));
+                }
                 OperationResult::ok(format!(
                     "已选择原自动保存值 {:.4}ms；自定义记录保留。",
                     auto_val as f64 / 10000.0
@@ -1015,30 +1772,57 @@ impl OptimalClockManager {
                 if !(5000..=156250).contains(&target) {
                     return OperationResult::fail("目标分辨率超出有效范围（0.5000～15.6250ms）。");
                 }
+                let prev_hold = self.current_holding_resolution();
                 let _ = self.release();
-                match Self::spawn_holder(target) {
+                // Read system timer resolution BEFORE spawning holder so `before100ns` is the true pre-hold baseline!
+                let before_hold = query_current_100ns();
+                let op_result = match Self::spawn_holder(target) {
                     Ok((mut child, granted, cur)) => {
                         let meas = Self::run_requestless_measure(41, 0);
+                        // Detect if holder exited prematurely before killing it!
+                        let holder_stayed_alive = matches!(child.try_wait(), Ok(None));
                         let _ = child.kill();
-                        let _ = child.wait();
+                        let exited = child.wait().is_ok();
+                        std::thread::sleep(Duration::from_millis(30));
+                        let after_release = query_current_100ns();
                         match meas {
-                            Ok((st, before, after)) => {
+                            Ok((st, _during_before, _after)) => {
+                                let target_verified = holder_stayed_alive
+                                    && granted > 0
+                                    && granted <= target.saturating_add(150)
+                                    && cur > 0
+                                    && cur <= target.saturating_add(150);
+                                let release_confirmed = exited
+                                    && after_release > 0
+                                    && (after_release + 150 >= before_hold
+                                        || target >= before_hold
+                                        || after_release != cur);
                                 let msg = format!(
-                                    "单值 Sleep(1) 测试完成（{:.4} ms）：中位 {:.4} ms，P95 {:.4} ms，超 1.3ms {:.1}%。",
+                                    "单值 Sleep(1) 测试完成（{:.4} ms）：中位 {:.4} ms，P95 {:.4} ms，超 1.3ms {:.1}%{}{}。",
                                     target as f64 / 10000.0,
                                     st.median,
                                     st.p95,
-                                    st.over130_pct
+                                    st.over130_pct,
+                                    if holder_stayed_alive {
+                                        ""
+                                    } else {
+                                        "（持有进程在测试期间提前退出）"
+                                    },
+                                    if release_confirmed {
+                                        ""
+                                    } else {
+                                        "（释放后系统时钟未确认回退）"
+                                    }
                                 );
                                 let res = ClockSleepResult {
                                     custom,
-                                    target_verified: true,
-                                    release_confirmed: true,
+                                    target_verified,
+                                    release_confirmed,
                                     requested100ns: target,
                                     granted100ns: granted,
                                     current100ns: cur,
-                                    before100ns: Some(before),
-                                    after100ns: Some(after),
+                                    before100ns: Some(before_hold),
+                                    after100ns: Some(after_release),
                                     samples: st.samples,
                                     median_ms: Some(st.median),
                                     mean_ms: Some(st.mean),
@@ -1056,24 +1840,21 @@ impl OptimalClockManager {
                         }
                     }
                     Err(e) => OperationResult::fail(e),
-                }
+                };
+                self.restore_previous_hold_if_frame_active(prev_hold);
+                op_result
             }
             _ => OperationResult::fail("未知的钟摆操作，未执行。"),
         }
     }
 
-    pub fn read_timer_requests() -> Value {
-        let fallback_cur = query_current_100ns();
-        match capture_etw_timer_requests() {
-            Ok((rows, kernel_period)) => json!({
+    pub fn read_timer_requests() -> Result<Value, String> {
+        capture_etw_timer_requests().map(|(rows, kernel_period)| {
+            json!({
                 "processes": rows,
                 "kernelPeriod100ns": kernel_period
-            }),
-            Err(_) => json!({
-                "processes": [],
-                "kernelPeriod100ns": fallback_cur
-            }),
-        }
+            })
+        })
     }
 }
 
@@ -1225,11 +2006,13 @@ fn capture_etw_timer_requests() -> Result<(Vec<Value>, u32), String> {
     let total_size = props_size + name_w.len() * 2 + file_w.len() * 2;
     let mut buf = vec![0u8; total_size];
 
+    let session_id = uuid::Uuid::new_v4();
+    let (d1, d2, d3, d4) = session_id.as_fields();
     let session_guid = EtwGuid {
-        data1: 0x1122_3344,
-        data2: 0x5566,
-        data3: 0x7788,
-        data4: [1, 2, 3, 4, 5, 6, 7, 8],
+        data1: d1,
+        data2: d2,
+        data3: d3,
+        data4: *d4,
     };
 
     unsafe {
@@ -1258,7 +2041,8 @@ fn capture_etw_timer_requests() -> Result<(Vec<Value>, u32), String> {
         let st = StartTraceW(&mut handle, name_w.as_ptr(), props);
         if st != 0 {
             let _ = std::fs::remove_dir_all(&temp_dir);
-            return Err(format!("StartTraceW failed: {st}"));
+            return Err(if st == 5 { "Windows 拒绝启动定时器跟踪，请检查管理员权限（StartTraceW failed: 5）。".into() }
+                else { format!("StartTraceW failed: {st}") });
         }
         let en1 = EnableTraceEx2(
             handle,
@@ -1270,8 +2054,8 @@ fn capture_etw_timer_requests() -> Result<(Vec<Value>, u32), String> {
             3000,
             std::ptr::null(),
         );
-        if en1 == 0 {
-            let _ = EnableTraceEx2(
+        let capture = if en1 == 0 {
+            EnableTraceEx2(
                 handle,
                 &KERNEL_POWER_PROVIDER,
                 2, // EVENT_CONTROL_CODE_CAPTURE_STATE
@@ -1280,14 +2064,22 @@ fn capture_etw_timer_requests() -> Result<(Vec<Value>, u32), String> {
                 0,
                 3000,
                 std::ptr::null(),
-            );
+            )
+        } else { 0 };
+        if en1 == 0 && capture == 0 {
             std::thread::sleep(Duration::from_millis(300));
         }
-        let _ = ControlTraceW(handle, std::ptr::null(), props, 1); // EVENT_TRACE_CONTROL_STOP
+        let stop = ControlTraceW(handle, std::ptr::null(), props, 1); // EVENT_TRACE_CONTROL_STOP
+        if let Err(e) = check_timer_trace(en1, capture, stop, (*props).events_lost, (*props).log_buffers_lost) {
+            if stop == 0 { let _ = std::fs::remove_dir_all(&temp_dir); }
+            return Err(e);
+        }
     }
 
-    let output = Command::new("wevtutil.exe")
-        .args(["qe", &etl_str, "/lf:true", "/f:xml"])
+    let tool = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into()))
+        .join("System32").join("wevtutil.exe");
+    let output = Command::new(tool)
+        .args(["qe", &etl_str, "/lf:true", "/f:xml", "/uni:true"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -1298,33 +2090,49 @@ fn capture_etw_timer_requests() -> Result<(Vec<Value>, u32), String> {
     let _ = std::fs::remove_dir_all(&temp_dir);
 
     let out = output.map_err(|e| e.to_string())?;
-    let xml_all = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() { return Err(format!("wevtutil 读取跟踪失败（{}）。", out.status)); }
+    let xml = decode_timer_xml(&out.stdout)?;
+    parse_timer_survey(&xml)
+}
 
-    let mut kernel_period: u32 = 0;
+fn check_timer_trace(enable:u32, capture:u32, stop:u32, lost:u32, buffers:u32) -> Result<(),String> {
+    if stop != 0 { return Err(format!("关闭 ETW 跟踪失败（{stop}）。")); }
+    if enable != 0 { return Err(format!("启用定时器事件失败（{enable}）。")); }
+    if capture != 0 { return Err(format!("采集定时器状态失败（{capture}）。")); }
+    if lost != 0 || buffers != 0 { return Err("ETW 事件丢失，无法确认完整请求列表。".into()); }
+    Ok(())
+}
+
+fn decode_timer_xml(bytes:&[u8]) -> Result<String,String> {
+    if bytes.starts_with(&[0xff,0xfe]) || bytes.get(1) == Some(&0) {
+        if bytes.len() % 2 != 0 { return Err("定时器 XML 字节不完整。".into()); }
+        let words:Vec<_> = bytes.chunks_exact(2).map(|b|u16::from_le_bytes([b[0],b[1]])).collect();
+        return String::from_utf16(&words).map_err(|e|e.to_string());
+    }
+    String::from_utf8(bytes.to_vec()).map_err(|e|e.to_string())
+}
+
+fn parse_timer_survey(xml_all:&str) -> Result<(Vec<Value>,u32),String> {
+    let mut kernel_period = None;
     let mut by_pid: HashMap<i32, (u32, String, bool)> = HashMap::new();
     for chunk in xml_all.split("<Event ").skip(1) {
-        let Some(eid_str) = extract_xml_tag(chunk, "EventID") else {
-            continue;
-        };
-        let eid = eid_str.parse::<u32>().unwrap_or(0);
+        if !chunk.contains("</Event>") { return Err("定时器事件记录不完整。".into()); }
+        let eid = extract_xml_tag(chunk, "EventID").and_then(|v|v.parse::<u32>().ok())
+            .ok_or("无法解析跟踪事件编号。")?;
         if eid != 96 && eid != 97 {
             continue;
         }
         let data = extract_xml_data_map(chunk);
         if eid == 96 {
-            let reqs = parse_etw_u32(data.get("KernelRequestCount")).unwrap_or(0);
-            let period = parse_etw_u32(data.get("KernelRequestedPeriod")).unwrap_or(0);
-            kernel_period = if reqs == 0 { 0 } else { period };
+            let reqs = parse_etw_u32(data.get("KernelRequestCount")).ok_or("未读到内核定时器请求数。")?;
+            kernel_period = Some(if reqs == 0 { 0 } else {
+                parse_etw_u32(data.get("KernelRequestedPeriod")).filter(|p| *p > 0).ok_or("内核定时器周期无效。")?
+            });
         } else if eid == 97 {
-            let Some(pid_u) = parse_etw_u32(data.get("Pid")) else {
-                continue;
-            };
-            let Some(period) = parse_etw_u32(data.get("RequestedPeriod")) else {
-                continue;
-            };
-            if period == 0 || pid_u > i32::MAX as u32 {
-                continue;
-            }
+            let pid_u = parse_etw_u32(data.get("Pid")).filter(|p| *p > 0 && *p <= i32::MAX as u32)
+                .ok_or("定时器事件进程编号无效。")?;
+            let period = parse_etw_u32(data.get("RequestedPeriod")).filter(|p| *p > 0)
+                .ok_or("进程定时器周期无效。")?;
             let pid = pid_u as i32;
             let app_name = data
                 .get("AppName")
@@ -1345,6 +2153,7 @@ fn capture_etw_timer_requests() -> Result<(Vec<Value>, u32), String> {
         }
     }
 
+    let kernel_period = kernel_period.ok_or("未采集到完整的内核定时器状态，无法确认请求数量。")?;
     let mut sorted: Vec<(i32, u32, String, bool)> = by_pid
         .into_iter()
         .map(|(pid, (per, name, ign))| (pid, per, name, ign))
@@ -1399,4 +2208,112 @@ fn capture_etw_timer_requests() -> Result<(Vec<Value>, u32), String> {
     }
 
     Ok((rows, kernel_period))
+}
+
+#[cfg(test)]
+mod clock_tests {
+    #[test]
+    fn timer_failures_are_not_empty_surveys() {
+        for (a,b,c,d,e) in [(5,0,0,0,0),(0,5,0,0,0),(0,0,5,0,0),(0,0,0,1,0),(0,0,0,0,1)] {
+            assert!(super::check_timer_trace(a,b,c,d,e).is_err());
+        }
+        let valid = "<Event xmlns='test'><EventID>96</EventID><Data Name='KernelRequestCount'>0</Data></Event>";
+        let bytes:Vec<u8> = valid.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        assert_eq!(super::parse_timer_survey(&super::decode_timer_xml(&bytes).unwrap()).unwrap(),(vec![],0));
+        for bad in ["", "garbage", "<Event xmlns='test'><EventID>96</EventID></Event>",
+                    "<Event xmlns='test'><EventID>97</EventID></Event>"] {
+            assert!(super::parse_timer_survey(bad).is_err());
+        }
+        assert!(super::parse_timer_survey(&valid.replace(">0<", ">1<")).is_err());
+        assert!(super::parse_timer_survey(&valid.replace("</Event>", "")).is_err());
+    }
+
+    use super::*;
+
+    #[test]
+    fn parse_resolution_100ns_rejects_u64_truncation_and_invalid_values() {
+        assert_eq!(parse_resolution_100ns(&json!({})).unwrap(), None);
+        assert_eq!(parse_resolution_100ns(&json!({ "resolution100ns": null })).unwrap(), None);
+        assert_eq!(parse_resolution_100ns(&json!({ "resolution100ns": 5000 })).unwrap(), Some(5000));
+
+        let wrapped = (1i64 << 32) | 5000;
+        assert!(parse_resolution_100ns(&json!({ "resolution100ns": wrapped })).is_err());
+        assert!(parse_resolution_100ns(&json!({ "resolution100ns": -1 })).is_err());
+    }
+
+    #[test]
+    fn clock_environment_digest_and_revision_match_csharp_golden_vector() {
+        assert_eq!(
+            normalize_dotnet_datetime_offset("2026-12-17T12:34:56Z"),
+            "2026-12-17T12:34:56+00:00"
+        );
+        assert_eq!(
+            normalize_dotnet_datetime_offset("2026-12-17T12:34:56.1234567Z"),
+            "2026-12-17T12:34:56.1234567+00:00"
+        );
+        assert_eq!(
+            normalize_dotnet_datetime_offset("2026-12-17T12:34:56.1200000+00:00"),
+            "2026-12-17T12:34:56.12+00:00"
+        );
+        assert_eq!(
+            normalize_dotnet_datetime_offset("2026-12-17T12:34:56.0000000+00:00"),
+            "2026-12-17T12:34:56+00:00"
+        );
+        assert_eq!(
+            normalize_dotnet_datetime_offset("2026-12-17T20:34:56.5+08:00"),
+            "2026-12-17T20:34:56.5+08:00"
+        );
+
+        let mut esc = String::new();
+        write_dotnet_default_escaped_json_string(&mut esc, "a&b<c>d+e'f\"g\\h中");
+        assert_eq!(esc, r#""a\u0026b\u003Cc\u003Ed\u002Be\u0027f\u0022g\\h\u4E2D""#);
+
+        let backup = ClockEnvBackupDisk {
+            schema: 4,
+            id: "0123456789abcdef0123456789abcdef".to_string(),
+            kind: "hpet".to_string(),
+            machine: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".to_string(),
+            sid: "S-1-5-21-1-2-3-1001".to_string(),
+            entry_id: String::new(),
+            inheritance: String::new(),
+            boot_id: "1234567890".to_string(),
+            phase: "Applied".to_string(),
+            updated_utc: "2026-12-17T12:34:56.1230000Z".to_string(),
+            steps: vec![ClockEnvStepDisk {
+                key: r"ACPI\PNP0103\2&daba3ff&0".to_string(),
+                identity: "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB".to_string(),
+                original: "enabled".to_string(),
+                applied: "disabled".to_string(),
+                attempted: true,
+                verified: true,
+            }],
+        };
+        let compact = serialize_clock_env_backup_csharp_compact(&backup);
+        assert_eq!(
+            compact,
+            r#"{"Schema":4,"Id":"0123456789abcdef0123456789abcdef","Kind":"hpet","Machine":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA","Sid":"S-1-5-21-1-2-3-1001","EntryId":"","Inheritance":"","BootId":"1234567890","Phase":"Applied","UpdatedUtc":"2026-12-17T12:34:56.123+00:00","Steps":[{"Key":"ACPI\\PNP0103\\2\u0026daba3ff\u00260","Identity":"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB","Original":"enabled","Applied":"disabled","Attempted":true,"Verified":true}],"Restored":false,"Settled":true,"Attempted":true}"#
+        );
+        // Exact SHA-256 Digest & Revision generated by .NET 10 System.Text.Json
+        let digest = compute_clock_env_backup_digest(&backup);
+        assert_eq!(
+            digest,
+            "1B11CB002741A77FC5FACDFCD1B4EC095EF0E6D169494DEA2092C9007DAB7CE1"
+        );
+
+        // Test BOM-prefixed disk file produces exact C# ClockEnvironmentRevision
+        let dir = std::env::temp_dir().join(format!(
+            "deltanfd-clock-rev-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend_from_slice(compact.as_bytes());
+        std::fs::write(dir.join("hpet.json"), bytes).unwrap();
+        let rev = read_clock_environment_revision_in(&dir);
+        assert_eq!(
+            rev,
+            "FFBD88D0A1B1967A0C000E7AE43E12477F396DE21B6850954B0EA784172ED498"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

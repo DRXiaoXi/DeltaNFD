@@ -243,6 +243,9 @@ namespace DeltaNFD
         internal BitmapImage? Bitmap => BgImage.Source as BitmapImage;
         internal bool NativeHookInstalled => _presentationHook is not null;
         internal void DisconnectAppWindowSignals() => AppWindow.Changed -= AppWindow_PresentationChanged;
+        private void CancelTrayWorkingSetTrim() { }
+        private void QueueDeskAppearance() { }
+        private void UpdateDeskWallpaperClip() { }
     }
 }
 

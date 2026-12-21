@@ -28,7 +28,7 @@ internal static class BackendOperationGate
                 throw new InvalidOperationException("官方后端正在停止或交接，暂不接收新的操作。");
     }
 
-    private static bool HasControl()
+    internal static bool HasControl()
     {
         for (var lease = Control.Value; lease is not null; lease = lease.Parent)
             if (Volatile.Read(ref lease.Active) != 0) return true;

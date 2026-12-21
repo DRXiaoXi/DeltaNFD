@@ -15,7 +15,10 @@
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <ProjectReference Include="../../src/DeltaNFD.GcAnalysis/DeltaNFD.GcAnalysis.csproj" />
     <ProjectReference Include="../../src/DeltaNFD.Contracts/DeltaNFD.Contracts.csproj" />
+    <ProjectReference Include="../../src/DeltaNFD.AgentBridge/DeltaNFD.AgentBridge.csproj" />
+    <ProjectReference Include="../../src/DeltaNFD.Inspection/DeltaNFD.Inspection.csproj" AdditionalProperties="Platform=x64" />
     <ProjectReference Include="../../src/DeltaNFD.Shared/DeltaNFD.Shared.csproj" AdditionalProperties="Platform=x64" />
     <ProjectReference Include="../../src/DeltaNFD.Execution/DeltaNFD.Execution.csproj" AdditionalProperties="Platform=x64" />
     <ProjectReference Include="../../src/DeltaNFD/DeltaNFD.csproj" AdditionalProperties="Platform=x64" />

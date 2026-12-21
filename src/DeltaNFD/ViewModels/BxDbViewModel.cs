@@ -1356,47 +1356,150 @@ public partial class BxDbViewModel : ObservableObject
             if (ConfirmHook is null || !await ConfirmHook("一键恢复全部备份") || PageAdmission?.Invoke() == false) return;
             Log.Info("扩展库：一键恢复全部备份");
             StatusText = "正在一键恢复…";
-            var bx = await _bx.RestoreAllAsync();
-            var restored = bx.Restored;
-            var errors = bx.Errors.ToList();
-            foreach (var tweak in await _tweaks.GetBackedUpTweaksAsync())
+            var restored = 0;
+            var errors = new List<string>();
+            try
             {
-                var result = await _tweaks.RestoreAsync(tweak);
-                if (result.Success) restored++;
-                else errors.Add($"{tweak}：{result.Message}");
+                var bx = await _bx.RestoreAllAsync();
+                restored += bx.Restored;
+                errors.AddRange(bx.Errors);
+            }
+            catch (Exception ex)
+            {
+                Log.Error("扩展库一键恢复异常", ex);
+                errors.Add("扩展库：" + ex.Message);
             }
 
-            // HasOriginalBackup 为同步属性，前端经 IPC 实现：恢复前先拉取一次状态刷新缓存。
-            await _pagefile.GetInfoAsync();
-            if (_pagefile.HasOriginalBackup)
+            var interruptedByPageAdmission = false;
+            if (PageAdmission?.Invoke() != false)
             {
-                var result = await _pagefile.RestoreOriginalAsync();
-                if (result.Success) restored++;
-                else errors.Add("虚拟内存：" + result.Message);
+                try
+                {
+                    foreach (var tweak in await _tweaks.GetBackedUpTweaksAsync())
+                    {
+                        if (PageAdmission?.Invoke() == false) { interruptedByPageAdmission = true; break; }
+                        try
+                        {
+                            var result = await _tweaks.RestoreAsync(tweak);
+                            if (result.Success) restored++;
+                            else errors.Add($"{tweak}：{result.Message}");
+                        }
+                        catch (Exception ex)
+                        {
+                            Log.Error($"一键恢复深度优化 {tweak} 异常", ex);
+                            errors.Add($"{tweak}：{ex.Message}");
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("一键恢复读取深度优化备份异常", ex);
+                    errors.Add("深度优化：" + ex.Message);
+                }
             }
-            // 一键恢复后系统回到初始状态，全部栏目的勾选意图随之失效；扫描缓存全部作废
-            if (await Task.Run(() => DeltaNFD.Inspection.StartupItemInspection.Store().ReadAll().Count) > 0)
+            else
             {
-                var startupResponse = await _startupCaller.InvokeAsync(DeltaNFD.Backends.BackendCommands.SystemStartupRestoreAll,
-                    DeltaNFD.Backends.BackendJson.EmptyArgs, null, CancellationToken.None);
-                var startup = Services.Backends.BackendResults.Map(startupResponse, "恢复自启动登记");
-                if (!startup.Success) errors.Add(startup.Message);
-                else restored++;
+                interruptedByPageAdmission = true;
             }
-            foreach (var row in AllRows)
+
+            if (PageAdmission?.Invoke() != false)
             {
-                row.HasUserIntent = false;
+                try
+                {
+                    // HasOriginalBackup 为同步属性，前端经 IPC 实现：恢复前先拉取一次状态刷新缓存。
+                    await _pagefile.GetInfoAsync();
+                    if (_pagefile.HasOriginalBackup)
+                    {
+                        if (PageAdmission?.Invoke() == false)
+                        {
+                            interruptedByPageAdmission = true;
+                        }
+                        else
+                        {
+                            var result = await _pagefile.RestoreOriginalAsync();
+                            if (result.Success) restored++;
+                            else errors.Add("虚拟内存：" + result.Message);
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("一键恢复虚拟内存异常", ex);
+                    errors.Add("虚拟内存：" + ex.Message);
+                }
+            }
+            else
+            {
+                interruptedByPageAdmission = true;
+            }
+
+            if (PageAdmission?.Invoke() != false)
+            {
+                try
+                {
+                    // 一键恢复后系统回到初始状态，全部栏目的勾选意图随之失效；扫描缓存全部作废
+                    if (await Task.Run(() => DeltaNFD.Inspection.StartupItemInspection.Store().ReadAll().Count) > 0)
+                    {
+                        if (PageAdmission?.Invoke() == false)
+                        {
+                            interruptedByPageAdmission = true;
+                        }
+                        else
+                        {
+                            var startupResponse = await _startupCaller.InvokeAsync(DeltaNFD.Backends.BackendCommands.SystemStartupRestoreAll,
+                                DeltaNFD.Backends.BackendJson.EmptyArgs, null, CancellationToken.None);
+                            var startup = Services.Backends.BackendResults.Map(startupResponse, "恢复自启动登记");
+                            if (!startup.Success) errors.Add(startup.Message);
+                            else restored++;
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("一键恢复自启动登记异常", ex);
+                    errors.Add("自启动登记：" + ex.Message);
+                }
+            }
+            else
+            {
+                interruptedByPageAdmission = true;
+            }
+
+            if (interruptedByPageAdmission)
+            {
+                errors.Add("栏目离开或游戏状态变化，后续恢复阶段已中止；剩余备份尚未自动恢复，请重新进入页面后再次核对。");
+            }
+            else
+            {
+                foreach (var row in AllRows)
+                {
+                    row.HasUserIntent = false;
+                }
             }
 
             OptimizationScan.Invalidate();
             var restoreMessage = restored == 0 && errors.Count == 0
                 ? "没有可自动恢复的备份；已移除的 APPX 和 OneDrive 需手动重新安装。"
-                : $"已恢复 {restored} 项，失败 {errors.Count} 项。" +
-                  (errors.Count > 0 ? " " + string.Join("；", errors.Take(3)) : " 部分设置需重启生效。") +
-                  " 已移除的 APPX 和 OneDrive 需手动重新安装。";
-            await UpdateBackupSummaryAsync();
-            await LoadItemsAsync();
+                : interruptedByPageAdmission
+                    ? $"已恢复 {restored} 项，后续恢复被中断（{errors.Count} 项未完成）。" + string.Join("；", errors.Take(3))
+                    : $"已恢复 {restored} 项，失败 {errors.Count} 项。" +
+                      (errors.Count > 0 ? " " + string.Join("；", errors.Take(3)) : " 部分设置需重启生效。") +
+                      " 已移除的 APPX 和 OneDrive 需手动重新安装。";
+            try
+            {
+                await UpdateBackupSummaryAsync();
+                await LoadItemsAsync();
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("一键恢复后刷新页面状态失败：" + ex.Message);
+            }
             StatusText = restoreMessage;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("一键恢复流程异常", ex);
+            StatusText = "一键恢复未完成：" + ex.Message;
         }
         finally
         {

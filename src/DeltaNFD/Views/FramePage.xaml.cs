@@ -150,10 +150,10 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
     public string GamePriorityStatusText => FrameSrv.GamePriorityStatusText;
     public string GamePriorityTitle => "提升" + GameTargetService.Default.Current.DisplayName + "进程优先级";
     public bool GamePriorityOptionsEditable => FrameSrv.FeaturesEditable && FrameSrv.GameProcessPriorityEnabled;
-    private static readonly FrameCpuPriority[] CpuPriorityChoices = [FrameCpuPriority.RealTime, FrameCpuPriority.High, FrameCpuPriority.AboveNormal, FrameCpuPriority.Normal, FrameCpuPriority.BelowNormal, FrameCpuPriority.Idle];
+    private static readonly FrameCpuPriority[] CpuPriorityChoices = [FrameCpuPriority.High, FrameCpuPriority.AboveNormal, FrameCpuPriority.Normal, FrameCpuPriority.BelowNormal, FrameCpuPriority.Idle];
     private static readonly FrameIoPriority[] IoPriorityChoices = [FrameIoPriority.High, FrameIoPriority.Normal, FrameIoPriority.Low, FrameIoPriority.VeryLow];
     private static readonly FrameMemoryPriority[] MemoryPriorityChoices = [FrameMemoryPriority.Normal, FrameMemoryPriority.BelowNormal, FrameMemoryPriority.Medium, FrameMemoryPriority.Low, FrameMemoryPriority.VeryLow];
-    public int GameCpuPriorityIndex => Array.IndexOf(CpuPriorityChoices, FrameSrv.GameCpuPriority);
+    public int GameCpuPriorityIndex => Math.Max(0, Array.IndexOf(CpuPriorityChoices, FrameSrv.GameCpuPriority == FrameCpuPriority.RealTime ? FrameCpuPriority.High : FrameSrv.GameCpuPriority));
     public int GameIoPriorityIndex => Array.IndexOf(IoPriorityChoices, FrameSrv.GameIoPriority);
     public int GameMemoryPriorityIndex => Array.IndexOf(MemoryPriorityChoices, FrameSrv.GameMemoryPriority);
     private void GamePrioritySelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -215,7 +215,7 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
         nameof(GameTimerIgnoreStatusText),
         nameof(GamePriorityStatusText), nameof(GamePriorityOptionsEditable), nameof(GameCpuPriorityIndex), nameof(GameIoPriorityIndex), nameof(GameMemoryPriorityIndex),
         nameof(GamePriorityTitle), nameof(TargetLabel),
-        nameof(GameGpuPriorityIndex),
+        nameof(GameGpuPriorityIndex), nameof(GameGpuPriorityOptionsEditable), nameof(GameGpuPriorityTitle), nameof(GameGpuPriorityStatusText),
         nameof(ResponsivenessSelected), nameof(PrioritySelected), nameof(NicSelected), nameof(UsbSelected),
         nameof(PcieSelected),
         nameof(ForegroundSubTogglesEditable), nameof(PowerSaveSubTogglesEditable),
@@ -248,6 +248,7 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
         };
         Unloaded += (_, _) =>
         {
+            if (IsLoaded) return;
             FrameSrv.PropertyChanged -= OnFramePropertyChanged;
             DetachLowFramePreference();
             GameTargetService.Default.Changed -= OnFrameTargetChanged;
@@ -272,7 +273,7 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
             or nameof(IFrameService.GameTimerIgnoreEnabled) or nameof(IFrameService.GameTimerIgnoreStatusText) or nameof(IFrameService.GameTimerIgnoreSupported) or nameof(IFrameService.GameTimerIgnoreHasError)
             or nameof(IFrameService.PendulumPrepared) or nameof(IFrameService.PendulumEnabled) or nameof(IFrameService.PendulumStatusText)
             or nameof(IFrameService.GameProcessPriorityEnabled) or nameof(IFrameService.GameCpuPriority) or nameof(IFrameService.GameIoPriority) or nameof(IFrameService.GameMemoryPriority) or nameof(IFrameService.GamePriorityStatusText)
-            or nameof(IFrameService.GameGpuPriority)
+            or nameof(IFrameService.GameGpuPriority) or nameof(IFrameService.GameGpuPriorityEnabled) or nameof(IFrameService.GameGpuPriorityStatusText)
             or nameof(IFrameService.ForegroundBoostEnabled) or nameof(IFrameService.ForegroundResponsivenessEnabled)
             or nameof(IFrameService.PowerPlanLockText) or nameof(IFrameService.PowerPlanLockEnabled) or nameof(IFrameService.FramePowerLockTargetGuid)
             or nameof(IFrameService.ForegroundPriorityEnabled) or nameof(IFrameService.PowerSaveLatencyEnabled)
@@ -534,11 +535,13 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
                     FrameSrv.PowerPlanLockEnabled = false;
                     FrameSrv.PowerSaveLatencyEnabled = false;
                     if (FrameSrv.CanTogglePendulum) FrameSrv.PendulumEnabled = false;
+                    if (FrameSrv.IsDualCcdArmed && FrameSrv.DualCcdSchedulingEnabled) FrameSrv.DualCcdSchedulingEnabled = false;
                     BeginnerPresetFeedback.Text = "已清空全部随局功能勾选。";
                     break;
                 default:
                     return;
             }
+            SyncFrameBackgroundChoices(AppSettingsStore.Read());
             BeginnerPresetFeedback.Visibility = Visibility.Visible;
             RefreshFeaturePresentation();
             await LoadFrameBackgroundAsync();
@@ -552,29 +555,38 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
 
     private async void RestartDwmButton_Click(object sender, RoutedEventArgs e)
     {
-        var confirm = new ContentDialog
+        try
         {
-            XamlRoot = XamlRoot,
-            Title = "立即重启 DWM？",
-            Content = "DWM 会被结束并由系统立即自动重启，屏幕会闪烁一下（全屏应用会短暂切回桌面），属正常现象。",
-            PrimaryButtonText = "重启",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-        };
+            if (XamlRoot is null) return;
+            var confirm = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "立即重启 DWM？",
+                Content = "DWM 会被结束并由系统立即自动重启，屏幕会闪烁一下（全屏应用会短暂切回桌面），属正常现象。",
+                PrimaryButtonText = "重启",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary,
+            };
 
-        if (await confirm.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary)
-        {
-            return;
+            if (await confirm.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary)
+            {
+                return;
+            }
+
+            var result = await FrameSrv.RestartDwmNowAsync();
+            if (XamlRoot is null) return;
+            await new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = result.Success ? "完成" : "操作失败",
+                Content = result.Message,
+                CloseButtonText = "知道了",
+                DefaultButton = ContentDialogButton.Close,
+            }.ShowWithBackendRecoveryAsync();
         }
-
-        var result = await FrameSrv.RestartDwmNowAsync();
-        await new ContentDialog
+        catch (Exception ex)
         {
-            XamlRoot = XamlRoot,
-            Title = result.Success ? "完成" : "操作失败",
-            Content = result.Message,
-            CloseButtonText = "知道了",
-            DefaultButton = ContentDialogButton.Close,
-        }.ShowWithBackendRecoveryAsync();
+            Log.Error("立即重启 DWM 异常", ex);
+        }
     }
 }

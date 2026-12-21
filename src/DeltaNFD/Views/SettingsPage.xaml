@@ -262,7 +262,7 @@
                         <HyperlinkButton Content="打开发布页面" Padding="4,0" VerticalAlignment="Center" Click="OpenUpdateReleasePage_Click"/>
                         <Button Content="打开下载文件夹" Click="OpenUpdateDownloadFolder_Click" Style="{StaticResource SecondaryButtonStyle}"/>
                     </ui:DeskFlowPanel>
-                    <TextBlock Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" Text="{x:Bind Update.SourceHint}"/>
+                    <TextBlock Style="{StaticResource CaptionStyle}" TextWrapping="Wrap" Text="{x:Bind Update.SourceHint, Mode=OneWay}"/>
                 </StackPanel>
             </Border>
             <!-- 关于 -->
@@ -290,7 +290,6 @@
                     </ui:DeskFlowPanel>
                     <TextBlock Style="{StaticResource WarningTextStyle}" TextWrapping="Wrap" Text="关闭 Defender、禁用更新等高危项会降低系统安全性，请自行权衡并遵守游戏用户协议。"/>
                     <TextBlock Style="{StaticResource NoteStyle}" TextWrapping="Wrap" Text="本软件采用 GPL-3.0-only 许可，完整条款见安装目录 DELTA-NFD-LICENSE.txt。"/>
-                    <TextBlock TextWrapping="Wrap" Text="显卡驱动级设置（低延迟 / 数字振动等）尚未实现，当前为演示数据。" Style="{StaticResource CaptionStyle}"/>
                 </StackPanel>
             </Border>
             <!-- 致谢名单 -->
@@ -381,6 +380,20 @@
                                     </Ellipse.Fill>
                                 </Ellipse>
                                 <TextBlock Text="Sunnis" TextWrapping="Wrap" VerticalAlignment="Center" Style="{StaticResource H2Style}"/>
+                            </ui:DeskFlowPanel>
+                        </Border>
+                        <Border Style="{StaticResource CardBorderStyle}" Padding="12">
+                            <ui:DeskFlowPanel Spacing="12" RowSpacing="6" VerticalAlignment="Center">
+                                <Ellipse Width="60" Height="60" Stroke="{StaticResource AppAccentBrush}" StrokeThickness="1" AutomationProperties.AccessibilityView="Raw">
+                                    <Ellipse.Fill>
+                                        <ImageBrush Stretch="UniformToFill">
+                                            <ImageBrush.ImageSource>
+                                                <BitmapImage UriSource="ms-appx:///Assets/Acknowledgements/assistant-developer-chen.jpg" DecodePixelWidth="120"/>
+                                            </ImageBrush.ImageSource>
+                                        </ImageBrush>
+                                    </Ellipse.Fill>
+                                </Ellipse>
+                                <TextBlock Text="辰" TextWrapping="Wrap" VerticalAlignment="Center" Style="{StaticResource H2Style}"/>
                             </ui:DeskFlowPanel>
                         </Border>
                     </ui:DeskFlowPanel>

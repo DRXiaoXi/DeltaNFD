@@ -48,10 +48,15 @@ public sealed partial class OptimalClockPage
             nameof(SelectedClockValueText), nameof(SleepTestResultText), nameof(ClockValueOperationText), nameof(CanCancelClockValue) }) Raise(name);
     }
     private void CancelClockValue_Click(object sender, RoutedEventArgs e) { _scanCancellation?.Cancel(); _valueOperationText = "正在取消并确认释放临时请求…"; RaiseAll(); }
-    private async void SaveCustomValue_Click(object sender, RoutedEventArgs e) => await RunClockValueAsync(ClockValueAction.SaveCustom);
-    private async void UseAutomaticValue_Click(object sender, RoutedEventArgs e) => await RunClockValueAsync(ClockValueAction.UseAutomatic);
-    private async void TestCustomSleep_Click(object sender, RoutedEventArgs e) => await RunClockValueAsync(ClockValueAction.TestCustomSleep);
-    private async void TestAutomaticSleep_Click(object sender, RoutedEventArgs e) => await RunClockValueAsync(ClockValueAction.TestAutomaticSleep);
+    private async void SaveCustomValue_Click(object sender, RoutedEventArgs e) => await SafeRunClockValueAsync(ClockValueAction.SaveCustom);
+    private async void UseAutomaticValue_Click(object sender, RoutedEventArgs e) => await SafeRunClockValueAsync(ClockValueAction.UseAutomatic);
+    private async void TestCustomSleep_Click(object sender, RoutedEventArgs e) => await SafeRunClockValueAsync(ClockValueAction.TestCustomSleep);
+    private async void TestAutomaticSleep_Click(object sender, RoutedEventArgs e) => await SafeRunClockValueAsync(ClockValueAction.TestAutomaticSleep);
+    private async Task SafeRunClockValueAsync(ClockValueAction action)
+    {
+        try { await RunClockValueAsync(action); }
+        catch (Exception ex) { _valueOperationText = "分辨率操作异常：" + ex.Message; RaiseAll(); Log.Error("钟摆分辨率操作异常", ex); }
+    }
     private async Task RunClockValueAsync(ClockValueAction action)
     {
         if (!ClockValuesEditable) return;
@@ -63,12 +68,16 @@ public sealed partial class OptimalClockPage
         _applying = true; _clockValueBusy = true; _scanCancellation = new(); RaiseAll();
         try
         {
-            if (Experimental && action != ClockValueAction.UseAutomatic && await new ContentDialog
+            if (Experimental && action != ClockValueAction.UseAutomatic)
             {
-                XamlRoot = XamlRoot, Title = "开始 DPC 辅助单值验证或 Sleep 测试？",
-                Content = "将临时运行已核验的自备 DPC，配合工具子进程申请目标值；不施加 CPU 负载。结束或取消后确认释放。请先退出游戏；自定义值只有持有验证和释放都通过后才保存，原自动结果保留。",
-                PrimaryButtonText = "开始", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
-            }.ShowAsync() != ContentDialogResult.Primary) return;
+                if (XamlRoot is null) return;
+                if (await new ContentDialog
+                {
+                    XamlRoot = XamlRoot, Title = "开始 DPC 辅助单值验证或 Sleep 测试？",
+                    Content = "将临时运行已核验的自备 DPC，配合工具子进程申请目标值；不施加 CPU 负载。结束或取消后确认释放。请先退出游戏；自定义值只有持有验证和释放都通过后才保存，原自动结果保留。",
+                    PrimaryButtonText = "开始", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close,
+                }.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary) return;
+            }
             _valueOperationText = "正在请求并核对分辨率，等待测量与释放完成…"; RaiseAll();
             var result = await Backend.ClockValueAsync(action, ticks, _scanCancellation.Token);
             _valueOperationText = result.Message;

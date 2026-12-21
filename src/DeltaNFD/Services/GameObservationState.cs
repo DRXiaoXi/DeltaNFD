@@ -136,7 +136,13 @@ internal sealed class GameObservationState : IDisposable
         {
             var state = Interlocked.Exchange(ref _owner, null);
             if (state is null) return;
-            lock (state._stateGate) state._connectionPauses--;
+            bool shouldNotify;
+            lock (state._stateGate)
+            {
+                state._connectionPauses--;
+                shouldNotify = state._disposed == 0 && state._connectionPauses == 0;
+            }
+            if (shouldNotify) state.Notify();
             // Resuming only permits a future explicit connection; never replay an automatic write.
         }
     }

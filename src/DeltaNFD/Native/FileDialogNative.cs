@@ -20,6 +20,9 @@ internal static class FolderPickerDialog
     public static string? PickExecutable(nint ownerHwnd, string? initialFile, string? title = null) =>
         PickCore(ownerHwnd, File.Exists(initialFile) ? Path.GetDirectoryName(initialFile) : null, false, executableTitle: title);
 
+    public static string? PickDataFile(nint owner, string title, string pattern) =>
+        PickCore(owner, null, false, executableTitle: title, dataPattern: pattern);
+
     public static string? PickPluginPackage(nint ownerHwnd)
     {
         if (ownerHwnd == nint.Zero) throw new InvalidOperationException("主窗口尚未就绪，无法显示插件选择窗口。");
@@ -35,7 +38,7 @@ internal static class FolderPickerDialog
         return path;
     }
 
-    private static unsafe string? PickCore(nint ownerHwnd, string? initialFolder, bool folderOnly, bool pluginPackage = false, string? executableTitle = null)
+    private static unsafe string? PickCore(nint ownerHwnd, string? initialFolder, bool folderOnly, bool pluginPackage = false, string? executableTitle = null, string? dataPattern = null)
     {
         var ownerWasEnabled = ownerHwnd != nint.Zero && IsWindowEnabled(ownerHwnd);
         var clsid = new Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7"); // CLSID_FileOpenDialog
@@ -68,8 +71,8 @@ internal static class FolderPickerDialog
 
             if (!folderOnly)
             {
-                var filterName = pluginPackage ? "插件包 (*.dnfdplugin)" : "应用程序 (*.exe)";
-                var filterPattern = pluginPackage ? "*.dnfdplugin" : "*.exe";
+                var filterName = dataPattern ?? (pluginPackage ? "插件包 (*.dnfdplugin)" : "应用程序 (*.exe)");
+                var filterPattern = dataPattern ?? (pluginPackage ? "*.dnfdplugin" : "*.exe");
                 var defaultExt = pluginPackage ? "dnfdplugin" : "exe";
                 var title = pluginPackage ? "选择拓展插件包" : executableTitle ?? "选择主进程 EXE";
                 fixed (char* pName = filterName)
@@ -79,7 +82,7 @@ internal static class FolderPickerDialog
                 {
                     var spec = new FilterSpec { Name = pName, Pattern = pPattern };
                     CheckHr(fnSetFileTypes(dialog, 1, &spec));
-                    CheckHr(fnSetDefaultExt(dialog, pExt));
+                    if (dataPattern == null) CheckHr(fnSetDefaultExt(dialog, pExt));
                     CheckHr(fnSetTitle(dialog, pTitle));
                 }
             }

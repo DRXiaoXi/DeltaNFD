@@ -20,12 +20,17 @@ public static class ProtectedSessions
         Validate(directory);
         return directory;
     }
-    public static void Validate(string session)
+    public static void ValidatePath(string session)
     {
         var full = Path.GetFullPath(session).TrimEnd(Path.DirectorySeparatorChar);
         if (!Path.GetDirectoryName(full)!.Equals(Path.GetFullPath(BaseDirectory), StringComparison.OrdinalIgnoreCase)
             || !Guid.TryParseExact(Path.GetFileName(full), "N", out _)) throw new InvalidDataException("更新会话目录非法。");
         ValidateDirectory(BaseDirectory);
+    }
+    public static void Validate(string session)
+    {
+        ValidatePath(session);
+        var full = Path.GetFullPath(session).TrimEnd(Path.DirectorySeparatorChar);
         ValidateDirectory(full);
     }
     private static void ValidateDirectory(string directory)

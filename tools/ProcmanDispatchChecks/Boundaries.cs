@@ -14,10 +14,12 @@ namespace DeltaNFD.Services
     {
         internal static string Root { get; } = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
     }
+    internal sealed record RtssLocateArgs(string path, bool isExecutable);
     internal sealed class Settings
     {
         internal bool FrameModeActive { get; set; }
         internal string[] TimerIgnoreExtraProcesses { get; set; } = [];
+        internal string[] TimerIgnoreDetectedPaths { get; set; } = [];
     }
     internal static class AppSettingsStore
     {
@@ -32,6 +34,7 @@ namespace DeltaNFD.Services.Backends
     {
         internal bool IsUsable { get; set; } = true;
         internal event Action<BackendStatus>? StatusReceived;
+        internal Task WaitForDisconnectAsync(CancellationToken token) => Task.CompletedTask;
         internal void Publish(ProcmanStatusSnapshot snapshot) => StatusReceived?.Invoke(new("idle", null,
             System.Text.Json.JsonSerializer.SerializeToElement(snapshot, BackendJson.SerializerOptions)));
     }

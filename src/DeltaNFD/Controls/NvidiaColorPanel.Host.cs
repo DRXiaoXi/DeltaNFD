@@ -4,6 +4,7 @@ using DeltaNFD.ColorStudio;
 using DeltaNFD.NvidiaColor;
 using DeltaNFD.Services;
 using DeltaNFD.Services.Backends;
+using DeltaNFD.Views;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.Windows.Storage.Pickers;
@@ -55,8 +56,7 @@ internal class NvPanelHost
     {
         token.ThrowIfCancellationRequested(); if (owner.XamlRoot is null) return false;
         var dialog = CreateDialog(owner, title, detail, verb);
-        using var reg = token.Register(() => owner.DispatcherQueue.TryEnqueue(() => dialog.Hide()));
-        return await dialog.ShowAsync() == ContentDialogResult.Primary && !token.IsCancellationRequested;
+        return await dialog.ShowGatedAsync(token) == ContentDialogResult.Primary && !token.IsCancellationRequested;
     }
 }
 

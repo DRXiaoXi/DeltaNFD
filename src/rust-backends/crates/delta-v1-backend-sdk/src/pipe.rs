@@ -216,7 +216,13 @@ impl PipeReader {
                         return Err(ReadFrameError::Timeout);
                     }
                     if wait_rc != WAIT_OBJECT_0 {
-                        return Err(ReadFrameError::Io(io::Error::last_os_error()));
+                        let wait_err = io::Error::last_os_error();
+                        unsafe {
+                            CancelIoEx(self.handle.0, &ov);
+                            let mut cancelled_bytes: u32 = 0;
+                            GetOverlappedResult(self.handle.0, &ov, &mut cancelled_bytes, 1);
+                        }
+                        return Err(ReadFrameError::Io(wait_err));
                     }
                     let mut done: u32 = 0;
                     let res = unsafe { GetOverlappedResult(self.handle.0, &ov, &mut done, 1) };
@@ -303,7 +309,13 @@ impl PipeWriter {
                         )
                     };
                     if wait_rc != WAIT_OBJECT_0 {
-                        return Err(io::Error::last_os_error());
+                        let wait_err = io::Error::last_os_error();
+                        unsafe {
+                            CancelIoEx(self.handle.0, &ov);
+                            let mut cancelled_bytes: u32 = 0;
+                            GetOverlappedResult(self.handle.0, &ov, &mut cancelled_bytes, 1);
+                        }
+                        return Err(wait_err);
                     }
                     let mut done: u32 = 0;
                     let res = unsafe { GetOverlappedResult(self.handle.0, &ov, &mut done, 1) };

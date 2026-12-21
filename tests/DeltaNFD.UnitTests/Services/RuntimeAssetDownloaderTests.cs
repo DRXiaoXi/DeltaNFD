@@ -117,19 +117,32 @@ public sealed class RuntimeAssetDownloaderTests
             Assert.False(ok2);
             Assert.Contains("SHA-256", msg2);
 
+            // Tampered DirectX catalog DLL must ALSO be rejected during offline archive import.
+            var tamperedDxZip = Path.Combine(tmp, "tampered-dx.zip");
+            using (var z = ZipFile.Open(tamperedDxZip, ZipArchiveMode.Create))
+            {
+                var entry = z.CreateEntry("Assets/DirectXRepair/x64/d3dx9_43.dll");
+                using var s = entry.Open();
+                s.Write(SHA256.HashData("demo"u8));
+            }
+            var (okDx, msgDx, countDx) = RuntimeAssetDownloader.ImportOfflineArchive(tamperedDxZip, cache);
+            Assert.False(okDx);
+            Assert.Contains("SHA-256", msgDx);
+            Assert.Equal(0, countDx);
+
             var goodZip = Path.Combine(tmp, "good.zip");
             using (var z = ZipFile.Open(goodZip, ZipArchiveMode.Create))
             {
-                var entry = z.CreateEntry("Assets/DirectXRepair/x64/d3dx9_43.dll");
+                var entry = z.CreateEntry("Assets/DirectXRepair/x64/readme.txt");
                 using var s = entry.Open();
                 s.Write(SHA256.HashData("demo"u8));
             }
             var (ok3, _, count3) = RuntimeAssetDownloader.ImportOfflineArchive(goodZip, cache);
             Assert.True(ok3);
             Assert.Equal(1, count3);
-            Assert.True(File.Exists(Path.Combine(cache, "DirectXRepair", "x64", "d3dx9_43.dll")));
+            Assert.True(File.Exists(Path.Combine(cache, "DirectXRepair", "x64", "readme.txt")));
 
-            // Incomplete DirectX cache (1 bogus file out of 182) must NOT be reported as ready.
+            // Incomplete DirectX cache (0 verified DLLs out of 182) must NOT be reported as ready.
             var partialStatus = RuntimeAssetDownloader.InspectPack(RuntimeAssetPackKind.DirectXRepair, Path.Combine(tmp, "empty-bundled"), cache);
             Assert.Equal(RuntimeAssetAvailability.Missing, partialStatus.Availability);
             Assert.Equal(182, partialStatus.RequiredFileCount);

@@ -299,24 +299,11 @@ pub fn read_cpu_topology() -> CpuTopology {
         }
     }
 
-    // Hybrid classification: Intel semantic -> MIN EfficiencyClass = P-core (0 = P, 1 = E)
-    let distinct: BTreeSet<i32> = cores.iter().map(|c| c.efficiency_class).collect();
-    let (is_hybrid, p_core_mask, e_core_mask, p_core_count, e_core_count) = if distinct.len() >= 2 {
-        let p_class = *distinct.iter().next().unwrap();
-        let (mut pm, mut em, mut pc, mut ec) = (0u64, 0u64, 0i32, 0i32);
-        for c in &cores {
-            if c.efficiency_class == p_class {
-                pm |= c.mask;
-                pc += 1;
-            } else {
-                em |= c.mask;
-                ec += 1;
-            }
-        }
-        (true, pm, em, pc, ec)
-    } else {
-        (false, 0, 0, 0, 0)
-    };
+    // Hybrid classification: Win32 PROCESSOR_RELATIONSHIP.EfficiencyClass ->
+    // higher value = higher performance / lower efficiency (P-core),
+    // lower value (0) = higher efficiency (E-core).
+    let (is_hybrid, p_core_mask, e_core_mask, p_core_count, e_core_count) =
+        classify_hybrid_cores(&cores);
 
     let has_ht = cores.iter().any(|c| c.smt);
     let logical_processors: i32 = cores.iter().map(|c| c.logical_processors.len() as i32).sum();
@@ -364,6 +351,26 @@ pub fn read_cpu_topology() -> CpuTopology {
         p_core_mask,
         e_core_mask,
         hybrid_advice,
+    }
+}
+
+pub(crate) fn classify_hybrid_cores(cores: &[CpuCoreInfo]) -> (bool, u64, u64, i32, i32) {
+    let distinct: BTreeSet<i32> = cores.iter().map(|c| c.efficiency_class).collect();
+    if distinct.len() >= 2 {
+        let p_class = *distinct.iter().next_back().unwrap();
+        let (mut pm, mut em, mut pc, mut ec) = (0u64, 0u64, 0i32, 0i32);
+        for c in cores {
+            if c.efficiency_class == p_class {
+                pm |= c.mask;
+                pc += 1;
+            } else {
+                em |= c.mask;
+                ec += 1;
+            }
+        }
+        (true, pm, em, pc, ec)
+    } else {
+        (false, 0, 0, 0, 0)
     }
 }
 
@@ -535,7 +542,60 @@ pub fn remove_memory_limit() -> (bool, bool, String) {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_memory_limit_from_bcdedit;
+    use super::{classify_hybrid_cores, parse_memory_limit_from_bcdedit, CpuCoreInfo};
+
+    #[test]
+    fn hybrid_efficiency_class_selects_highest_as_p_cores() {
+        // 8 P-cores (EfficiencyClass = 1, SMT 2 threads each: CPUs 0..15)
+        // + 8 E-cores (EfficiencyClass = 0, 1 thread each: CPUs 16..23)
+        let mut cores = Vec::new();
+        for p in 0..8 {
+            let lp0 = p * 2;
+            let lp1 = lp0 + 1;
+            cores.push(CpuCoreInfo {
+                group: 0,
+                mask: (1u64 << lp0) | (1u64 << lp1),
+                efficiency_class: 1,
+                smt: true,
+                logical_processors: vec![lp0, lp1],
+            });
+        }
+        for e in 0..8 {
+            let lp = 16 + e;
+            cores.push(CpuCoreInfo {
+                group: 0,
+                mask: 1u64 << lp,
+                efficiency_class: 0,
+                smt: false,
+                logical_processors: vec![lp],
+            });
+        }
+        let (is_hybrid, p_mask, e_mask, p_cnt, e_cnt) = classify_hybrid_cores(&cores);
+        assert!(is_hybrid);
+        assert_eq!(p_cnt, 8);
+        assert_eq!(e_cnt, 8);
+        assert_eq!(p_mask, 0x0000_FFFF);
+        assert_eq!(e_mask, 0x00FF_0000);
+    }
+
+    #[test]
+    fn hybrid_efficiency_class_three_tier_selects_class_2_as_p_and_0_1_as_e() {
+        // 3-class CPU (e.g. Core Ultra: LPE=0, E=1, P=2)
+        let cores = vec![
+            CpuCoreInfo { group: 0, mask: 0b0000_0011, efficiency_class: 2, smt: true, logical_processors: vec![0, 1] },
+            CpuCoreInfo { group: 0, mask: 0b0000_1100, efficiency_class: 2, smt: true, logical_processors: vec![2, 3] },
+            CpuCoreInfo { group: 0, mask: 0b0001_0000, efficiency_class: 1, smt: false, logical_processors: vec![4] },
+            CpuCoreInfo { group: 0, mask: 0b0010_0000, efficiency_class: 1, smt: false, logical_processors: vec![5] },
+            CpuCoreInfo { group: 0, mask: 0b0100_0000, efficiency_class: 0, smt: false, logical_processors: vec![6] },
+            CpuCoreInfo { group: 0, mask: 0b1000_0000, efficiency_class: 0, smt: false, logical_processors: vec![7] },
+        ];
+        let (is_hybrid, p_mask, e_mask, p_cnt, e_cnt) = classify_hybrid_cores(&cores);
+        assert!(is_hybrid);
+        assert_eq!(p_cnt, 2);
+        assert_eq!(e_cnt, 4);
+        assert_eq!(p_mask, 0b0000_1111);
+        assert_eq!(e_mask, 0b1111_0000);
+    }
 
     #[test]
     fn parse_memory_limit_handles_chinese_and_lossy_utf8_without_panic() {

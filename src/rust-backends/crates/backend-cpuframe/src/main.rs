@@ -20,17 +20,14 @@ fn wrap_op(command: &str, ok: bool, msg: String, requires_reboot: bool, is_parti
     } else {
         msg
     };
-    let data = json!({
-        "success": ok,
-        "isPartial": is_partial,
-        "requiresReboot": requires_reboot,
-        "message": text,
-    });
-    if ok {
-        BackendResult::ok(command, text, Some(data), false)
+    let mut op = if ok {
+        OperationResult::ok(text)
     } else {
-        BackendResult::failed(command, text)
-    }
+        OperationResult::fail(text)
+    };
+    op.requires_reboot = requires_reboot;
+    op.is_partial = is_partial;
+    op.into_backend_result(command)
 }
 
 fn main() {
@@ -368,7 +365,9 @@ fn main() {
                 return if rok {
                     BackendResult::ok(&ctx.command, combined, Some(outcome), false)
                 } else {
-                    BackendResult::failed(&ctx.command, combined)
+                    let mut r = BackendResult::failed(&ctx.command, combined);
+                    r.data = Some(outcome);
+                    r
                 };
             }
             ctx.report_progress("正在按记录还原帧格执行状态…", None, "recover");
@@ -381,7 +380,9 @@ fn main() {
             if ok {
                 BackendResult::ok(&ctx.command, msg, Some(outcome), false)
             } else {
-                BackendResult::failed(&ctx.command, msg)
+                let mut r = BackendResult::failed(&ctx.command, msg);
+                r.data = Some(outcome);
+                r
             }
         });
     }

@@ -1,5 +1,6 @@
+use crate::emergency::emergency_block_reason;
 use crate::modules::BackendModuleSpec;
-use crate::paths::configure_isolated_from_env;
+use crate::paths::{configure_isolated_from_env, set_host_data_directory};
 use crate::pipe::{connect_named_pipe, PipeConnectError, PipeWriter, ReadFrameError};
 use crate::protocol::{
     encode_pong, encode_progress, encode_ready, encode_result, encode_status, parse_cancel,
@@ -8,7 +9,7 @@ use crate::protocol::{
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::Read;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,7 +21,7 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, SetPriorityClass, SetProcessShutdownParameters,
 };
 
-pub const APP_VERSION_NUMERIC: &str = "0.9603.0";
+pub const APP_VERSION_NUMERIC: &str = "0.9700.0";
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
@@ -30,6 +31,36 @@ pub const EXIT_PROTOCOL: i32 = 5;
 
 /// Difference between Windows FILETIME epoch (1601-01-01) and .NET DateTime epoch (0001-01-01) in 100ns ticks.
 const DOTNET_FILETIME_EPOCH_TICKS: i64 = 504_911_232_000_000_000;
+const MAX_PROCESSED_REQUESTS: usize = 4096;
+
+struct BoundedRequestHistory {
+    set: HashSet<Uuid>,
+    order: VecDeque<Uuid>,
+    cap: usize,
+}
+
+impl BoundedRequestHistory {
+    fn new(cap: usize) -> Self {
+        Self {
+            set: HashSet::new(),
+            order: VecDeque::new(),
+            cap: cap.max(1),
+        }
+    }
+
+    fn insert(&mut self, id: Uuid) -> bool {
+        if !self.set.insert(id) {
+            return false;
+        }
+        self.order.push_back(id);
+        while self.order.len() > self.cap {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            }
+        }
+        true
+    }
+}
 
 #[derive(Clone, Default)]
 pub struct CancelToken {
@@ -152,7 +183,7 @@ impl BackendHostOptions {
             status_while_busy: false,
             self_check: None,
             on_stopping: None,
-            emergency_block: None,
+            emergency_block: Some(Arc::new(emergency_block_reason)),
         }
     }
 
@@ -339,6 +370,7 @@ fn serve(mut options: BackendHostOptions, pipe_name: &str, host_pid: u32) -> i32
         Ok(h) => h,
         Err(_) => return EXIT_HANDSHAKE,
     };
+    set_host_data_directory(&hello.data_directory);
 
     let session_id = hello_frame.session_id;
     let start_ticks = match current_process_start_utc_ticks() {
@@ -399,7 +431,7 @@ fn serve(mut options: BackendHostOptions, pipe_name: &str, host_pid: u32) -> i32
     });
 
     // ---- Main event loop ----
-    let mut processed_requests: HashSet<Uuid> = HashSet::new();
+    let mut processed_requests = BoundedRequestHistory::new(MAX_PROCESSED_REQUESTS);
     let mut in_flight: Option<InFlight> = None;
     let mut exit_code = EXIT_OK;
     let mut stop_requested = false;
@@ -763,4 +795,32 @@ fn serve(mut options: BackendHostOptions, pipe_name: &str, host_pid: u32) -> i32
 
     writer.cancel_pending_io();
     exit_code
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_request_history_evicts_oldest_and_deduplicates_recent() {
+        let mut hist = BoundedRequestHistory::new(3);
+        let id1 = Uuid::new_v4();
+        let id2 = Uuid::new_v4();
+        let id3 = Uuid::new_v4();
+        let id4 = Uuid::new_v4();
+
+        assert!(hist.insert(id1));
+        assert!(!hist.insert(id1));
+        assert!(hist.insert(id2));
+        assert!(hist.insert(id3));
+        assert_eq!(hist.set.len(), 3);
+
+        // Inserting id4 evicts id1 while preserving id2, id3, id4.
+        assert!(hist.insert(id4));
+        assert_eq!(hist.set.len(), 3);
+        assert!(!hist.insert(id2));
+        assert!(!hist.insert(id3));
+        assert!(!hist.insert(id4));
+        assert!(hist.insert(id1));
+    }
 }

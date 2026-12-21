@@ -51,6 +51,7 @@ namespace Microsoft.UI.Xaml.Controls
 {
     public enum ContentDialogResult { None, Primary, Secondary }
     public enum ContentDialogButton { None, Primary, Close }
+    public sealed class ContentDialogOpenedEventArgs { }
     public sealed class ContentDialog
     {
         public object? Title { get; set; }
@@ -60,6 +61,7 @@ namespace Microsoft.UI.Xaml.Controls
         public string SecondaryButtonText { get; set; } = "";
         public string CloseButtonText { get; set; } = "";
         public ContentDialogButton DefaultButton { get; set; }
+        public event Action<ContentDialog, ContentDialogOpenedEventArgs>? Opened { add { } remove { } }
         public Task<ContentDialogResult> ShowAsync() => Probe.Dialog(this);
         public void Hide() => throw new InvalidOperationException("No real dialog is mounted.");
     }
@@ -154,7 +156,17 @@ namespace DeltaNFD.Services
     internal static class FrameFailureGuidance { internal static IReadOnlyList<FrameFailureAdvice> ForResult(OperationResult result) => []; }
 }
 namespace DeltaNFD.Native { internal static class FrameMiniWindow { internal static bool IsSupported { get; set; } = true; } }
-namespace DeltaNFD.Backends { internal static class BackendModules { internal const string CpuFrame = "cpu-frame"; } }
+namespace DeltaNFD.Backends
+{
+    internal static class BackendModules { internal const string CpuFrame = "cpu-frame"; }
+    internal static class BackendJson
+    {
+        internal static readonly System.Text.Json.JsonSerializerOptions DefaultOptions = new()
+        {
+            TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
+        };
+    }
+}
 namespace DeltaNFD.Services.Backends
 {
     internal static class FrameBackendReadiness
@@ -171,6 +183,7 @@ namespace DeltaNFD.Views
     internal static class BackendDialogExtensions
     {
         internal static Task<ContentDialogResult> ShowWithBackendRecoveryAsync(this ContentDialog d, bool hasReviewAction = false) => d.ShowAsync();
+        internal static Task<ContentDialogResult> ShowGatedAsync(this ContentDialog d, CancellationToken ct = default) => d.ShowAsync();
     }
     internal static class BackendReviewFlow
     {

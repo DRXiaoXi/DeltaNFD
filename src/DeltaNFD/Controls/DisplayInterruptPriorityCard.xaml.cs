@@ -28,13 +28,16 @@ public sealed partial class DisplayInterruptPriorityCard : UserControl
         ApplyHigh.Visibility = ReleaseFeaturePolicy.DisplayInterruptPriorityEnabled ? Visibility.Visible : Visibility.Collapsed;
         Loaded += (_, _) =>
         {
+            if (_active) return;
             _active = true;
             _epoch++;
+            _busy = false;
             PageBackendSessions.Manager.Changed += OnGameStateChanged;
             _ = RefreshAsync();
         };
         Unloaded += (_, _) =>
         {
+            if (!_active) return;
             _active = false;
             _epoch++;
             PageBackendSessions.Manager.Changed -= OnGameStateChanged;
@@ -125,8 +128,11 @@ public sealed partial class DisplayInterruptPriorityCard : UserControl
         }
         finally
         {
-            _busy = false;
-            if (_active) UpdateControls();
+            if (_active && epoch == _epoch)
+            {
+                _busy = false;
+                UpdateControls();
+            }
         }
     }
 

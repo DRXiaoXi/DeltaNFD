@@ -1,7 +1,10 @@
 # This gate must itself remain ASCII so Windows PowerShell 5.1 can always read it.
 [CmdletBinding()]
-param([string]$ScriptPath = (Join-Path $PSScriptRoot '../installer/DeploymentControl.ps1'))
+param([string]$ScriptPath)
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($ScriptPath)) {
+    $ScriptPath = Join-Path $PSScriptRoot '../installer/DeploymentControl.ps1'
+}
 $ScriptPath = [IO.Path]::GetFullPath($ScriptPath)
 $bytes = [IO.File]::ReadAllBytes($ScriptPath)
 $nonAscii = @($bytes | Where-Object { $_ -ge 128 }).Count -gt 0

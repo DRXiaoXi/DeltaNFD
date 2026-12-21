@@ -172,8 +172,8 @@ internal static class HardwareDetectionChecks
 
     /// <summary>
     /// Intel 大小核（P/E 核）分类回归测试。
-    /// 这是本项目最容易搞反的一处：Intel 的 EfficiencyClass 对 P 核返回 0、E 核返回 1，
-    /// 早期实现按「> 0 = P 核」归类，在 Intel 上会把两者完全判反。
+    /// 按 Microsoft Win32 PROCESSOR_RELATIONSHIP.EfficiencyClass 规范：
+    /// 数值越大代表性能越高（功耗越高），因此 Intel 混合架构上 P 核为高值（如 1）、E 核为低值（如 0）。
     /// 本机是 AMD，无法真机验证 Intel，故用合成拓扑锁死行为。
     /// </summary>
     private static void VerifyHybridCoreClassification()
@@ -184,7 +184,7 @@ internal static class HardwareDetectionChecks
         if (r1.IsHybrid || r1.PCoreMask != 0 || r1.ECoreMask != 0)
             throw new Exception($"uniform topology must not be hybrid (got hybrid={r1.IsHybrid})");
 
-        // 2) Intel 12 代典型：8 P 核（class 0，含 HT → bit 0-15）+ 8 E 核（class 1，无 HT → bit 16-23）
+        // 2) Intel 12/13/14 代典型：8 P 核（class 1，含 HT → bit 0-15）+ 8 E 核（class 0，无 HT → bit 16-23）
         var intel = IntelCores(pCoreCount: 8, eCoreCount: 8);
         var r2 = CpuTopologyService.ClassifyHybridCores(intel);
         if (!r2.IsHybrid)
@@ -196,13 +196,12 @@ internal static class HardwareDetectionChecks
         if ((r2.PCoreMask & r2.ECoreMask) != 0)
             throw new Exception("P-core and E-core masks must not overlap");
 
-        // 3) 含两种以上类值时，类值最小档 = P 核，其余（更高的类值）全部归 E 核。
-        //    这里 P 核类值 0，E 核故意分成 1 / 2 两档，验证「除最小档外全部算 E」。
+        // 3) 含两种以上类值时（如 Core Ultra：P=2, E=1, LP-E=0），类值最大档 = P 核，其余较低类值全部归 E 核。
         var mixed = new List<CpuCoreInfo>
         {
-            new() { Group = 0, Mask = 0b11UL << 0, EfficiencyClass = 0, Smt = true, LogicalProcessors = [0, 1] },
+            new() { Group = 0, Mask = 0b11UL << 0, EfficiencyClass = 2, Smt = true, LogicalProcessors = [0, 1] },
             new() { Group = 0, Mask = 1UL << 2, EfficiencyClass = 1, Smt = false, LogicalProcessors = [2] },
-            new() { Group = 0, Mask = 1UL << 3, EfficiencyClass = 2, Smt = false, LogicalProcessors = [3] },
+            new() { Group = 0, Mask = 1UL << 3, EfficiencyClass = 0, Smt = false, LogicalProcessors = [3] },
         };
         var r3 = CpuTopologyService.ClassifyHybridCores(mixed);
         if (!r3.IsHybrid || r3.PCoreMask != 0b11UL || r3.ECoreMask != 0b1100UL)
@@ -213,7 +212,7 @@ internal static class HardwareDetectionChecks
         if (r4.IsHybrid || r4.PCoreMask != 0 || r4.ECoreMask != 0)
             throw new Exception("empty core list must yield non-hybrid");
 
-        // 5) 三档类值：P 核 = 最小档，其余全部归 E 核
+        // 5) 三档类值：P 核 = 最大档（class 2 → bit 2），较低档（class 0/1 → bit 0/1）全部归 E 核
         var three = new List<CpuCoreInfo>
         {
             new() { Group = 0, Mask = 1UL << 0, EfficiencyClass = 0, Smt = false, LogicalProcessors = [0] },
@@ -221,14 +220,14 @@ internal static class HardwareDetectionChecks
             new() { Group = 0, Mask = 1UL << 2, EfficiencyClass = 2, Smt = false, LogicalProcessors = [2] },
         };
         var r5 = CpuTopologyService.ClassifyHybridCores(three);
-        if (!r5.IsHybrid || r5.PCoreMask != 1UL || r5.ECoreMask != 0b110UL)
+        if (!r5.IsHybrid || r5.PCoreMask != (1UL << 2) || r5.ECoreMask != 0b011UL)
             throw new Exception($"three-class classification wrong: P=0x{r5.PCoreMask:X} E=0x{r5.ECoreMask:X}");
 
         Console.WriteLine("  P/E core classification: uniform / 8P+8E / multi-class / empty / 3-class all OK");
     }
 
-    /// <summary>构造 Intel 风格核心列表：P 核（class 0）带超线程，E 核（class 1）无超线程。</summary>
-    private static List<CpuCoreInfo> IntelCores(int pCoreCount, int eCoreCount, int pClass = 0, int eClass = 1)
+    /// <summary>构造 Intel 风格核心列表：P 核（class 1）带超线程，E 核（class 0）无超线程。</summary>
+    private static List<CpuCoreInfo> IntelCores(int pCoreCount, int eCoreCount, int pClass = 1, int eClass = 0)
     {
         var cores = new List<CpuCoreInfo>();
         var next = 0;

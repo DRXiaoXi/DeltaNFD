@@ -42,10 +42,12 @@ public partial class AceViewModel
     public string ManualRootCountText => $"手动检索目录（{ManualGameRoots.Count}/{AceManualGameInspection.MaxRoots}）";
     public bool CanManageManualRoots => !ManualRootsBusy && !IsBusy && !IsCleaning && !CoreCheckBusy && !DetectionPaused;
 
-    public AceViewModel() : this(Services.ServiceLocator.Ace) { }
-    internal AceViewModel(Services.IAceService ace)
+    public AceViewModel() : this(Services.ServiceLocator.Ace, Services.ServiceLocator.SystemTweaks) { }
+    internal AceViewModel(Services.IAceService ace) : this(ace, null) { }
+    private AceViewModel(Services.IAceService ace, Services.ISystemTweakService? tweaks)
     {
         _ace = ace;
+        _tweaks = tweaks;
         RefreshManualGameRoots();
     }
 

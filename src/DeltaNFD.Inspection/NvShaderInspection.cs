@@ -112,8 +112,11 @@ public static class NvShaderInspection
     private delegate int EnumIdsFn(IntPtr ids, ref uint maxCount);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate int NameFromIdFn(uint settingId, IntPtr nameBuffer);
-    [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
-    private static extern IntPtr LoadLibrary(string fileName);
+    private const uint LoadLibrarySearchSystem32 = 0x00000800;
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern IntPtr LoadLibraryExW(string fileName, IntPtr file, uint flags);
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [DllImport("kernel32.dll", CharSet = CharSet.Ansi, SetLastError = true)]
     private static extern IntPtr GetProcAddress(IntPtr module, string procName);
     private static VoidFn? _initialize;
@@ -165,7 +168,14 @@ public static class NvShaderInspection
         _initialized = true;
         try
         {
-            var lib = LoadLibrary(Environment.Is64BitProcess ? "nvapi64.dll" : "nvapi.dll");
+            var dllName = Environment.Is64BitProcess ? "nvapi64.dll" : "nvapi.dll";
+            var fullPath = Path.Combine(Environment.SystemDirectory, dllName);
+            if (!File.Exists(fullPath) || (File.GetAttributes(fullPath) & FileAttributes.ReparsePoint) != 0)
+            {
+                return;
+            }
+
+            var lib = LoadLibraryExW(fullPath, IntPtr.Zero, LoadLibrarySearchSystem32);
             if (lib == IntPtr.Zero)
             {
                 return;

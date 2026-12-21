@@ -49,6 +49,8 @@ public static class RuntimeAssetDownloader
 {
     private const long MaxSingleFileBytes = 128L * 1024 * 1024;
     private const long MaxArchiveBytes = 600L * 1024 * 1024;
+    private const long MaxImportUncompressedBytes = 1024L * 1024 * 1024;
+    private const int MaxImportEntries = 4096;
     private const int MaxRedirects = 5;
 
     private static readonly string[] DefaultAllowedHosts =
@@ -194,40 +196,70 @@ public static class RuntimeAssetDownloader
     public static string ResolvePackDirectory(string folderName, string? bundledRoot = null, string? cacheRoot = null)
     {
         var bundled = Path.Combine(bundledRoot ?? BundledAssetsRoot, folderName);
-        if (HasFiles(bundled)) return bundled;
         var cached = Path.Combine(cacheRoot ?? CacheRoot, folderName);
+        var kind = TryKindForFolder(folderName);
+        if (kind is { } packKind)
+        {
+            var bundledStatus = InspectDirectory(packKind, folderName, bundled, RuntimeAssetAvailability.Bundled);
+            if (bundledStatus.Availability == RuntimeAssetAvailability.Bundled) return bundled;
+            var cachedStatus = InspectDirectory(packKind, folderName, cached, RuntimeAssetAvailability.Cached);
+            if (cachedStatus.Availability == RuntimeAssetAvailability.Cached) return cached;
+        }
+        if (HasFiles(bundled)) return bundled;
         if (HasFiles(cached)) return cached;
         return bundled;
     }
 
+    private static RuntimeAssetPackKind? TryKindForFolder(string folderName) => folderName.ToLowerInvariant() switch
+    {
+        "vc14baseline14.44" => RuntimeAssetPackKind.Vc14Baseline144,
+        "vc14baseline14.52" => RuntimeAssetPackKind.Vc14Baseline152,
+        "runtimecppofficial" => RuntimeAssetPackKind.RuntimeCppOfficial,
+        "directxrepair" => RuntimeAssetPackKind.DirectXRepair,
+        "vc14filerepair14.44" => RuntimeAssetPackKind.Vc14FileRepair144,
+        "vc14filerepair14.52" => RuntimeAssetPackKind.Vc14FileRepair152,
+        _ => null,
+    };
+
     public static RuntimeAssetPackStatus InspectPack(RuntimeAssetPackKind kind, string? bundledRoot = null, string? cacheRoot = null)
     {
         var folder = FolderNameFor(kind);
-        var display = DisplayNameFor(kind);
         var bundled = Path.Combine(bundledRoot ?? BundledAssetsRoot, folder);
         var cached = Path.Combine(cacheRoot ?? CacheRoot, folder);
 
-        var (availability, resolved) = HasFiles(bundled)
-            ? (RuntimeAssetAvailability.Bundled, bundled)
-            : HasFiles(cached)
-                ? (RuntimeAssetAvailability.Cached, cached)
-                : (RuntimeAssetAvailability.Missing, cached);
+        var bundledStatus = InspectDirectory(kind, folder, bundled, RuntimeAssetAvailability.Bundled);
+        if (bundledStatus.Availability == RuntimeAssetAvailability.Bundled) return bundledStatus;
+
+        var cachedStatus = InspectDirectory(kind, folder, cached, RuntimeAssetAvailability.Cached);
+        if (cachedStatus.Availability == RuntimeAssetAvailability.Cached) return cachedStatus;
+
+        return cachedStatus.VerifiedFileCount >= bundledStatus.VerifiedFileCount ? cachedStatus : bundledStatus;
+    }
+
+    private static RuntimeAssetPackStatus InspectDirectory(
+        RuntimeAssetPackKind kind, string folder, string resolved, RuntimeAssetAvailability presentAvailability)
+    {
+        var display = DisplayNameFor(kind);
+        var availability = HasFiles(resolved) ? presentAvailability : RuntimeAssetAvailability.Missing;
 
         var specs = GetPinnedFiles(kind);
         if (specs.Count > 0)
         {
             int ok = 0;
             long bytes = 0;
-            foreach (var spec in specs)
+            if (availability != RuntimeAssetAvailability.Missing)
             {
-                var p = Path.Combine(resolved, spec.RelativePath.Replace('/', Path.DirectorySeparatorChar));
-                if (File.Exists(p))
+                foreach (var spec in specs)
                 {
-                    var fi = new FileInfo(p);
-                    if (fi.Length == spec.ExpectedBytes)
+                    var p = Path.Combine(resolved, spec.RelativePath.Replace('/', Path.DirectorySeparatorChar));
+                    if (File.Exists(p))
                     {
-                        ok++;
-                        bytes += fi.Length;
+                        var fi = new FileInfo(p);
+                        if (fi.Length == spec.ExpectedBytes)
+                        {
+                            ok++;
+                            bytes += fi.Length;
+                        }
                     }
                 }
             }
@@ -428,7 +460,8 @@ public static class RuntimeAssetDownloader
                 try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
             }
         }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (OperationCanceledException) { return (false, "下载请求超时"); }
         catch (Exception ex) { return (false, ex.Message); }
         finally { response?.Dispose(); }
     }
@@ -449,37 +482,76 @@ public static class RuntimeAssetDownloader
         Directory.CreateDirectory(targetBase);
 
         var pinnedLookup = BuildPinnedLookup();
-        int imported = 0;
+        var destinations = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        int seenEntries = 0;
+        long totalUncompressedBytes = 0;
+        var stagedFiles = new List<(string TempPath, string DestPath)>();
 
         using var archive = ZipFile.OpenRead(zipPath);
-        foreach (var entry in archive.Entries)
+        if (archive.Entries.Count > MaxImportEntries)
+            return (false, $"离线包条目数超出上限（最多 {MaxImportEntries} 项）。", 0);
+
+        try
         {
-            if (string.IsNullOrEmpty(entry.Name)) continue; // directory
-            var norm = entry.FullName.Replace('\\', '/').TrimStart('/');
-            if (norm.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase))
-                norm = norm["Assets/".Length..];
-            if (norm.Contains("..", StringComparison.Ordinal) || Path.IsPathRooted(norm))
-                return (false, $"离线包包含非法路径：{entry.FullName}", imported);
-
-            var slash = norm.IndexOf('/');
-            if (slash <= 0) continue;
-            var rootFolder = norm[..slash];
-            var matchedFolder = AllowedImportFolders.FirstOrDefault(f => string.Equals(f, rootFolder, StringComparison.OrdinalIgnoreCase));
-            if (matchedFolder is null) continue;
-
-            var relInside = norm[(slash + 1)..];
-            var dest = Path.GetFullPath(Path.Combine(targetBase, matchedFolder, relInside.Replace('/', Path.DirectorySeparatorChar)));
-            var allowedPrefix = Path.GetFullPath(Path.Combine(targetBase, matchedFolder)) + Path.DirectorySeparatorChar;
-            if (!dest.StartsWith(allowedPrefix, StringComparison.OrdinalIgnoreCase))
-                return (false, $"离线包路径越界：{entry.FullName}", imported);
-
-            Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
-            var tmp = dest + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try
+            foreach (var entry in archive.Entries)
             {
+                seenEntries++;
+                if (seenEntries > MaxImportEntries)
+                    return (false, $"离线包条目数超出上限（最多 {MaxImportEntries} 项）。", 0);
+                if (string.IsNullOrEmpty(entry.Name)) continue; // directory
+                if (entry.Length > MaxSingleFileBytes)
+                    return (false, $"离线包单文件超出 {MaxSingleFileBytes / (1024 * 1024)} MB 上限：{entry.FullName}", 0);
+                if (totalUncompressedBytes + entry.Length > MaxImportUncompressedBytes)
+                    return (false, $"离线包解压总量超出 {MaxImportUncompressedBytes / (1024 * 1024)} MB 上限。", 0);
+
+                var norm = entry.FullName.Replace('\\', '/').TrimStart('/');
+                if (norm.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase))
+                    norm = norm["Assets/".Length..];
+                if (norm.Contains("..", StringComparison.Ordinal) || Path.IsPathRooted(norm))
+                    return (false, $"离线包包含非法路径：{entry.FullName}", 0);
+
+                var slash = norm.IndexOf('/');
+                if (slash <= 0) continue;
+                var rootFolder = norm[..slash];
+                var matchedFolder = AllowedImportFolders.FirstOrDefault(f => string.Equals(f, rootFolder, StringComparison.OrdinalIgnoreCase));
+                if (matchedFolder is null) continue;
+
+                var relInside = norm[(slash + 1)..];
+                var dest = Path.GetFullPath(Path.Combine(targetBase, matchedFolder, relInside.Replace('/', Path.DirectorySeparatorChar)));
+                var allowedPrefix = Path.GetFullPath(Path.Combine(targetBase, matchedFolder)) + Path.DirectorySeparatorChar;
+                if (!dest.StartsWith(allowedPrefix, StringComparison.OrdinalIgnoreCase))
+                    return (false, $"离线包路径越界：{entry.FullName}", 0);
+
+                if (!destinations.Add(dest) || relInside.Split('/').Any(p =>
+                    p.Length == 0 || p == "." || p.Contains(':') || p.EndsWith('.') || p.EndsWith(' ')))
+                    return (false, $"离线包路径重复或无效：{entry.FullName}", 0);
+                for (var dir = new DirectoryInfo(Path.GetDirectoryName(dest)!); dir != null; dir = dir.Parent)
+                    if (dir.Exists && dir.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                        return (false, "缓存目录含链接，未导入。", 0);
+                Directory.CreateDirectory(Path.GetDirectoryName(dest)!);
+                var tmp = dest + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                stagedFiles.Add((tmp, dest));
+
+                long written = 0;
                 using (var src = entry.Open())
                 using (var dst = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                    src.CopyTo(dst);
+                {
+                    var buffer = new byte[81920];
+                    int read;
+                    while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
+                    {
+                        written += read;
+                        if (written > MaxSingleFileBytes)
+                            return (false, $"离线包单文件实际展开超出 {MaxSingleFileBytes / (1024 * 1024)} MB 上限：{entry.FullName}", 0);
+                        if (totalUncompressedBytes + written > MaxImportUncompressedBytes)
+                            return (false, $"离线包实际解压总量超出 {MaxImportUncompressedBytes / (1024 * 1024)} MB 上限。", 0);
+                        dst.Write(buffer, 0, read);
+                    }
+                }
+
+                if (written != entry.Length)
+                    return (false, $"离线包内 {matchedFolder}/{relInside} 实际展开大小与 ZIP 元数据不一致，已中止导入。", 0);
+                totalUncompressedBytes += written;
 
                 var lookupKey = (matchedFolder + "/" + relInside).ToLowerInvariant();
                 if (pinnedLookup.TryGetValue(lookupKey, out var spec))
@@ -487,21 +559,58 @@ public static class RuntimeAssetDownloader
                     var len = new FileInfo(tmp).Length;
                     var hash = ComputeSha256(tmp);
                     if (len != spec.ExpectedBytes || !string.Equals(hash, spec.ExpectedSha256, StringComparison.OrdinalIgnoreCase))
-                        return (false, $"离线包内 {matchedFolder}/{relInside} SHA-256 校验失败，已中止导入。", imported);
+                        return (false, $"离线包内 {matchedFolder}/{relInside} SHA-256 校验失败，已中止导入。", 0);
                 }
-
-                File.Move(tmp, dest, overwrite: true);
-                imported++;
+                else if (!Path.GetFileName(dest).Equals("readme.txt", StringComparison.OrdinalIgnoreCase))
+                    return (false, $"文件未列入 SHA-256 固定清单：{entry.FullName}", 0);
             }
-            finally
+
+            if (stagedFiles.Count == 0)
+                return (false, "压缩包内未找到可识别的运行库目录（如 Vc14Baseline14.44 / Vc14Baseline14.52 / RuntimeCppOfficial / DirectXRepair）。", 0);
+
+            var committed = new Stack<(string Target, string? Backup)>();
+            try
+            {
+                foreach (var (tmp, dest) in stagedFiles)
+                {
+                    string? backup = null;
+                    if (File.Exists(dest))
+                    {
+                        if (File.GetAttributes(dest).HasFlag(FileAttributes.ReparsePoint))
+                            throw new IOException("缓存目标含链接。");
+                        backup = tmp + ".bak";
+                        File.Replace(tmp, dest, backup);
+                    }
+                    else File.Move(tmp, dest);
+                    committed.Push((dest, backup));
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                var pending = 0;
+                foreach (var (target, backup) in committed)
+                {
+                    try
+                    {
+                        if (backup is null) File.Delete(target);
+                        else File.Move(backup, target, overwrite: true);
+                    }
+                    catch { pending++; }
+                }
+                return (false, $"离线包提交失败，已尝试回滚，仍待核对 {pending} 项。{e.Message}", 0);
+            }
+            foreach (var (_, backup) in committed)
+                if (backup != null) try { File.Delete(backup); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+
+            return (true, $"已导入 {stagedFiles.Count} 个文件，运行库载荷已按清单校验。", stagedFiles.Count);
+        }
+        finally
+        {
+            foreach (var (tmp, _) in stagedFiles)
             {
                 try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
             }
         }
-
-        if (imported == 0)
-            return (false, "压缩包内未找到可识别的运行库目录（如 Vc14Baseline14.44 / Vc14Baseline14.52 / RuntimeCppOfficial / DirectXRepair）。", 0);
-        return (true, $"已成功导入并校验 {imported} 个运行库载荷文件。", imported);
     }
 
     public static (bool Success, string Message) ClearCache(string? cacheRoot = null)
@@ -526,6 +635,46 @@ public static class RuntimeAssetDownloader
         Add("Vc14Baseline14.44", Vc144Files);
         Add("Vc14Baseline14.52", Vc152Files);
         Add("RuntimeCppOfficial", OfficialCppExeFiles);
+        var assembly = typeof(RuntimeAssetDownloader).Assembly;
+        foreach (var folder in new[] { "RuntimeCppOfficial", "Vc14FileRepair14.44", "Vc14FileRepair14.52", "Vc14OwnershipOriginals" })
+        {
+            using var stream = assembly.GetManifestResourceStream(folder + ".catalog.json")
+                ?? throw new InvalidDataException($"缺少 {folder} 固定清单。");
+            using var doc = JsonDocument.Parse(stream);
+            foreach (var group in doc.RootElement.EnumerateArray())
+            {
+                void Record(JsonElement file, string key)
+                {
+                    var path = file.GetProperty(key).GetString()!;
+                    map[folder + "/" + path] = new(path, file.GetProperty("Bytes").GetInt64(),
+                        file.GetProperty("Sha256").GetString()!, []);
+                }
+                if (group.TryGetProperty("Files", out var files))
+                    foreach (var file in files.EnumerateArray()) Record(file, "Path");
+                else Record(group, "File");
+            }
+        }
+        using var csv = assembly.GetManifestResourceStream("RuntimeHighFps.csv");
+        if (csv != null)
+        {
+            using var reader = new StreamReader(csv);
+            if (reader.ReadLine() != "relative_path,size_bytes,sha256") throw new InvalidDataException("运行库清单格式错误。");
+            while (reader.ReadLine() is { } line)
+            {
+                var fields = line.Split(',');
+                if (fields.Length != 3 || !long.TryParse(fields[1], out var length))
+                    throw new InvalidDataException("运行库文件记录格式错误。");
+                map["RuntimeHighFps/" + fields[0]] = new(fields[0], length, fields[2], []);
+            }
+            csv.Position = 0;
+            map["RuntimeHighFps/payload_manifest_sha256.csv"] = new("payload_manifest_sha256.csv", csv.Length,
+                Convert.ToHexString(SHA256.HashData(csv)), []);
+        }
+        foreach (var dx in LoadDirectXRepairCatalog())
+        {
+            var rel = $"{dx.Architecture}/{dx.Name}";
+            map[("DirectXRepair/" + rel).ToLowerInvariant()] = new(rel, dx.Length, dx.Sha256, []);
+        }
         return map;
     }
 
@@ -578,7 +727,7 @@ public static class RuntimeAssetDownloader
         if (catalog.Count == 0)
             return (false, "内置 DirectX 固定清单为空。");
 
-        var workRoot = Path.Combine(Path.GetDirectoryName(redistExePath)!, "unpack-" + Guid.NewGuid().ToString("N"));
+        var workRoot = CreateAsciiSafeWorkRoot(Path.GetDirectoryName(redistExePath)!);
         var cabDir = Path.Combine(workRoot, "cabs");
         var stageDlls = Path.Combine(workRoot, "dlls");
         Directory.CreateDirectory(cabDir);
@@ -604,7 +753,8 @@ public static class RuntimeAssetDownloader
                 catch (OperationCanceledException)
                 {
                     try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); } catch { }
-                    throw;
+                    if (ct.IsCancellationRequested) throw;
+                    return (false, "DirectX 原包解包超时（超过 120 秒），已中止解包。可重试或改用「导入本地运行库离线包 (.zip)」。");
                 }
                 if (proc.ExitCode != 0)
                     return (false, $"DirectX 原包解包失败（退出码 {proc.ExitCode}）。");
@@ -678,6 +828,41 @@ public static class RuntimeAssetDownloader
         var list = root.Files.Where(f => !f.OsManaged).ToArray();
         _cachedDirectXCatalog = list;
         return list;
+    }
+
+    private static bool IsPureAscii(string value)
+    {
+        foreach (var ch in value)
+            if (ch > 0x7F) return false;
+        return true;
+    }
+
+    internal static string CreateAsciiSafeWorkRoot(string fallbackParent)
+    {
+        var token = "dx-" + Guid.NewGuid().ToString("N")[..12];
+        var candidates = new List<string>();
+        if (IsPureAscii(fallbackParent))
+            candidates.Add(Path.Combine(fallbackParent, "unpack-" + token));
+        var programData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+        if (!string.IsNullOrWhiteSpace(programData) && IsPureAscii(programData))
+            candidates.Add(Path.Combine(programData, "DeltaNFD", "dx-unpack", token));
+        var winRoot = Path.GetPathRoot(Environment.SystemDirectory);
+        if (!string.IsNullOrWhiteSpace(winRoot) && IsPureAscii(winRoot))
+            candidates.Add(Path.Combine(winRoot, "Windows", "Temp", "DeltaNFD-" + token));
+        candidates.Add(Path.Combine(fallbackParent, "unpack-" + token));
+
+        foreach (var candidate in candidates)
+        {
+            try
+            {
+                Directory.CreateDirectory(candidate);
+                return candidate;
+            }
+            catch
+            {
+            }
+        }
+        return Path.Combine(fallbackParent, "unpack-" + token);
     }
 
     private static string ComputeSha256(string path)

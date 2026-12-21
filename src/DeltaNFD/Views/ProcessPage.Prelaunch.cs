@@ -9,6 +9,31 @@ public sealed partial class ProcessPage
     private bool _memoryPrelaunchBusy, _syncMemoryPrelaunch, _memoryPrelaunchShown;
     private bool? _memoryPrelaunchDisabled;
 
+    private void AttachMemoryPrelaunchGate()
+    {
+        Services.Backends.PageBackendSessions.Manager.Changed -= OnMemoryPrelaunchGateChanged;
+        Services.Backends.PageBackendSessions.Manager.Changed += OnMemoryPrelaunchGateChanged;
+        UpdateMemoryPrelaunchAvailability();
+    }
+
+    private void DetachMemoryPrelaunchGate()
+    {
+        Services.Backends.PageBackendSessions.Manager.Changed -= OnMemoryPrelaunchGateChanged;
+    }
+
+    private void OnMemoryPrelaunchGateChanged() =>
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_detachedFromWindow) UpdateMemoryPrelaunchAvailability();
+        });
+
+    private void UpdateMemoryPrelaunchAvailability()
+    {
+        if (MemoryPrelaunchToggle is null || _memoryPrelaunchBusy) return;
+        MemoryPrelaunchToggle.IsEnabled = _memoryPrelaunchDisabled is not null
+            && Services.Backends.PageBackendSessions.SystemWriteBlocker is null;
+    }
+
     // 此辅助面板只需要预启动这一项，不枚举系统优化目录、HAGS 或虚拟化状态。
     private static Task<(bool? Disabled, string Detail)> ReadMemoryPrelaunchAsync() =>
         Inspection.InspectionScheduler.Run(async () =>
@@ -29,7 +54,9 @@ public sealed partial class ProcessPage
             MemoryPrelaunchToggle.IsOn = disabled;
         }
         finally { _syncMemoryPrelaunch = false; }
-        MemoryPrelaunchStatusText.Text = status.Detail;
+        MemoryPrelaunchStatusText.Text = Services.Backends.PageBackendSessions.SystemWriteBlocker is { } blocker
+            ? status.Detail + "\n" + blocker
+            : status.Detail;
     }
 
     private void MemoryPrelaunchUnknown(string message)
@@ -57,7 +84,7 @@ public sealed partial class ProcessPage
         {
             _memoryPrelaunchBusy = false;
             MemoryPrelaunchRefreshButton.IsEnabled = true;
-            MemoryPrelaunchToggle.IsEnabled = _memoryPrelaunchDisabled is not null;
+            UpdateMemoryPrelaunchAvailability();
         }
     }
 
@@ -66,6 +93,29 @@ public sealed partial class ProcessPage
     private async void MemoryPrelaunchToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (_syncMemoryPrelaunch || _memoryPrelaunchBusy || _detachedFromWindow || _memoryPrelaunchDisabled is null) return;
+        var blocker = Services.Backends.PageBackendSessions.SystemWriteBlocker;
+        if (blocker is null)
+        {
+            try
+            {
+                if (DeltaForceLocator.IsGameRunning())
+                    blocker = "请完全退出三角洲后再修改预启动设置。";
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("内存回收页预启动游戏状态复核失败：" + ex.Message);
+                blocker = "无法确认三角洲运行状态，预启动设置暂不可修改。";
+            }
+        }
+        if (blocker is not null)
+        {
+            _syncMemoryPrelaunch = true;
+            try { MemoryPrelaunchToggle.IsOn = _memoryPrelaunchDisabled.Value; }
+            finally { _syncMemoryPrelaunch = false; }
+            MemoryPrelaunchStatusText.Text = blocker;
+            UpdateMemoryPrelaunchAvailability();
+            return;
+        }
         var disable = MemoryPrelaunchToggle.IsOn;
         _memoryPrelaunchBusy = true;
         MemoryPrelaunchToggle.IsEnabled = MemoryPrelaunchRefreshButton.IsEnabled = false;
@@ -97,7 +147,7 @@ public sealed partial class ProcessPage
         {
             _memoryPrelaunchBusy = false;
             MemoryPrelaunchRefreshButton.IsEnabled = true;
-            MemoryPrelaunchToggle.IsEnabled = _memoryPrelaunchDisabled is not null;
+            UpdateMemoryPrelaunchAvailability();
         }
     }
 }

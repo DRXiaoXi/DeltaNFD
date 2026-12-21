@@ -30,15 +30,22 @@ internal sealed class WindowPresentationHook : IDisposable
 
     private nint WindowProc(nint window, uint message, nint wparam, nint lparam, nuint id, nuint data)
     {
-        if (message == NcDestroy) Dispose();
-        else if (message is Size or ShowWindow or WindowPosChanged)
+        try
         {
-            var presented = IsPresented(window);
-            if (_wasPresented != presented)
+            if (message == NcDestroy) Dispose();
+            else if (message is Size or ShowWindow or WindowPosChanged)
             {
-                _wasPresented = presented;
-                _changed(); // Enqueue only; leave native message handling unchanged.
+                var presented = IsPresented(window);
+                if (_wasPresented != presented)
+                {
+                    _wasPresented = presented;
+                    _changed(); // Enqueue only; leave native message handling unchanged.
+                }
             }
+        }
+        catch
+        {
+            // Never let a managed exception escape a native Win32 subclass callback.
         }
         return DefSubclassProc(window, message, wparam, lparam);
     }

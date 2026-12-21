@@ -578,12 +578,9 @@ public partial class UpdateViewModel : ObservableObject
         try
         {
             Directory.CreateDirectory(DownloadFolderPath);
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = "explorer.exe",
-                Arguments = DownloadFolderPath,
-                UseShellExecute = true,
-            });
+            var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
+            psi.ArgumentList.Add(DownloadFolderPath);
+            Process.Start(psi);
         }
         catch (Exception ex)
         {
@@ -618,12 +615,9 @@ public partial class UpdateViewModel : ObservableObject
             if (!string.IsNullOrEmpty(directory))
             {
                 Directory.CreateDirectory(directory);
-                Process.Start(new ProcessStartInfo
-                {
-                    FileName = "explorer.exe",
-                    Arguments = directory,
-                    UseShellExecute = true,
-                });
+                var psi = new ProcessStartInfo("explorer.exe") { UseShellExecute = false };
+                psi.ArgumentList.Add(directory);
+                Process.Start(psi);
                 StatusText = "已打开配置所在目录：" + directory;
             }
         }

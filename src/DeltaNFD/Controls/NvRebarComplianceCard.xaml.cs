@@ -23,7 +23,12 @@ public sealed partial class NvRebarComplianceCard : UserControl
             _busy = false;
             _ = RefreshAsync();
         };
-        Unloaded += (_, _) => { _active = false; _epoch++; };
+        Unloaded += (_, _) =>
+        {
+            if (IsLoaded) return;
+            _active = false;
+            _epoch++;
+        };
     }
 
     private async void Refresh_Click(object sender, RoutedEventArgs e) => await RefreshAsync();
@@ -54,9 +59,10 @@ public sealed partial class NvRebarComplianceCard : UserControl
             _syncing = true;
             try
             {
-                AdapterPicker.ItemsSource = report.Adapters;
-                AdapterPicker.Visibility = report.Adapters.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
-                var selected = report.Adapters.FirstOrDefault(a => a.InstanceId.Equals(_selectedId, StringComparison.OrdinalIgnoreCase)) ?? report.Adapters.FirstOrDefault();
+                var adapters = report.Adapters.ToArray();
+                AdapterPicker.ItemsSource = adapters;
+                AdapterPicker.Visibility = adapters.Length > 1 ? Visibility.Visible : Visibility.Collapsed;
+                var selected = adapters.FirstOrDefault(a => a.InstanceId.Equals(_selectedId, StringComparison.OrdinalIgnoreCase)) ?? adapters.FirstOrDefault();
                 AdapterPicker.SelectedItem = selected;
                 if (selected is not null)
                 {

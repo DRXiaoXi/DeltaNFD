@@ -386,6 +386,10 @@ internal static class FrameModeFlow
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Close,
         };
+        var initialRemaining = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), deadline);
+        if (initialRemaining <= TimeSpan.Zero || cancellation.IsCancellationRequested) return false;
+        using var dialogCts = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+        dialogCts.CancelAfter(initialRemaining);
         var timer = content.DispatcherQueue.CreateTimer();
         timer.Interval = TimeSpan.FromMilliseconds(150);
         void UpdateCountdown()
@@ -393,16 +397,19 @@ internal static class FrameModeFlow
             var remaining = Stopwatch.GetElapsedTime(Stopwatch.GetTimestamp(), deadline);
             var seconds = (int)Math.Ceiling(remaining.TotalSeconds);
             countdown.Text = $"GPU 全屏拉伸已应用。剩余 {Math.Max(0, seconds)} 秒，超时自动恢复原分辨率。";
-            if (seconds <= 0) dialog.Hide();
+            if (seconds <= 0)
+            {
+                timer.Stop();
+                try { dialogCts.Cancel(); } catch (ObjectDisposedException) { }
+            }
         }
         timer.Tick += (_, _) => UpdateCountdown();
         try
         {
-            var confirmation = dialog.ShowAsync();
-            using var cancelClose = cancellation.Register(() => content.DispatcherQueue.TryEnqueue(() => dialog.Hide()));
             UpdateCountdown();
             timer.Start();
-            return await confirmation == ContentDialogResult.Primary && !cancellation.IsCancellationRequested && Stopwatch.GetTimestamp() < deadline;
+            var result = await dialog.ShowGatedAsync(dialogCts.Token);
+            return result == ContentDialogResult.Primary && !cancellation.IsCancellationRequested && Stopwatch.GetTimestamp() < deadline;
         }
         finally { timer.Stop(); }
     }
@@ -428,6 +435,7 @@ internal static class FrameModeFlow
 
         var dispatcher = ((FrameworkElement?)root.Content)?.DispatcherQueue
             ?? Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+        using var timeoutCts = new CancellationTokenSource();
         var timer = dispatcher.CreateTimer();
         timer.Interval = TimeSpan.FromSeconds(1);
         timer.Tick += (_, _) =>
@@ -440,12 +448,25 @@ internal static class FrameModeFlow
             }
 
             timer.Stop();
-            dialog.Hide();
+            try { timeoutCts.Cancel(); } catch (ObjectDisposedException) { }
         };
-        timer.Start();
+        void OnOpened(ContentDialog _, ContentDialogOpenedEventArgs __)
+        {
+            if (remaining > 0) timer.Start();
+            else try { timeoutCts.Cancel(); } catch (ObjectDisposedException) { }
+        }
+        dialog.Opened += OnOpened;
 
-        var result = await dialog.ShowWithBackendRecoveryAsync();
-        timer.Stop();
+        ContentDialogResult result;
+        try
+        {
+            result = await dialog.ShowGatedAsync(timeoutCts.Token);
+        }
+        finally
+        {
+            dialog.Opened -= OnOpened;
+            timer.Stop();
+        }
 
         if (result == ContentDialogResult.Primary)
         {

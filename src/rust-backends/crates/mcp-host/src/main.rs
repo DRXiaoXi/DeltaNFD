@@ -15,6 +15,11 @@ const GENERIC_WRITE: u32 = 0x4000_0000;
 const OPEN_EXISTING: u32 = 3;
 const SECURITY_SQOS_PRESENT: u32 = 0x0010_0000;
 const SECURITY_ANONYMOUS: u32 = 0;
+const FILE_FLAG_OVERLAPPED: u32 = 0x4000_0000;
+const ERROR_IO_PENDING: u32 = 997;
+const WAIT_OBJECT_0: u32 = 0;
+const WAIT_TIMEOUT: u32 = 0x0000_0102;
+const MCP_PIPE_IO_TIMEOUT_MS: u32 = 120_000;
 const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 const TOKEN_QUERY: u32 = 0x0008;
 const TOKEN_USER_INFO_CLASS: u32 = 1;
@@ -26,6 +31,16 @@ const OWNER_SECURITY_INFORMATION: u32 = 1;
 struct FileTime {
     low: u32,
     high: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Overlapped {
+    internal: usize,
+    internal_high: usize,
+    offset: u32,
+    offset_high: u32,
+    h_event: isize,
 }
 
 #[link(name = "kernel32")]
@@ -73,6 +88,16 @@ extern "system" {
     ) -> i32;
     fn GetCurrentProcess() -> isize;
     fn GetLastError() -> u32;
+    fn CreateEventW(sec: *mut c_void, manual_reset: i32, initial: i32, name: *const u16) -> isize;
+    fn ResetEvent(handle: isize) -> i32;
+    fn WaitForSingleObject(handle: isize, timeout_ms: u32) -> u32;
+    fn CancelIoEx(handle: isize, overlapped: *mut Overlapped) -> i32;
+    fn GetOverlappedResult(
+        handle: isize,
+        overlapped: *mut Overlapped,
+        transferred: *mut u32,
+        wait: i32,
+    ) -> i32;
 }
 
 #[link(name = "advapi32")]
@@ -215,10 +240,21 @@ fn current_user_sid_buf() -> Result<Vec<u8>, String> {
     }
 }
 
+fn strip_utf8_bom_bytes(bytes: &[u8]) -> &[u8] {
+    bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes)
+}
+
+fn read_token_user_sid_ptr(user_buf: &[u8]) -> Result<*mut c_void, String> {
+    if user_buf.len() < std::mem::size_of::<*mut c_void>() {
+        return Err("当前用户 SID 缓冲区长度不足。".to_string());
+    }
+    Ok(unsafe { std::ptr::read_unaligned(user_buf.as_ptr() as *const *mut c_void) })
+}
+
 fn verify_pipe_server(pipe: isize, ep: &AgentEndpoint) -> Result<(), String> {
     unsafe {
         let user_buf = current_user_sid_buf()?;
-        let user_sid = *(user_buf.as_ptr() as *const *mut c_void);
+        let user_sid = read_token_user_sid_ptr(&user_buf)?;
 
         let mut owner_sid: *mut c_void = std::ptr::null_mut();
         let mut sd: *mut c_void = std::ptr::null_mut();
@@ -277,9 +313,15 @@ fn verify_pipe_server(pipe: isize, ep: &AgentEndpoint) -> Result<(), String> {
     Ok(())
 }
 
-fn write_exact(pipe: isize, data: &[u8]) -> Result<(), String> {
+fn write_exact(pipe: isize, event: isize, data: &[u8]) -> Result<(), String> {
+    const DISCONNECT_MSG: &str = "与主程序连接中断或超时，不能据此认定操作未执行。请先查询原操作；同一次接入内仅可用相同 requestId 和参数重查。主程序重启或重新开启接入后，请在设置核对实际状态，勿自动重提修改。";
     let mut offset = 0usize;
     while offset < data.len() {
+        unsafe { ResetEvent(event) };
+        let mut ov = Overlapped {
+            h_event: event,
+            ..Default::default()
+        };
         let mut written = 0u32;
         let chunk = (data.len() - offset).min(65536) as u32;
         let ok = unsafe {
@@ -288,20 +330,48 @@ fn write_exact(pipe: isize, data: &[u8]) -> Result<(), String> {
                 data.as_ptr().add(offset),
                 chunk,
                 &mut written,
-                std::ptr::null_mut(),
+                &mut ov as *mut Overlapped as *mut c_void,
             )
         };
-        if ok == 0 || written == 0 {
-            return Err("与主程序连接中断，不能据此认定操作未执行。请先查询原操作；同一次接入内仅可用相同 requestId 和参数重查。主程序重启或重新开启接入后，请在设置核对实际状态，勿自动重提修改。".to_string());
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            if err != ERROR_IO_PENDING {
+                return Err(DISCONNECT_MSG.to_string());
+            }
+            let wait_rc = unsafe { WaitForSingleObject(event, MCP_PIPE_IO_TIMEOUT_MS) };
+            if wait_rc != WAIT_OBJECT_0 {
+                unsafe {
+                    CancelIoEx(pipe, &mut ov);
+                    let mut cancelled = 0u32;
+                    GetOverlappedResult(pipe, &mut ov, &mut cancelled, 1);
+                }
+                return Err(if wait_rc == WAIT_TIMEOUT {
+                    "向主程序发送 MCP 请求超时。请核对主程序状态后再试，勿更换 requestId 盲目重试。".to_string()
+                } else {
+                    DISCONNECT_MSG.to_string()
+                });
+            }
+            if unsafe { GetOverlappedResult(pipe, &mut ov, &mut written, 1) } == 0 {
+                return Err(DISCONNECT_MSG.to_string());
+            }
+        }
+        if written == 0 {
+            return Err(DISCONNECT_MSG.to_string());
         }
         offset += written as usize;
     }
     Ok(())
 }
 
-fn read_exact(pipe: isize, buf: &mut [u8]) -> Result<(), String> {
+fn read_exact(pipe: isize, event: isize, buf: &mut [u8]) -> Result<(), String> {
+    const DISCONNECT_MSG: &str = "与主程序连接中断或超时，不能据此认定操作未执行。请先查询原操作；同一次接入内仅可用相同 requestId 和参数重查。主程序重启或重新开启接入后，请在设置核对实际状态，勿自动重提修改。";
     let mut offset = 0usize;
     while offset < buf.len() {
+        unsafe { ResetEvent(event) };
+        let mut ov = Overlapped {
+            h_event: event,
+            ..Default::default()
+        };
         let mut got = 0u32;
         let chunk = (buf.len() - offset).min(65536) as u32;
         let ok = unsafe {
@@ -310,11 +380,33 @@ fn read_exact(pipe: isize, buf: &mut [u8]) -> Result<(), String> {
                 buf.as_mut_ptr().add(offset),
                 chunk,
                 &mut got,
-                std::ptr::null_mut(),
+                &mut ov as *mut Overlapped as *mut c_void,
             )
         };
-        if ok == 0 || got == 0 {
-            return Err("与主程序连接中断，不能据此认定操作未执行。请先查询原操作；同一次接入内仅可用相同 requestId 和参数重查。主程序重启或重新开启接入后，请在设置核对实际状态，勿自动重提修改。".to_string());
+        if ok == 0 {
+            let err = unsafe { GetLastError() };
+            if err != ERROR_IO_PENDING {
+                return Err(DISCONNECT_MSG.to_string());
+            }
+            let wait_rc = unsafe { WaitForSingleObject(event, MCP_PIPE_IO_TIMEOUT_MS) };
+            if wait_rc != WAIT_OBJECT_0 {
+                unsafe {
+                    CancelIoEx(pipe, &mut ov);
+                    let mut cancelled = 0u32;
+                    GetOverlappedResult(pipe, &mut ov, &mut cancelled, 1);
+                }
+                return Err(if wait_rc == WAIT_TIMEOUT {
+                    "等待主程序 MCP 响应超时，不能据此认定操作未执行。请先查询原操作状态，勿更换 requestId 重试。".to_string()
+                } else {
+                    DISCONNECT_MSG.to_string()
+                });
+            }
+            if unsafe { GetOverlappedResult(pipe, &mut ov, &mut got, 1) } == 0 {
+                return Err(DISCONNECT_MSG.to_string());
+            }
+        }
+        if got == 0 {
+            return Err(DISCONNECT_MSG.to_string());
         }
         offset += got as usize;
     }
@@ -330,8 +422,8 @@ fn call_pipe(app_dir: &str, method: &str, arguments: Value) -> Result<Value, Str
     if bytes.len() > MAX_ENDPOINT_BYTES {
         return Err("MCP 端点记录无效。".to_string());
     }
-    let ep: AgentEndpoint =
-        serde_json::from_slice(&bytes).map_err(|_| "MCP 端点记录解析失败。".to_string())?;
+    let ep: AgentEndpoint = serde_json::from_slice(strip_utf8_bom_bytes(&bytes))
+        .map_err(|_| "MCP 端点记录解析失败。".to_string())?;
     let ep_app = canonical_path_string(Path::new(&ep.app_directory));
     let cur_app = canonical_path_string(Path::new(app_dir));
     if ep.protocol != 1
@@ -351,7 +443,7 @@ fn call_pipe(app_dir: &str, method: &str, arguments: Value) -> Result<Value, Str
             0,
             std::ptr::null_mut(),
             OPEN_EXISTING,
-            SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
+            FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
             0,
         )
     };
@@ -366,7 +458,7 @@ fn call_pipe(app_dir: &str, method: &str, arguments: Value) -> Result<Value, Str
                 0,
                 std::ptr::null_mut(),
                 OPEN_EXISTING,
-                SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
+                FILE_FLAG_OVERLAPPED | SECURITY_SQOS_PRESENT | SECURITY_ANONYMOUS,
                 0,
             )
         };
@@ -375,6 +467,11 @@ fn call_pipe(app_dir: &str, method: &str, arguments: Value) -> Result<Value, Str
         }
     }
     let _pipe_guard = OwnedHandle(handle);
+    let io_event = unsafe { CreateEventW(std::ptr::null_mut(), 1, 0, std::ptr::null()) };
+    if io_event == 0 {
+        return Err("无法创建 MCP 管道事件句柄。".to_string());
+    }
+    let _event_guard = OwnedHandle(io_event);
 
     verify_pipe_server(handle, &ep)?;
 
@@ -388,19 +485,19 @@ fn call_pipe(app_dir: &str, method: &str, arguments: Value) -> Result<Value, Str
         return Err("MCP 请求超过 2MiB 上限。".to_string());
     }
     let header = (payload.len() as i32).to_le_bytes();
-    write_exact(handle, &header)?;
-    write_exact(handle, &payload)?;
+    write_exact(handle, io_event, &header)?;
+    write_exact(handle, io_event, &payload)?;
 
     let mut resp_hdr = [0u8; 4];
-    read_exact(handle, &mut resp_hdr)?;
+    read_exact(handle, io_event, &mut resp_hdr)?;
     let resp_len = i32::from_le_bytes(resp_hdr);
     if resp_len <= 0 || (resp_len as usize) > MAX_PIPE_BYTES {
         return Err("MCP 数据长度无效。".to_string());
     }
     let mut resp_buf = vec![0u8; resp_len as usize];
-    read_exact(handle, &mut resp_buf)?;
-    let resp: AgentResponse =
-        serde_json::from_slice(&resp_buf).map_err(|_| "MCP 响应格式无效。".to_string())?;
+    read_exact(handle, io_event, &mut resp_buf)?;
+    let resp: AgentResponse = serde_json::from_slice(strip_utf8_bom_bytes(&resp_buf))
+        .map_err(|_| "MCP 响应格式无效。".to_string())?;
     if !resp.success {
         return Err(if resp.error.is_empty() {
             "主程序返回未知错误。".to_string()
@@ -510,7 +607,7 @@ fn handle_request(req: &Value, app_dir: &str, catalog: &[Value]) -> Option<Value
             Ok(json!({
                 "protocolVersion": proto,
                 "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "DeltaNFD.Mcp", "version": "0.9603.0.0" }
+                "serverInfo": { "name": "DeltaNFD.Mcp", "version": "0.9700.0.0" }
             }))
         }
         "ping" => Ok(json!({})),
@@ -591,7 +688,7 @@ fn main() {
 
     for line_res in stdin.lock().lines() {
         let Ok(line) = line_res else { break };
-        let trimmed = line.trim();
+        let trimmed = line.trim().trim_start_matches('\u{FEFF}').trim();
         if trimmed.is_empty() {
             continue;
         }
@@ -665,5 +762,23 @@ mod tests {
         let text = call["result"]["content"][0]["text"].as_str().unwrap();
         let parsed: Vec<Value> = serde_json::from_str(text).unwrap();
         assert!(!parsed.is_empty());
+    }
+
+    #[test]
+    fn endpoint_bom_strip_and_unaligned_user_sid_read_are_safe() {
+        let mut raw = vec![0xEF, 0xBB, 0xBF];
+        raw.extend_from_slice(
+            br#"{"protocol":1,"pipe":"DeltaNFD.Mcp.test","token":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","pid":123,"startTicks":1,"appDirectory":"C:\\DeltaNFD"}"#,
+        );
+        let ep: AgentEndpoint = serde_json::from_slice(strip_utf8_bom_bytes(&raw)).unwrap();
+        assert_eq!(ep.protocol, 1);
+
+        assert!(read_token_user_sid_ptr(&[0u8; 3]).is_err());
+        let mut unaligned = vec![0u8; std::mem::size_of::<*mut c_void>() + 1];
+        let ptr_val = 0x1234_5678usize as *mut c_void;
+        let ptr_bytes = (ptr_val as usize).to_ne_bytes();
+        unaligned[1..1 + ptr_bytes.len()].copy_from_slice(&ptr_bytes);
+        let got = read_token_user_sid_ptr(&unaligned[1..]).unwrap();
+        assert_eq!(got as usize, 0x1234_5678usize);
     }
 }

@@ -1,14 +1,16 @@
+use serde::{Deserialize, Serialize};
 use std::io::Read;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::OnceLock;
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::{
-    CloseHandle, LocalFree, ERROR_SUCCESS, FILETIME, HANDLE, INVALID_HANDLE_VALUE, MAX_PATH,
-    SYSTEMTIME,
+    CloseHandle, LocalFree, ERROR_ACCESS_DENIED, ERROR_FILE_NOT_FOUND, ERROR_INSUFFICIENT_BUFFER,
+    ERROR_NO_MORE_ITEMS, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS, FILETIME, HANDLE,
+    INVALID_HANDLE_VALUE, MAX_PATH, SYSTEMTIME,
 };
 use windows_sys::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -34,9 +36,13 @@ use windows_sys::Win32::System::Threading::{
     GetProcessInformation, GetProcessTimes, OpenProcess, OpenProcessToken,
     ProcessPowerThrottling, QueryFullProcessImageNameW, SetPriorityClass,
     SetProcessDefaultCpuSets, SetProcessInformation, TerminateProcess, HIGH_PRIORITY_CLASS,
-    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_INFORMATION, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_POWER_THROTTLING_STATE, PROCESS_QUERY_LIMITED_INFORMATION,
     PROCESS_SET_INFORMATION, PROCESS_TERMINATE,
 };
+
+const PROCESS_SET_LIMITED_INFORMATION: u32 = 0x2000;
+const WAIT_OBJECT_0: u32 = 0x0000_0000;
+const WAIT_ABANDONED: u32 = 0x0000_0080;
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -55,6 +61,38 @@ extern "system" {
         required_id_count: *mut u32,
     ) -> i32;
     fn GetLastError() -> u32;
+    fn GetModuleHandleW(module_name: *const u16) -> isize;
+    fn GetProcAddress(module: isize, proc_name: *const u8) -> *const core::ffi::c_void;
+    fn CreateMutexW(
+        mutex_attributes: *const core::ffi::c_void,
+        initial_owner: i32,
+        name: *const u16,
+    ) -> HANDLE;
+    fn OpenMutexW(desired_access: u32, inherit_handle: i32, name: *const u16) -> HANDLE;
+    fn GetExitCodeProcess(process: HANDLE, exit_code: *mut u32) -> i32;
+    fn WaitForSingleObject(handle: HANDLE, milliseconds: u32) -> u32;
+    fn ReleaseMutex(handle: HANDLE) -> i32;
+    fn MultiByteToWideChar(
+        code_page: u32,
+        dw_flags: u32,
+        lp_multi_byte_str: *const u8,
+        cb_multi_byte: i32,
+        lp_wide_char_str: *mut u16,
+        cch_wide_char: i32,
+    ) -> i32;
+}
+
+#[link(name = "powrprof")]
+extern "system" {
+    fn PowerEnumerate(
+        root_power_key: HKEY,
+        scheme_guid: *const GUID,
+        sub_group_of_power_settings_guid: *const GUID,
+        access_flags: u32,
+        index: u32,
+        buffer: *mut u8,
+        buffer_size: *mut u32,
+    ) -> u32;
 }
 
 const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -163,6 +201,32 @@ pub fn query_process_identity(pid: u32) -> Option<ProcIdentity> {
     id
 }
 
+/// Distinguishes confirmed exited (`Ok(None)`) from running (`Ok(Some(id))`) and
+/// permission/handle errors (`Err(...)`) so callers never treat `ERROR_ACCESS_DENIED` as exited.
+pub fn query_process_identity_checked(pid: u32) -> Result<Option<ProcIdentity>, String> {
+    const STILL_ACTIVE: u32 = 259;
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if h.is_null() {
+        let err = unsafe { GetLastError() };
+        if err == 87 {
+            return Ok(None);
+        }
+        return Err(format!("打开进程 PID {pid} 失败（Win32 {err}）"));
+    }
+    let mut exit_code: u32 = STILL_ACTIVE;
+    let got_exit = unsafe { GetExitCodeProcess(h, &mut exit_code) } != 0;
+    if got_exit && exit_code != STILL_ACTIVE {
+        unsafe { CloseHandle(h) };
+        return Ok(None);
+    }
+    let id = query_process_identity_handle(h, pid);
+    unsafe { CloseHandle(h) };
+    match id {
+        Some(v) => Ok(Some(v)),
+        None => Err(format!("无法读取在运进程 PID {pid} 的启动时间与身份")),
+    }
+}
+
 pub fn query_process_cpu_and_ws(pid: u32) -> Option<(ProcIdentity, f64, Option<f64>)> {
     let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if h.is_null() {
@@ -221,13 +285,57 @@ pub fn find_processes_matching(name_no_ext: &str, exact_exe_path: Option<&str>) 
     Ok(out)
 }
 
+pub fn normalize_windows_path(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut s = trimmed.replace('/', "\\");
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        s = format!(r"\\{rest}");
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+            s = rest.to_string();
+        }
+    }
+    let is_unc = s.starts_with(r"\\");
+    let body = if is_unc { &s[2..] } else { &s[..] };
+    let mut collapsed = String::with_capacity(s.len());
+    if is_unc {
+        collapsed.push_str(r"\\");
+    }
+    let mut prev_slash = false;
+    for ch in body.chars() {
+        if ch == '\\' {
+            if !prev_slash {
+                collapsed.push(ch);
+            }
+            prev_slash = true;
+        } else {
+            collapsed.push(ch);
+            prev_slash = false;
+        }
+    }
+    while collapsed.len() > 3 && collapsed.ends_with('\\') {
+        collapsed.pop();
+    }
+    if collapsed.len() > 1 && collapsed.ends_with('\\') && !is_unc {
+        let b = collapsed.as_bytes();
+        if !(b.len() == 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && b[2] == b'\\') {
+            collapsed.pop();
+        }
+    }
+    collapsed
+}
+
 pub fn same_path(a: &str, b: &str) -> bool {
-    if a.is_empty() && b.is_empty() {
+    let na = normalize_windows_path(a);
+    let nb = normalize_windows_path(b);
+    if na.is_empty() && nb.is_empty() {
         return true;
     }
-    let na = a.trim().trim_end_matches(['\\', '/']);
-    let nb = b.trim().trim_end_matches(['\\', '/']);
-    na.eq_ignore_ascii_case(nb)
+    na.eq_ignore_ascii_case(&nb)
 }
 
 pub fn get_priority_class(pid: u32) -> Option<u32> {
@@ -275,25 +383,37 @@ pub fn is_high_priority(class: u32) -> bool {
 }
 
 /// Cached mapping of (group, logical_processor_index, cpu_set_id) from GetSystemCpuSetInformation (Win10 1809+ / Win11).
-pub fn read_cpu_set_id_map() -> &'static [(u16, u8, u32)] {
-    static MAP: OnceLock<Vec<(u16, u8, u32)>> = OnceLock::new();
-    MAP.get_or_init(|| {
-        let mut len: u32 = 0;
-        unsafe {
-            GetSystemCpuSetInformation(std::ptr::null_mut(), 0, &mut len, std::ptr::null_mut(), 0);
+/// Only caches non-empty results so transient failures can recover on subsequent calls.
+pub fn read_cpu_set_id_map() -> Vec<(u16, u8, u32)> {
+    static MAP: Mutex<Option<Vec<(u16, u8, u32)>>> = Mutex::new(None);
+    {
+        let guard = MAP.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = guard.as_ref() {
+            return cached.clone();
         }
-        if len == 0 || len > 16 * 1024 * 1024 {
+    }
+
+    let mut out = Vec::new();
+    for _ in 0..3 {
+        let mut len: u32 = 0;
+        let first_ok = unsafe {
+            GetSystemCpuSetInformation(std::ptr::null_mut(), 0, &mut len, std::ptr::null_mut(), 0)
+        };
+        let first_err = unsafe { GetLastError() };
+        if len == 0 || len > 16 * 1024 * 1024 || (first_ok == 0 && first_err != ERROR_INSUFFICIENT_BUFFER && first_err != 234) {
             return Vec::new();
         }
         let mut buf = vec![0u8; len as usize];
-        if unsafe {
+        let ok = unsafe {
             GetSystemCpuSetInformation(buf.as_mut_ptr(), len, &mut len, std::ptr::null_mut(), 0)
-        } == 0
-        {
+        };
+        if ok == 0 {
+            if unsafe { GetLastError() } == ERROR_INSUFFICIENT_BUFFER {
+                continue;
+            }
             return Vec::new();
         }
-        buf.truncate(len as usize);
-        let mut out = Vec::new();
+        buf.truncate((len as usize).min(buf.len()));
         let mut off = 0usize;
         while off + 8 <= buf.len() {
             let size = u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]]) as usize;
@@ -313,8 +433,14 @@ pub fn read_cpu_set_id_map() -> &'static [(u16, u8, u32)] {
         }
         out.sort_unstable();
         out.dedup();
-        out
-    })
+        break;
+    }
+
+    if !out.is_empty() {
+        let mut guard = MAP.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(out.clone());
+    }
+    out
 }
 
 pub fn mask_to_group0_cpu_set_ids(mask: u64) -> Vec<u32> {
@@ -335,7 +461,7 @@ pub fn mask_to_group0_cpu_set_ids(mask: u64) -> Vec<u32> {
 fn read_process_cpu_set_ids_handle(h: HANDLE) -> Result<Vec<u32>, String> {
     let mut required: u32 = 0;
     let ok = unsafe { GetProcessDefaultCpuSets(h, std::ptr::null_mut(), 0, &mut required) };
-    if ok == 0 && unsafe { GetLastError() } != 122 {
+    if ok == 0 && unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
         return Err(format!(
             "GetProcessDefaultCpuSets 失败：{}",
             std::io::Error::last_os_error()
@@ -371,15 +497,17 @@ pub fn get_process_cpu_set_ids(pid: u32) -> Result<Vec<u32>, String> {
     res
 }
 
-/// Apply soft core-pinning (Windows CPU Sets) after verifying process identity. Returns original CPU Set IDs.
-pub fn set_process_cpu_sets_verified(id: &ProcIdentity, mask: u64) -> Result<Vec<u32>, String> {
+/// Apply soft core-pinning (Windows CPU Sets) after verifying process identity.
+/// Returns `(original_ids, changed)` where `changed` is `false` when the process already
+/// had `target_ids` (so callers do not claim externally pre-pinned values as original backups).
+pub fn set_process_cpu_sets_verified(id: &ProcIdentity, mask: u64) -> Result<(Vec<u32>, bool), String> {
     let target_ids = mask_to_group0_cpu_set_ids(mask);
     if target_ids.is_empty() {
         return Err("目标软锁核掩码未匹配到有效 CPU 集合核心".to_string());
     }
     let h = unsafe {
         OpenProcess(
-            PROCESS_QUERY_INFORMATION | PROCESS_SET_INFORMATION,
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_LIMITED_INFORMATION,
             0,
             id.pid,
         )
@@ -394,16 +522,22 @@ pub fn set_process_cpu_sets_verified(id: &ProcIdentity, mask: u64) -> Result<Vec
             return Err("进程身份已变化".to_string());
         }
         let orig = read_process_cpu_set_ids_handle(h)?;
-        if orig != target_ids
-            && unsafe { SetProcessDefaultCpuSets(h, target_ids.as_ptr(), target_ids.len() as u32) }
+        let changed = orig != target_ids;
+        if changed {
+            if unsafe { SetProcessDefaultCpuSets(h, target_ids.as_ptr(), target_ids.len() as u32) }
                 == 0
-        {
-            return Err(format!(
-                "SetProcessDefaultCpuSets 失败：{}",
-                std::io::Error::last_os_error()
-            ));
+            {
+                return Err(format!(
+                    "SetProcessDefaultCpuSets 失败：{}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let after = read_process_cpu_set_ids_handle(h)?;
+            if after != target_ids {
+                return Err("SetProcessDefaultCpuSets 写后复核不一致".to_string());
+            }
         }
-        Ok(orig)
+        Ok((orig, changed))
     })();
     unsafe { CloseHandle(h) };
     res
@@ -412,7 +546,7 @@ pub fn set_process_cpu_sets_verified(id: &ProcIdentity, mask: u64) -> Result<Vec
 pub fn restore_process_cpu_sets_verified(id: &ProcIdentity, orig_ids: &[u32]) -> Result<(), String> {
     let h = unsafe {
         OpenProcess(
-            PROCESS_QUERY_INFORMATION | PROCESS_SET_INFORMATION,
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_LIMITED_INFORMATION,
             0,
             id.pid,
         )
@@ -437,14 +571,22 @@ pub fn restore_process_cpu_sets_verified(id: &ProcIdentity, orig_ids: &[u32]) ->
                 std::io::Error::last_os_error()
             ));
         }
+        let mut expected = orig_ids.to_vec();
+        expected.sort_unstable();
+        expected.dedup();
+        let after = read_process_cpu_set_ids_handle(h)?;
+        if after != expected {
+            return Err("SetProcessDefaultCpuSets 还原后复核不一致".to_string());
+        }
         Ok(())
     })();
     unsafe { CloseHandle(h) };
     res
 }
 
+#[allow(dead_code)]
 pub fn clear_process_default_cpu_sets(pid: u32) -> Result<(), String> {
-    let h = unsafe { OpenProcess(PROCESS_SET_INFORMATION, 0, pid) };
+    let h = unsafe { OpenProcess(PROCESS_SET_LIMITED_INFORMATION, 0, pid) };
     if h.is_null() {
         return Err(format!("OpenProcess 失败：{}", std::io::Error::last_os_error()));
     }
@@ -460,69 +602,467 @@ pub fn clear_process_default_cpu_sets(pid: u32) -> Result<(), String> {
     }
 }
 
-pub fn read_write_power_throttling(
-    id: &ProcIdentity,
-    mutate: impl FnOnce(u32, u32) -> Option<(u32, u32)>,
-) -> Result<(u32, u32, u32, u32), String> {
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct WinGroupAffinity {
+    mask: usize,
+    group: u16,
+    reserved: [u16; 3],
+}
+
+type GetProcessDefaultCpuSetMasksFn = unsafe extern "system" fn(
+    process: HANDLE,
+    cpu_set_masks: *mut WinGroupAffinity,
+    cpu_set_mask_count: u16,
+    required_mask_count: *mut u16,
+) -> i32;
+
+type SetProcessDefaultCpuSetMasksFn = unsafe extern "system" fn(
+    process: HANDLE,
+    cpu_set_masks: *const WinGroupAffinity,
+    cpu_set_mask_count: u16,
+) -> i32;
+
+fn resolve_win11_cpuset_mask_apis() -> Option<(GetProcessDefaultCpuSetMasksFn, SetProcessDefaultCpuSetMasksFn)> {
+    let k32 = to_wide_null("kernel32.dll");
+    let hmod = unsafe { GetModuleHandleW(k32.as_ptr()) };
+    if hmod == 0 {
+        return None;
+    }
+    let get_ptr = unsafe { GetProcAddress(hmod, b"GetProcessDefaultCpuSetMasks\0".as_ptr()) };
+    let set_ptr = unsafe { GetProcAddress(hmod, b"SetProcessDefaultCpuSetMasks\0".as_ptr()) };
+    if get_ptr.is_null() || set_ptr.is_null() {
+        return None;
+    }
+    unsafe {
+        Some((
+            std::mem::transmute::<*const core::ffi::c_void, GetProcessDefaultCpuSetMasksFn>(get_ptr),
+            std::mem::transmute::<*const core::ffi::c_void, SetProcessDefaultCpuSetMasksFn>(set_ptr),
+        ))
+    }
+}
+
+fn read_process_cpu_set_masks_handle(
+    h: HANDLE,
+    get_fn: GetProcessDefaultCpuSetMasksFn,
+) -> Result<Vec<(u16, u64)>, String> {
+    let mut required: u16 = 0;
+    let ok = unsafe { get_fn(h, std::ptr::null_mut(), 0, &mut required) };
+    if ok == 0 && unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
+        return Err(format!(
+            "GetProcessDefaultCpuSetMasks 失败：{}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    if required == 0 {
+        return Ok(Vec::new());
+    }
+    let mut buf = vec![WinGroupAffinity::default(); required as usize];
+    let mut written: u16 = 0;
+    if unsafe { get_fn(h, buf.as_mut_ptr(), required, &mut written) } == 0 {
+        return Err(format!(
+            "GetProcessDefaultCpuSetMasks 读取失败：{}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let mut out: Vec<(u16, u64)> = buf[..(written as usize).min(buf.len())]
+        .iter()
+        .filter(|g| g.mask != 0)
+        .map(|g| (g.group, g.mask as u64))
+        .collect();
+    out.sort_unstable();
+    out.dedup();
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfflineRestoreOutcome {
+    Restored,
+    ProcessExitedOrReused,
+    AlreadyOriginal,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum OfflineIdentityMatch {
+    Matched,
+    GoneOrReused,
+    Unverifiable(String),
+}
+
+pub(crate) fn evaluate_offline_identity(
+    expected_start_ticks: i64,
+    expected_exe: &str,
+    cur_start_ticks: i64,
+    cur_exe: &str,
+) -> OfflineIdentityMatch {
+    if cur_start_ticks != expected_start_ticks {
+        return OfflineIdentityMatch::GoneOrReused;
+    }
+    if !expected_exe.trim().is_empty() {
+        if cur_exe.trim().is_empty() {
+            return OfflineIdentityMatch::Unverifiable(
+                "进程身份无法可靠读取（无法获取在运进程路径），保留原值记录，未当作已退出。"
+                    .to_string(),
+            );
+        }
+        if !same_path(cur_exe, expected_exe) {
+            return OfflineIdentityMatch::Unverifiable(
+                "进程启动时间一致但映像路径无法核验一致，保留原值记录，未当作已退出。".to_string(),
+            );
+        }
+    }
+    OfflineIdentityMatch::Matched
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OfflineConflictCheck {
+    AlreadyOriginal,
+    RestoreToOriginal,
+    ThirdPartyModified,
+}
+
+pub(crate) fn evaluate_offline_conflict<T: Eq>(
+    current: &[T],
+    original: &[T],
+    applied: &[T],
+) -> OfflineConflictCheck {
+    if current == original {
+        OfflineConflictCheck::AlreadyOriginal
+    } else if current == applied {
+        OfflineConflictCheck::RestoreToOriginal
+    } else {
+        OfflineConflictCheck::ThirdPartyModified
+    }
+}
+
+/// Restores a single offline CPU Set record while holding a single process handle across identity check,
+/// conflict check against third-party changes, restore write, and readback verification.
+pub fn restore_offline_cpu_set_record(
+    pid: u32,
+    expected_start_ticks: i64,
+    expected_exe: &str,
+    is_win11_masks: bool,
+    original_ids: &[u32],
+    applied_ids: &[u32],
+    original_masks: &[(u16, u64)],
+    applied_masks: &[(u16, u64)],
+) -> Result<OfflineRestoreOutcome, String> {
     let h = unsafe {
         OpenProcess(
-            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION,
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_LIMITED_INFORMATION,
             0,
-            id.pid,
+            pid,
         )
     };
     if h.is_null() {
-        return Err(format!("打开游戏节能句柄失败：{}", std::io::Error::last_os_error()));
+        let err = unsafe { GetLastError() };
+        if err == 87 {
+            // ERROR_INVALID_PARAMETER: process no longer exists
+            return Ok(OfflineRestoreOutcome::ProcessExitedOrReused);
+        }
+        return Err(format!("打开进程 PID {pid} 失败（Win32 {err}）"));
     }
     let res = (|| {
-        let cur_id = query_process_identity_handle(h, id.pid)
-            .ok_or_else(|| "进程已退出或身份变化，未写入".to_string())?;
+        const STILL_ACTIVE: u32 = 259;
+        let mut exit_code: u32 = STILL_ACTIVE;
+        if unsafe { GetExitCodeProcess(h, &mut exit_code) } != 0 && exit_code != STILL_ACTIVE {
+            return Ok(OfflineRestoreOutcome::ProcessExitedOrReused);
+        }
+        let Some(cur_id) = query_process_identity_handle(h, pid) else {
+            return Err(format!("无法读取在运进程 PID {pid} 的身份信息"));
+        };
+        match evaluate_offline_identity(
+            expected_start_ticks,
+            expected_exe,
+            cur_id.start_time_utc_ticks,
+            &cur_id.executable_path,
+        ) {
+            OfflineIdentityMatch::GoneOrReused => {
+                return Ok(OfflineRestoreOutcome::ProcessExitedOrReused);
+            }
+            OfflineIdentityMatch::Unverifiable(reason) => {
+                return Err(format!("PID {pid} {reason}"));
+            }
+            OfflineIdentityMatch::Matched => {}
+        }
+
+        if is_win11_masks {
+            let (get_fn, set_fn) = resolve_win11_cpuset_mask_apis()
+                .ok_or_else(|| "当前系统缺少 Windows 11 CPU Set Masks API，无法安全恢复。".to_string())?;
+            let cur = read_process_cpu_set_masks_handle(h, get_fn)?;
+            let mut orig: Vec<(u16, u64)> = original_masks.to_vec();
+            orig.sort_unstable();
+            orig.dedup();
+            let mut applied: Vec<(u16, u64)> = applied_masks.to_vec();
+            applied.sort_unstable();
+            applied.dedup();
+
+            match evaluate_offline_conflict(&cur, &orig, &applied) {
+                OfflineConflictCheck::AlreadyOriginal => {
+                    return Ok(OfflineRestoreOutcome::AlreadyOriginal);
+                }
+                OfflineConflictCheck::ThirdPartyModified => {
+                    return Err(format!(
+                        "PID {pid} 当前 CPU Sets 已被外部修改，未覆盖外部设置。"
+                    ));
+                }
+                OfflineConflictCheck::RestoreToOriginal => {}
+            }
+            let win_orig: Vec<WinGroupAffinity> = orig
+                .iter()
+                .map(|&(group, mask)| WinGroupAffinity {
+                    mask: mask as usize,
+                    group,
+                    reserved: [0; 3],
+                })
+                .collect();
+            let ptr = if win_orig.is_empty() {
+                std::ptr::null()
+            } else {
+                win_orig.as_ptr()
+            };
+            if unsafe { set_fn(h, ptr, win_orig.len() as u16) } == 0 {
+                return Err(format!(
+                    "SetProcessDefaultCpuSetMasks 恢复失败：{}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let after = read_process_cpu_set_masks_handle(h, get_fn)?;
+            if after != orig {
+                return Err("SetProcessDefaultCpuSetMasks 恢复后复核不一致".to_string());
+            }
+            Ok(OfflineRestoreOutcome::Restored)
+        } else {
+            let cur = read_process_cpu_set_ids_handle(h)?;
+            let mut orig = original_ids.to_vec();
+            orig.sort_unstable();
+            orig.dedup();
+            let mut applied = applied_ids.to_vec();
+            applied.sort_unstable();
+            applied.dedup();
+
+            match evaluate_offline_conflict(&cur, &orig, &applied) {
+                OfflineConflictCheck::AlreadyOriginal => {
+                    return Ok(OfflineRestoreOutcome::AlreadyOriginal);
+                }
+                OfflineConflictCheck::ThirdPartyModified => {
+                    return Err(format!(
+                        "PID {pid} 当前 CPU Sets 已被外部修改，未覆盖外部设置。"
+                    ));
+                }
+                OfflineConflictCheck::RestoreToOriginal => {}
+            }
+            let ptr = if orig.is_empty() {
+                std::ptr::null()
+            } else {
+                orig.as_ptr()
+            };
+            if unsafe { SetProcessDefaultCpuSets(h, ptr, orig.len() as u32) } == 0 {
+                return Err(format!(
+                    "SetProcessDefaultCpuSets 恢复失败：{}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let after = read_process_cpu_set_ids_handle(h)?;
+            if after != orig {
+                return Err("SetProcessDefaultCpuSets 恢复后复核不一致".to_string());
+            }
+            Ok(OfflineRestoreOutcome::Restored)
+        }
+    })();
+    unsafe { CloseHandle(h) };
+    res
+}
+
+pub struct NamedMutexGuard {
+    handle: HANDLE,
+}
+
+impl NamedMutexGuard {
+    pub fn acquire(name: &str, timeout_ms: u32) -> Result<Self, String> {
+        let local_fallback = name
+            .strip_prefix("Global\\")
+            .map(|rest| format!("Local\\{rest}"));
+        Self::acquire_with_fallback(name, local_fallback.as_deref(), timeout_ms, "脱机状态锁")
+    }
+
+    pub fn acquire_with_fallback(
+        primary_name: &str,
+        fallback_name: Option<&str>,
+        timeout_ms: u32,
+        label: &str,
+    ) -> Result<Self, String> {
+        const SYNCHRONIZE: u32 = 0x0010_0000;
+        let wide = to_wide_null(primary_name);
+        let mut h = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
+        if h.is_null() {
+            let err = unsafe { GetLastError() };
+            if err == ERROR_ACCESS_DENIED {
+                h = unsafe { OpenMutexW(SYNCHRONIZE, 0, wide.as_ptr()) };
+                if h.is_null() {
+                    if let Some(fb) = fallback_name {
+                        let fb_wide = to_wide_null(fb);
+                        h = unsafe { CreateMutexW(std::ptr::null(), 0, fb_wide.as_ptr()) };
+                    }
+                }
+            }
+        }
+        if h.is_null() {
+            return Err(format!("无法创建{label}：{}", std::io::Error::last_os_error()));
+        }
+        let rc = unsafe { WaitForSingleObject(h, timeout_ms) };
+        if rc == WAIT_OBJECT_0 || rc == WAIT_ABANDONED {
+            Ok(Self { handle: h })
+        } else {
+            unsafe { CloseHandle(h) };
+            Err(format!("等待{label}超时（{rc}）"))
+        }
+    }
+}
+
+impl Drop for NamedMutexGuard {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe {
+                let _ = ReleaseMutex(self.handle);
+                let _ = CloseHandle(self.handle);
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+pub struct GamePowerState {
+    pub control: u32,
+    pub state: u32,
+}
+
+impl GamePowerState {
+    /// `SetProcessInformation(ProcessPowerThrottling)` requires `(StateMask & ~ControlMask) == 0`.
+    pub fn for_write(self) -> Self {
+        Self {
+            control: self.control,
+            state: self.state & self.control,
+        }
+    }
+
+    /// Disables `PROCESS_POWER_THROTTLING_EXECUTION_SPEED` (bit 0) while preserving other controlled bits.
+    pub fn disable(self) -> Self {
+        Self {
+            control: self.control | 1u32,
+            state: self.state & !1u32,
+        }
+        .for_write()
+    }
+
+    /// Restores bit 0 from `original` while preserving all other bits from `self`.
+    pub fn restore(self, original: Self) -> Self {
+        Self {
+            control: (self.control & !1u32) | (original.control & 1u32),
+            state: (self.state & !1u32) | (original.state & 1u32),
+        }
+        .for_write()
+    }
+
+    /// Compares only bit 0 (`EXECUTION_SPEED`) semantics, matching C# `GamePowerState.SameExecution`.
+    pub fn same_execution(self, other: Self) -> bool {
+        ((self.control ^ other.control) & 1u32) == 0
+            && ((self.control & 1u32) == 0 || ((self.state ^ other.state) & 1u32) == 0)
+    }
+}
+
+/// Single verified process handle spanning identity check, read, backup persistence, write, and readback.
+pub struct GamePowerHandle {
+    handle: HANDLE,
+}
+
+impl GamePowerHandle {
+    pub fn open_verified(id: &ProcIdentity) -> Result<Self, String> {
+        let h = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SET_INFORMATION,
+                0,
+                id.pid,
+            )
+        };
+        if h.is_null() {
+            return Err(format!("打开游戏节能句柄失败：{}", std::io::Error::last_os_error()));
+        }
+        let Some(cur_id) = query_process_identity_handle(h, id.pid) else {
+            unsafe { CloseHandle(h) };
+            return Err("进程已退出或身份变化，未写入".to_string());
+        };
         if cur_id.start_time_utc_ticks != id.start_time_utc_ticks
-            || (!id.executable_path.is_empty()
-                && !same_path(&cur_id.executable_path, &id.executable_path))
+            || (!id.executable_path.trim().is_empty()
+                && (cur_id.executable_path.trim().is_empty()
+                    || !same_path(&cur_id.executable_path, &id.executable_path)))
         {
+            unsafe { CloseHandle(h) };
             return Err("进程已退出或身份变化，未写入".to_string());
         }
+        Ok(Self { handle: h })
+    }
+
+    pub fn read(&self) -> Result<GamePowerState, String> {
         let mut st = PROCESS_POWER_THROTTLING_STATE {
             Version: 1,
             ControlMask: 0,
             StateMask: 0,
         };
         let sz = std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32;
-        if unsafe { GetProcessInformation(h, ProcessPowerThrottling, &mut st as *mut _ as *mut _, sz) } == 0 {
+        if unsafe {
+            GetProcessInformation(
+                self.handle,
+                ProcessPowerThrottling,
+                &mut st as *mut _ as *mut _,
+                sz,
+            )
+        } == 0
+        {
             return Err(format!(
                 "读取进程节能状态失败：{}",
                 std::io::Error::last_os_error()
             ));
         }
-        let orig_c = st.ControlMask;
-        let orig_s = st.StateMask;
-        if let Some((new_c, new_s)) = mutate(orig_c, orig_s) {
-            let mut wr = PROCESS_POWER_THROTTLING_STATE {
-                Version: 1,
-                ControlMask: new_c,
-                StateMask: new_s & new_c,
-            };
-            if unsafe { SetProcessInformation(h, ProcessPowerThrottling, &mut wr as *mut _ as *mut _, sz) } == 0 {
-                return Err(format!(
-                    "写入进程节能状态失败：{}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-            let mut verify = PROCESS_POWER_THROTTLING_STATE {
-                Version: 1,
-                ControlMask: 0,
-                StateMask: 0,
-            };
-            if unsafe { GetProcessInformation(h, ProcessPowerThrottling, &mut verify as *mut _ as *mut _, sz) } == 0 {
-                return Err("回读进程节能状态失败".to_string());
-            }
-            return Ok((orig_c, orig_s, verify.ControlMask, verify.StateMask));
+        Ok(GamePowerState {
+            control: st.ControlMask,
+            state: st.StateMask,
+        })
+    }
+
+    pub fn write(&self, state: GamePowerState) -> Result<(), String> {
+        let writable = state.for_write();
+        let mut wr = PROCESS_POWER_THROTTLING_STATE {
+            Version: 1,
+            ControlMask: writable.control,
+            StateMask: writable.state,
+        };
+        let sz = std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32;
+        if unsafe {
+            SetProcessInformation(
+                self.handle,
+                ProcessPowerThrottling,
+                &mut wr as *mut _ as *mut _,
+                sz,
+            )
+        } == 0
+        {
+            return Err(format!(
+                "写入进程节能状态失败：{}",
+                std::io::Error::last_os_error()
+            ));
         }
-        Ok((orig_c, orig_s, orig_c, orig_s))
-    })();
-    unsafe { CloseHandle(h) };
-    res
+        Ok(())
+    }
+}
+
+impl Drop for GamePowerHandle {
+    fn drop(&mut self) {
+        if !self.handle.is_null() {
+            unsafe { CloseHandle(self.handle) };
+        }
+    }
 }
 
 pub fn terminate_verified_dwm(expected: &ProcIdentity, expected_image: &str, expected_session: u32) -> Result<(), String> {
@@ -587,18 +1127,56 @@ pub fn reg_read_string(hive: RegHive, subkey: &str, value: &str) -> Option<Strin
 }
 
 pub fn reg_read_dword(hive: RegHive, subkey: &str, value: &str) -> Option<u32> {
+    reg_read_dword_checked(hive, subkey, value).ok().flatten()
+}
+
+/// Reads a REG_DWORD distinguishing true ERROR_FILE_NOT_FOUND (`Ok(None)`) from access/type errors (`Err`).
+pub fn reg_read_dword_checked(
+    hive: RegHive,
+    subkey: &str,
+    value: &str,
+) -> Result<Option<u32>, String> {
     let wsub = to_wide_null(subkey);
     let mut hkey: HKEY = std::ptr::null_mut();
-    if unsafe { RegOpenKeyExW(hive.raw(), wsub.as_ptr(), 0, KEY_READ | KEY_WOW64_64KEY, &mut hkey) } != ERROR_SUCCESS {
-        return None;
+    let open_rc = unsafe {
+        RegOpenKeyExW(
+            hive.raw(),
+            wsub.as_ptr(),
+            0,
+            KEY_READ | KEY_WOW64_64KEY,
+            &mut hkey,
+        )
+    };
+    if open_rc == ERROR_FILE_NOT_FOUND || open_rc == ERROR_PATH_NOT_FOUND {
+        return Ok(None);
+    }
+    if open_rc != ERROR_SUCCESS {
+        return Err(format!("打开注册表键失败（Win32 {open_rc}）"));
     }
     let wval = to_wide_null(value);
     let mut ty = 0u32;
     let mut data = 0u32;
     let mut len = 4u32;
-    let rc = unsafe { RegQueryValueExW(hkey, wval.as_ptr(), std::ptr::null_mut(), &mut ty, &mut data as *mut u32 as *mut u8, &mut len) };
+    let rc = unsafe {
+        RegQueryValueExW(
+            hkey,
+            wval.as_ptr(),
+            std::ptr::null_mut(),
+            &mut ty,
+            &mut data as *mut u32 as *mut u8,
+            &mut len,
+        )
+    };
     unsafe { RegCloseKey(hkey) };
-    if rc == ERROR_SUCCESS && ty == REG_DWORD { Some(data) } else { None }
+    if rc == ERROR_FILE_NOT_FOUND {
+        Ok(None)
+    } else if rc != ERROR_SUCCESS {
+        Err(format!("读取注册表值失败（Win32 {rc}）"))
+    } else if ty != REG_DWORD {
+        Err(format!("注册表值类型不是 REG_DWORD（实际类型 {ty}）"))
+    } else {
+        Ok(Some(data))
+    }
 }
 
 pub fn reg_write_dword(hive: RegHive, subkey: &str, value: &str, data: u32) -> Result<(), String> {
@@ -626,17 +1204,35 @@ pub fn reg_write_dword(hive: RegHive, subkey: &str, value: &str, data: u32) -> R
     if wrc == ERROR_SUCCESS { Ok(()) } else { Err(format!("写入注册表值失败（{wrc}）")) }
 }
 
+pub(crate) fn classify_reg_open_for_delete(rc: u32) -> Result<bool, String> {
+    if rc == ERROR_SUCCESS {
+        Ok(true)
+    } else if rc == ERROR_FILE_NOT_FOUND || rc == ERROR_PATH_NOT_FOUND {
+        Ok(false)
+    } else {
+        Err(format!("打开注册表键失败（Win32 {rc}）"))
+    }
+}
+
+pub(crate) fn classify_reg_delete_value(rc: u32) -> Result<(), String> {
+    if rc == ERROR_SUCCESS || rc == ERROR_FILE_NOT_FOUND {
+        Ok(())
+    } else {
+        Err(format!("删除注册表值失败（Win32 {rc}）"))
+    }
+}
+
 pub fn reg_delete_value(hive: RegHive, subkey: &str, value: &str) -> Result<(), String> {
     let wsub = to_wide_null(subkey);
     let mut hkey: HKEY = std::ptr::null_mut();
     let rc = unsafe { RegOpenKeyExW(hive.raw(), wsub.as_ptr(), 0, KEY_WRITE | KEY_WOW64_64KEY, &mut hkey) };
-    if rc != ERROR_SUCCESS {
+    if !classify_reg_open_for_delete(rc)? {
         return Ok(());
     }
     let wval = to_wide_null(value);
     let drc = unsafe { RegDeleteValueW(hkey, wval.as_ptr()) };
     unsafe { RegCloseKey(hkey) };
-    if drc == ERROR_SUCCESS || drc == 2 { Ok(()) } else { Err(format!("删除注册表值失败（{drc}）")) }
+    classify_reg_delete_value(drc)
 }
 
 pub fn reg_enum_subkeys(hive: RegHive, subkey: &str) -> Vec<String> {
@@ -721,6 +1317,81 @@ pub fn read_power_ac_dc_native(scheme: &str, subgroup: &str, setting: &str) -> R
     Ok((ac, dc))
 }
 
+/// Enumerates all (subgroup_guid, setting_guid, ac, dc) entries in a power scheme via powrprof PowerEnumerate.
+pub fn enumerate_power_scheme_settings(scheme: &str) -> Result<Vec<(String, String, u32, u32)>, String> {
+    const ACCESS_SUBGROUP: u32 = 17;
+    const ACCESS_INDIVIDUAL_SETTING: u32 = 18;
+    let sg = uuid_to_win_guid(Uuid::try_parse(scheme).map_err(|_| "计划 GUID 无效".to_string())?);
+    let mut subgroups: Vec<GUID> = Vec::new();
+    let mut idx = 0u32;
+    loop {
+        let mut g: GUID = unsafe { std::mem::zeroed() };
+        let mut sz = std::mem::size_of::<GUID>() as u32;
+        let rc = unsafe {
+            PowerEnumerate(
+                std::ptr::null_mut(),
+                &sg,
+                std::ptr::null(),
+                ACCESS_SUBGROUP,
+                idx,
+                &mut g as *mut GUID as *mut u8,
+                &mut sz,
+            )
+        };
+        if rc == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        if rc != ERROR_SUCCESS {
+            return Err(format!("PowerEnumerate 子组失败（Win32 {rc}）"));
+        }
+        subgroups.push(g);
+        idx += 1;
+        if idx > 256 {
+            break;
+        }
+    }
+
+    let mut out = Vec::new();
+    for sub in subgroups {
+        let sub_str = win_guid_to_uuid(sub).hyphenated().to_string();
+        let mut sidx = 0u32;
+        loop {
+            let mut setg: GUID = unsafe { std::mem::zeroed() };
+            let mut sz = std::mem::size_of::<GUID>() as u32;
+            let rc = unsafe {
+                PowerEnumerate(
+                    std::ptr::null_mut(),
+                    &sg,
+                    &sub,
+                    ACCESS_INDIVIDUAL_SETTING,
+                    sidx,
+                    &mut setg as *mut GUID as *mut u8,
+                    &mut sz,
+                )
+            };
+            if rc == ERROR_NO_MORE_ITEMS {
+                break;
+            }
+            if rc != ERROR_SUCCESS {
+                break;
+            }
+            let mut ac = 0u32;
+            let mut dc = 0u32;
+            let ac_rc = unsafe { PowerReadACValueIndex(std::ptr::null_mut(), &sg, &sub, &setg, &mut ac) };
+            let dc_rc = unsafe { PowerReadDCValueIndex(std::ptr::null_mut(), &sg, &sub, &setg, &mut dc) };
+            if ac_rc == 0 && dc_rc == 0 {
+                let set_str = win_guid_to_uuid(setg).hyphenated().to_string();
+                out.push((sub_str.clone(), set_str, ac, dc));
+            }
+            sidx += 1;
+            if sidx > 512 {
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Clone)]
 pub struct PowerSchemeEntry {
     pub guid: String,
@@ -750,6 +1421,62 @@ pub fn list_power_schemes() -> Vec<PowerSchemeEntry> {
         });
     }
     out
+}
+
+const CP_ACP: u32 = 0;
+const CP_OEMCP: u32 = 1;
+const MB_ERR_INVALID_CHARS: u32 = 0x0000_0008;
+
+fn decode_with_codepage(bytes: &[u8], code_page: u32, flags: u32) -> Option<String> {
+    let len = bytes.len().min(i32::MAX as usize) as i32;
+    if len == 0 {
+        return Some(String::new());
+    }
+    let needed = unsafe {
+        MultiByteToWideChar(
+            code_page,
+            flags,
+            bytes.as_ptr(),
+            len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if needed <= 0 {
+        return None;
+    }
+    let mut wide = vec![0u16; needed as usize];
+    let written = unsafe {
+        MultiByteToWideChar(
+            code_page,
+            flags,
+            bytes.as_ptr(),
+            len,
+            wide.as_mut_ptr(),
+            needed,
+        )
+    };
+    if written <= 0 {
+        return None;
+    }
+    wide.truncate(written as usize);
+    Some(String::from_utf16_lossy(&wide))
+}
+
+/// Decodes Windows CLI stdout/stderr bytes: prefers valid UTF-8 (stripping leading UTF-8 BOM),
+/// otherwise falls back to Windows OEM code page (`CP_OEMCP`, e.g. CP936/GBK on zh-CN) and ANSI (`CP_ACP`).
+pub fn decode_oem_or_utf8(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.strip_prefix('\u{FEFF}').unwrap_or(s).to_string();
+    }
+    decode_with_codepage(bytes, CP_OEMCP, MB_ERR_INVALID_CHARS)
+        .or_else(|| decode_with_codepage(bytes, CP_ACP, MB_ERR_INVALID_CHARS))
+        .or_else(|| decode_with_codepage(bytes, CP_OEMCP, 0))
+        .or_else(|| decode_with_codepage(bytes, CP_ACP, 0))
+        .unwrap_or_else(|| String::from_utf8_lossy(bytes).into_owned())
 }
 
 pub fn run_hidden_command(exe: &str, args: &[&str], timeout: Duration) -> (i32, String, String) {
@@ -804,10 +1531,10 @@ pub fn run_hidden_command(exe: &str, args: &[&str], timeout: Duration) -> (i32, 
     match exit_code {
         Ok(code) => (
             code,
-            String::from_utf8_lossy(&stdout_bytes).into_owned(),
-            String::from_utf8_lossy(&stderr_bytes).into_owned(),
+            decode_oem_or_utf8(&stdout_bytes),
+            decode_oem_or_utf8(&stderr_bytes),
         ),
-        Err(msg) => (-1, String::from_utf8_lossy(&stdout_bytes).into_owned(), msg),
+        Err(msg) => (-1, decode_oem_or_utf8(&stdout_bytes), msg),
     }
 }
 
@@ -823,5 +1550,129 @@ mod soft_cpuset_tests {
         assert_eq!(ids.len(), 1, "group 0 bit 0 must map to one CPU Set ID");
         let cur = get_process_cpu_set_ids(std::process::id());
         assert!(cur.is_ok(), "get_process_cpu_set_ids(self) failed: {:?}", cur.err());
+    }
+
+    #[test]
+    fn h17_reg_delete_value_classification_rejects_access_denied() {
+        assert_eq!(classify_reg_open_for_delete(ERROR_SUCCESS), Ok(true));
+        assert_eq!(classify_reg_open_for_delete(ERROR_FILE_NOT_FOUND), Ok(false));
+        assert_eq!(classify_reg_open_for_delete(ERROR_PATH_NOT_FOUND), Ok(false));
+        assert!(
+            classify_reg_open_for_delete(ERROR_ACCESS_DENIED).is_err(),
+            "ERROR_ACCESS_DENIED must return Err, not Ok"
+        );
+        assert!(
+            classify_reg_open_for_delete(1018).is_err(),
+            "arbitrary Win32 error must return Err"
+        );
+
+        assert_eq!(classify_reg_delete_value(ERROR_SUCCESS), Ok(()));
+        assert_eq!(classify_reg_delete_value(ERROR_FILE_NOT_FOUND), Ok(()));
+        assert!(classify_reg_delete_value(ERROR_ACCESS_DENIED).is_err());
+    }
+
+    #[test]
+    fn h18_game_power_state_bit_math_matches_csharp() {
+        // System-managed auto-EcoQoS: control=0, state=1
+        let auto_eco = GamePowerState { control: 0, state: 1 };
+        let disabled = auto_eco.disable();
+        assert_eq!(disabled, GamePowerState { control: 1, state: 0 });
+        assert!(!auto_eco.same_execution(disabled));
+
+        // Preserve bit 2 (IGNORE_TIMER_RESOLUTION) while disabling/restoring bit 0
+        let with_timer = GamePowerState { control: 4, state: 4 };
+        let dis_timer = with_timer.disable();
+        assert_eq!(dis_timer, GamePowerState { control: 5, state: 4 });
+        assert!(dis_timer.same_execution(disabled));
+
+        let restored = dis_timer.restore(auto_eco);
+        // Bit 0 returns to control=0, state=0 (masked by for_write); bit 2 stays control=1, state=1
+        assert_eq!(restored, GamePowerState { control: 4, state: 4 });
+        assert!(restored.same_execution(auto_eco));
+
+        // Third-party changed bit 0 to control=1, state=1 -> no longer matches disabled
+        let third_party = GamePowerState { control: 1, state: 1 };
+        assert!(!third_party.same_execution(auto_eco.disable()));
+    }
+
+    #[test]
+    fn h19_same_path_normalizes_slashes_extended_prefix_and_case() {
+        assert!(same_path(
+            r"C:/Games/DeltaForce/DeltaForceClient-Win64-Shipping.exe",
+            r"c:\games\deltaforce\DeltaForceClient-Win64-Shipping.exe"
+        ));
+        assert!(same_path(
+            r"\\?\C:\Games\DeltaForce\game.exe",
+            r"C:\Games\\DeltaForce/game.exe"
+        ));
+        assert!(same_path(
+            r"\\?\UNC\server\share\game.exe",
+            r"\\SERVER\share/game.exe"
+        ));
+        assert!(!same_path("", r"C:\Games\game.exe"));
+    }
+
+    #[test]
+    fn h19_offline_identity_unverifiable_when_start_matches_but_path_empty_or_different() {
+        let ticks = 639_000_000_000_000_000i64;
+        // Different start ticks -> PID reused -> GoneOrReused
+        assert_eq!(
+            evaluate_offline_identity(ticks, r"C:\Games\game.exe", ticks + 1, r"C:\Windows\notepad.exe"),
+            OfflineIdentityMatch::GoneOrReused
+        );
+        // Same start ticks, empty path (QueryFullProcessImageNameW failed) -> Unverifiable, NOT GoneOrReused
+        assert!(matches!(
+            evaluate_offline_identity(ticks, r"C:\Games\game.exe", ticks, ""),
+            OfflineIdentityMatch::Unverifiable(_)
+        ));
+        // Same start ticks, different path -> Unverifiable, NOT GoneOrReused
+        assert!(matches!(
+            evaluate_offline_identity(ticks, r"C:\Games\game.exe", ticks, r"C:\Other\other.exe"),
+            OfflineIdentityMatch::Unverifiable(_)
+        ));
+        // Same start ticks, slash-variant path -> Matched
+        assert_eq!(
+            evaluate_offline_identity(ticks, r"C:\Games\game.exe", ticks, "c:/Games/game.exe"),
+            OfflineIdentityMatch::Matched
+        );
+    }
+
+    #[test]
+    fn h19_offline_conflict_check_detects_third_party_changes() {
+        // IDs (Windows 10)
+        assert_eq!(
+            evaluate_offline_conflict(&[256u32, 257], &[256, 257], &[258, 259]),
+            OfflineConflictCheck::AlreadyOriginal
+        );
+        assert_eq!(
+            evaluate_offline_conflict(&[258u32, 259], &[256, 257], &[258, 259]),
+            OfflineConflictCheck::RestoreToOriginal
+        );
+        assert_eq!(
+            evaluate_offline_conflict(&[260u32, 261], &[256, 257], &[258, 259]),
+            OfflineConflictCheck::ThirdPartyModified
+        );
+        // Masks (Windows 11)
+        assert_eq!(
+            evaluate_offline_conflict(&[(0u16, 0xF0u64)], &[(0, 0xFF)], &[(0, 0x0F)]),
+            OfflineConflictCheck::ThirdPartyModified
+        );
+    }
+
+    #[test]
+    fn m31_decode_oem_or_utf8_decodes_utf8_bom_and_cp936() {
+        assert_eq!(decode_oem_or_utf8("电源方案: 高性能".as_bytes()), "电源方案: 高性能");
+        let mut with_bom = vec![0xEF, 0xBB, 0xBF];
+        with_bom.extend_from_slice("卓越性能".as_bytes());
+        assert_eq!(decode_oem_or_utf8(&with_bom), "卓越性能");
+
+        // GBK/CP936 bytes for "已禁用"
+        let gbk_bytes = [0xD2u8, 0xD1, 0xBD, 0xFB, 0xD3, 0xC3];
+        let decoded = decode_oem_or_utf8(&gbk_bytes);
+        assert!(!decoded.is_empty());
+        assert!(
+            !decoded.contains('\u{FFFD}'),
+            "OEM/CP936 decoding must not produce UTF-8 replacement mojibake: {decoded:?}"
+        );
     }
 }

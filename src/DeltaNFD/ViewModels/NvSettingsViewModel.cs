@@ -750,9 +750,31 @@ public partial class NvSettingsViewModel : ObservableObject
                 }
                 else
                 {
-                    text = index >= 0
-                        ? $"当前：已覆盖 → {def.Options[index].Label}"
-                        : $"当前：未知或联动不一致的覆盖（0x{value:X}）；选择新值或恢复默认以处理";
+                    if (index >= 0)
+                    {
+                        text = $"当前：已覆盖 → {def.Options[index].Label}";
+                    }
+                    else if (NvDriverSettingPolicy.TryMatchCompatibleOverride(row.Id, value, out var mappedValue, out var compatLabel))
+                    {
+                        if (mappedValue is { } targetVal)
+                        {
+                            for (var i = 0; i < def.Options.Length; i++)
+                            {
+                                if (def.Options[i].Value == targetVal)
+                                {
+                                    index = i;
+                                    break;
+                                }
+                            }
+                        }
+                        text = index >= 0
+                            ? $"当前：已覆盖 → {compatLabel}"
+                            : $"当前：已覆盖 → {compatLabel}；选择新值或恢复默认以处理";
+                    }
+                    else
+                    {
+                        text = $"当前：未知或联动不一致的覆盖（0x{value:X}）；选择新值或恢复默认以处理";
+                    }
                 }
 
                 row.SetActual(index, text + (v2Unavailable ? "\n" + v2VersionNote : ""));
@@ -1064,13 +1086,29 @@ public partial class NvSettingsViewModel : ObservableObject
         }
 
         LockBusy = true;
+        var submitted = false;
         try
         {
+            submitted = true;
             var result = await _nv.SetDrsFilesReadOnlyAsync(readOnly);
             LockStatusText = result.Message;
-            await LoadEnvironmentAsync();
+            try
+            {
+                await LoadEnvironmentAsync();
+            }
+            catch (Exception ex)
+            {
+                LockStatusText = result.Message + "（状态刷新失败：" + ex.Message + "）";
+            }
             RefreshFlags();
             return result;
+        }
+        catch (Exception ex)
+        {
+            var message = (submitted ? "操作结果未确认，请先刷新核对：" : "未提交操作：") + ex.Message;
+            LockStatusText = message;
+            RefreshFlags();
+            return new OperationResult { Success = false, OutcomeUnknown = submitted, Message = message };
         }
         finally
         {

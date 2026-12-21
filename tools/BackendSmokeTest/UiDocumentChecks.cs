@@ -75,8 +75,8 @@ internal static class UiDocumentChecks
         var roots = rootMenu.Elements().Where(e => e.Name.LocalName == "NavigationViewItem").ToArray();
         var headers = rootMenu.Elements().Where(e => e.Name.LocalName == "NavigationViewItemHeader").Select(e => (string?)e.Attribute("Content")).ToArray();
         (string?, string?) RouteLabel(XElement e) => ((string?)e.Attribute("Tag"), (string?)e.Attribute("Content"));
-        Check(headers.SequenceEqual(["常用开始", "帧率与调度", "画面与显卡", "游戏与组件", "系统与恢复", "拓展插件"]),
-            "fully expanded rail presents all six named sections with no collapsed accordion");
+        Check(headers.SequenceEqual(["常用开始", "帧率与调度", "画面与显卡", "游戏与组件", "工具", "系统与恢复", "拓展插件"]),
+            "fully expanded rail presents all seven named sections with no collapsed accordion");
         var footers = nav.Descendants().Single(e => e.Name.LocalName == "NavigationView.FooterMenuItems");
         Check(footers.Elements().Select(RouteLabel).SequenceEqual([("settings", "软件设置"), ("helpdesk", "帮助与反馈")])
             && (string?)footers.Elements().First().Attribute(X + "Name") == "SettingsNavItem"
@@ -89,14 +89,14 @@ internal static class UiDocumentChecks
         Check(RouteLabel(searchLeaf) == ("toolsdesk", "搜索工具") && (string?)searchLeaf.Attribute("AutomationProperties.AcceleratorKey") == "Ctrl+K"
             && roots.All(e => !e.Elements().Any(p => p.Name.LocalName == "NavigationViewItem.MenuItems")),
             "search leaf sits at the top of the expanded rail and every built-in destination is directly visible with zero collapsed groups");
-        string[] expectedRootTags = ["toolsdesk", "dashboard", "frame", "playdesk", "rtss", "lab", "clock", "color-display", "nvsettings", "shader", "spoof", "gamemods", "runtime", "ace", "system", "process", "historydesk", "plugins"];
+        string[] expectedRootTags = ["toolsdesk", "dashboard", "frame", "playdesk", "rtss", "lab", "clock", "color-display", "nvsettings", "shader", "spoof", "gamemods", "runtime", "ace", "fsr4", "deltagc", "system", "process", "historydesk", "plugins"];
         Check(roots.Select(e => (string?)e.Attribute("Tag")).SequenceEqual(expectedRootTags),
-            "every built-in hub and all fourteen tools appear once in exact expanded order");
+            "every built-in hub and all sixteen tools appear once in exact expanded order");
         var leaves = roots.Where(e => PlayerDeskChecks.BuiltInTags.Contains((string?)e.Attribute("Tag") ?? "")).ToArray();
         var frameLink = roots.Single(e => (string?)e.Attribute("Tag") == "frame");
-        Check(leaves.Length == 14 && leaves.Select(e => (string?)e.Attribute("Tag")).ToHashSet().SetEquals(PlayerDeskChecks.BuiltInTags)
+        Check(leaves.Length == 16 && leaves.Select(e => (string?)e.Attribute("Tag")).ToHashSet().SetEquals(PlayerDeskChecks.BuiltInTags)
             && DeltaNFD.Services.PlayerDeskCatalog.Resolve("toolsdesk")!.Groups.SelectMany(g => g.Entries).Select(e => e.Tag).ToHashSet().SetEquals(PlayerDeskChecks.BuiltInTags),
-            "the expanded rail and search both reach all fourteen tools exactly once");
+            "the expanded rail and search both reach all sixteen tools exactly once");
         Check(frameLink.Attribute("ToolTipService.ToolTip") != null && frameLink.Attribute("AutomationProperties.HelpText") != null
             && nav.Descendants().Count(e => (string?)e.Attribute("Tag") == "frame") == 1,
             "the expanded rail keeps one labeled Frame destination without duplicating it");

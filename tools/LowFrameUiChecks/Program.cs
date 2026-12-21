@@ -223,7 +223,7 @@ internal static class Program
             var page = XDocument.Load(Path.Combine(sources, "src/DeltaNFD/Views/FramePage.xaml")); XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
             var console = page.Descendants().Single(e => (string?)e.Attribute(x + "Name") == "FrameSessionConsole");
             var master = console.Descendants().Single(e => e.Name.LocalName == "HomeFrameSwitch"); var option = console.Descendants().Single(e => (string?)e.Attribute(x + "Name") == "LowFrameToggle");
-            var links = console.Descendants().Single(e => e.Name.LocalName == "FrameDisplayLinksPanel");
+            var links = page.Descendants().Single(e => e.Name.LocalName == "FrameDisplayLinksPanel");
             Check(master.IsBefore(option) && option.IsBefore(links) && option.Name.LocalName == "ToggleSwitch", "preference next to but separate from the shared frame switch");
             Check((string?)option.Attribute("IsEnabled") == "False" && option.Attribute("IsOn") is null && (string?)option.Attribute("Toggled") == "LowFrame_Toggled" && (string?)option.Attribute("AutomationProperties.Name") == "低占用模式", "initial paint never writes, accessible native toggle");
             Check(console.Descendants().Any(e => (string?)e.Attribute(x + "Name") == "LowFrameStatus" && (string?)e.Attribute("AutomationProperties.LiveSetting") == "Polite" && (string?)e.Attribute("TextWrapping") == "Wrap"), "wrapping live status");

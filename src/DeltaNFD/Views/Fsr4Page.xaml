@@ -1,0 +1,78 @@
+<Page xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+      xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml" xmlns:ui="using:DeltaNFD.Controls"
+      x:Class="DeltaNFD.Views.Fsr4Page" Foreground="{ThemeResource DeskP2TextBrush}" NavigationCacheMode="Required">
+    <ScrollViewer HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+        <Grid>
+        <StackPanel MaxWidth="1200" Padding="20,18,20,32" Spacing="14">
+            <ui:PageHeader Title="FSR4" SectionLabel="工具" Summary="适用于 RX 9000 系列。替换游戏文件前，请先退出游戏和其他替换工具。"/>
+            <InfoBar x:Name="ResultBar" IsOpen="False" IsClosable="True" AutomationProperties.LiveSetting="Polite"/>
+            <StackPanel Spacing="14">
+                <Grid RowSpacing="12" ui:AdaptiveColumns.Enabled="True" ui:AdaptiveColumns.Threshold="740" ui:AdaptiveColumns.LeftWeight="1" ui:AdaptiveColumns.RightWeight="1">
+                    <Border Style="{StaticResource CardBorderStyle}" Padding="16">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="1   确认游戏目录" Style="{StaticResource H2Style}"/>
+                            <ComboBox x:Name="Roots" HorizontalAlignment="Stretch" PlaceholderText="选择三角洲安装目录" AutomationProperties.Name="三角洲安装目录" SelectionChanged="Changed"/>
+                            <TextBlock x:Name="GameHint" Text="找不到游戏时，请选择包含 DeltaForceClient.exe 的文件夹。" Style="{StaticResource NoteStyle}"/>
+                            <ui:DeskFlowPanel x:Name="GameButtons" Spacing="8" RowSpacing="6">
+                                <Button Content="浏览游戏目录" Click="Game_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                                <Button Content="重新检测" Click="Detect_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                            </ui:DeskFlowPanel>
+                        </StackPanel>
+                    </Border>
+                    <Border ui:AdaptiveColumns.WideColumn="1" Style="{StaticResource CardBorderStyle}" Padding="16">
+                        <StackPanel Spacing="10">
+                            <TextBlock Text="2   确认 FSR 4.1.1 文件" Style="{StaticResource H2Style}"/>
+                            <ComboBox x:Name="Versions" HorizontalAlignment="Stretch" PlaceholderText="请导入官方 FSR 4.1.1 文件" AutomationProperties.Name="FSR 版本" SelectionChanged="Changed"/>
+                            <TextBlock x:Name="VersionHint" Text="仅接受已核验的 AMD 官方 FSR 4.1.1 文件。" Style="{StaticResource NoteStyle}"/>
+                            <ui:DeskFlowPanel x:Name="SourceButtons" Spacing="8" RowSpacing="6">
+                                <Button Content="从工具目录导入" Click="Source_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                                <Button Content="添加本地 DLL" Click="Dll_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                            </ui:DeskFlowPanel>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+                <Border Style="{StaticResource CardBorderStyle}" Padding="16">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="3   开始监视，再启动游戏" Style="{StaticResource H2Style}"/>
+                        <Border Background="{ThemeResource DeskP2AccentSoftBrush}" Padding="14,12" CornerRadius="6">
+                            <StackPanel Spacing="5">
+                                <TextBlock x:Name="WatchState" Text="正在检查游戏文件…" Style="{StaticResource H2Style}"/>
+                                <TextBlock x:Name="NextStep" Style="{StaticResource BodyStyle}"/>
+                            </StackPanel>
+                        </Border>
+                        <ui:DeskFlowPanel Spacing="10" RowSpacing="8">
+                            <Button x:Name="Watch" Content="开始监视" Tag="watch" Click="Action_Click" Style="{StaticResource PrimaryButtonStyle}"/>
+                            <Button x:Name="Stop" Content="停止监视" Click="Stop_Click" Style="{StaticResource PrimaryButtonStyle}" Visibility="Collapsed"/>
+                            <Button x:Name="Now" Content="立即替换一次" Tag="now" Click="Action_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                            <Button x:Name="Restore" Content="还原原版 DLL" Tag="restore" Click="Action_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                        </ui:DeskFlowPanel>
+                        <TextBlock Text="开始监视会跟随每次启动和退出。只玩一局可选「立即替换一次」，两分钟内未启动会自动还原。" Style="{StaticResource NoteStyle}"/>
+                        <CheckBox x:Name="Resume" Click="Resume_Click"><TextBlock Text="下次打开本软件时，继续监视这份游戏" TextWrapping="Wrap"/></CheckBox>
+                    </StackPanel>
+                </Border>
+                <Expander Header="高级设置 · 替换与还原延迟" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                    <StackPanel Spacing="10">
+                        <ui:DeskFlowPanel Spacing="16" RowSpacing="8">
+                            <NumberBox x:Name="StartDelay" Header="启动后延迟（秒）" Value="0" Minimum="0" Maximum="60" SmallChange="0.1" SpinButtonPlacementMode="Compact" Width="190"/>
+                            <NumberBox x:Name="ExitDelay" Header="退出后延迟（秒）" Value="0.3" Minimum="0.1" Maximum="60" SmallChange="0.1" SpinButtonPlacementMode="Compact" Width="190"/>
+                        </ui:DeskFlowPanel>
+                        <TextBlock Text="建议保留默认值。若退出时提示文件仍被占用，可适当增加还原延迟。" Style="{StaticResource NoteStyle}"/>
+                    </StackPanel>
+                </Expander>
+                <Expander Header="文件校验、备份与操作记录" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch">
+                    <StackPanel Spacing="10">
+                        <TextBlock x:Name="FileState" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                        <TextBlock x:Name="SourceState" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                        <TextBlock x:Name="History" TextWrapping="Wrap" IsTextSelectionEnabled="True"/>
+                        <ui:DeskFlowPanel Spacing="8" RowSpacing="6">
+                            <Button Content="管理已登记目录" Click="Settings_Click"/>
+                            <Button Content="打开着色器缓存" Click="Shader_Click"/>
+                        </ui:DeskFlowPanel>
+                    </StackPanel>
+                </Expander>
+            </StackPanel>
+            <TextBlock Text="XiaoXiFSR4Swap  ·  特别感谢 9090XTX 对 FSR4 项目的支持" Style="{StaticResource NoteStyle}"/>
+        </StackPanel>
+        </Grid>
+    </ScrollViewer>
+</Page>

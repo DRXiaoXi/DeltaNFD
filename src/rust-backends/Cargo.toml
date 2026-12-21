@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.9603.0"
+version = "0.9700.0"
 edition = "2021"
 license = "GPL-3.0-only"
 
@@ -46,4 +46,4 @@ opt-level = "s"
 lto = "thin"
 codegen-units = 1
 strip = true
-panic = "abort"
+panic = "unwind"

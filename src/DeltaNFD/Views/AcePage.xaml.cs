@@ -23,6 +23,12 @@ public sealed partial class AcePage : Page
     public AcePage()
     {
         InitializeComponent();
+        ViewModel.PageAdmission = () =>
+        {
+            if (!ManualGameAdmissionAvailable()) return false;
+            PageBackendSessions.RecheckPage(_pageOwner);
+            return true;
+        };
 
         // 导航每次新建页面实例 → 订阅必须随 Loaded/Unloaded 成对挂/摘，
         // 否则会从长生命周期的游戏进程服务上泄漏（与 LabPage 同一套约定）。
@@ -175,33 +181,44 @@ public sealed partial class AcePage : Page
 
     private async void CheckVirtButton_Click(object sender, RoutedEventArgs e)
     {
-        await ViewModel.CheckVirtualizationAsync();
+        try { await ViewModel.CheckVirtualizationAsync(); }
+        catch (Exception ex) { Log.Error("虚拟化检测入口异常", ex); ViewModel.VirtSummaryText = "⛔ 检测未完成：" + ex.Message; }
     }
 
     private async void FixVirtButton_Click(object sender, RoutedEventArgs e)
     {
-        // 修复涉及 bcdedit/DISM 改系统，必须先确认。
-        var confirm = new ContentDialog
+        try
         {
-            XamlRoot = XamlRoot,
-            Title = "一键修复系统层虚拟化冲突？",
-            Content = "将执行「关闭 Hyper-V / VBS（含内核隔离）」完整流程：\n"
-                      + "· bcdedit 关闭 hypervisor 开机启动\n"
-                      + "· DISM 禁用 Hyper-V / 虚拟机平台相关功能\n"
-                      + "· HvHost / vmms 服务改为手动启动\n"
-                      + "· 注册表关闭 VBS / 内存完整性 / Credential Guard\n\n"
-                      + "修改前会自动备份原值，可在「系统优化」页还原。重启电脑后生效；"
-                      + "重启后 WSL2、虚拟机、Windows 沙盒将不可用。",
-            PrimaryButtonText = "修复",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-        if (await confirm.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner) != ContentDialogResult.Primary)
-        {
-            return;
-        }
+            if (!ManualGameAdmissionAvailable() || XamlRoot is null) return;
+            // 修复涉及 bcdedit/DISM 改系统，必须先确认。
+            var confirm = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "一键修复系统层虚拟化冲突？",
+                Content = "将执行「关闭 Hyper-V / VBS（含内核隔离）」完整流程：\n"
+                          + "· bcdedit 关闭 hypervisor 开机启动\n"
+                          + "· DISM 禁用 Hyper-V / 虚拟机平台相关功能\n"
+                          + "· HvHost / vmms 服务改为手动启动\n"
+                          + "· 注册表关闭 VBS / 内存完整性 / Credential Guard\n\n"
+                          + "修改前会自动备份原值，可在「系统优化」页还原。重启电脑后生效；"
+                          + "重启后 WSL2、虚拟机、Windows 沙盒将不可用。",
+                PrimaryButtonText = "修复",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary,
+            };
+            if (await confirm.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner) != ContentDialogResult.Primary
+                || !ManualGameAdmissionAvailable())
+            {
+                return;
+            }
 
-        await ViewModel.FixVirtualizationConflictsAsync();
+            await ViewModel.FixVirtualizationConflictsAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("虚拟化修复入口异常", ex);
+            ViewModel.VirtFixText = "⛔ 修复未完成：" + ex.Message;
+        }
     }
 
     private void OnPageLoaded(object sender, RoutedEventArgs e)

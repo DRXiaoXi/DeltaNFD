@@ -9,6 +9,7 @@
   -->
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
+    <IsAotCompatible>true</IsAotCompatible>
     <AssemblyName>DeltaNFD.Contracts</AssemblyName>
     <RootNamespace>DeltaNFD.Backends</RootNamespace>
     <Nullable>enable</Nullable>
@@ -16,8 +17,8 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Platforms>AnyCPU;x64</Platforms>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
-    <Version>0.9603</Version>
-    <InformationalVersion>Alpha0.96-RC3</InformationalVersion>
+    <Version>0.9700</Version>
+    <InformationalVersion>Alpha0.97</InformationalVersion>
   </PropertyGroup>
 
 </Project>

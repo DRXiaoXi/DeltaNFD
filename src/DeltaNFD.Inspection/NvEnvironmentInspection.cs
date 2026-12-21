@@ -12,9 +12,10 @@ public static class NvEnvironmentInspection
 
     public static Task<NvGpuEnvironmentInfo> ReadAsync() => InspectionScheduler.Run(() =>
     {
-        // Reuse the same adapter selection as shader inspection without walking PSO caches.
-        var driver = new ShaderInspection().ReadDefaultGameDriver();
-        var isNvidia = driver?.State == ShaderGpuDetectionState.Nvidia;
+        // Reuse the same adapter selection as shader inspection without walking PSO caches,
+        // and keep NVIDIA hardware detection available in Custom Game Mode as well.
+        var driver = ShaderInspection.ReadCurrentDriver();
+        var isNvidia = driver.State == ShaderGpuDetectionState.Nvidia;
         return new NvGpuEnvironmentInfo
         {
             IsNvidia = isNvidia,

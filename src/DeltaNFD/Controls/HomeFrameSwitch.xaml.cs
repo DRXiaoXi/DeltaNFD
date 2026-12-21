@@ -40,6 +40,7 @@ public sealed partial class HomeFrameSwitch : UserControl
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        if (IsLoaded) return;
         _attachment++;
         _admissionRead++;
         if (_frame is not null) _frame.PropertyChanged -= OnServiceChanged;

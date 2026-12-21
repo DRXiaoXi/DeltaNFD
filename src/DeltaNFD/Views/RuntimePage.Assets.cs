@@ -1,8 +1,7 @@
 using DeltaNFD.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Windows.Storage.Pickers;
-using WinRT.Interop;
+using Microsoft.Windows.Storage.Pickers;
 
 namespace DeltaNFD.Views;
 
@@ -42,18 +41,32 @@ public sealed partial class RuntimePage
             ViewModel.RepairStatusText = p.Percent is { } pct ? $"{p.Status} ({pct:0}%)" : p.Status);
         foreach (var item in missing)
         {
-            var (ok, msg) = await RuntimeAssetDownloader.DownloadPackAsync(item.Kind, progress, ct);
+            (bool ok, string msg) downloadResult;
+            try
+            {
+                downloadResult = await RuntimeAssetDownloader.DownloadPackAsync(item.Kind, progress, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                RefreshRuntimePayloadSummary();
+                ViewModel.RepairStatusText = "已取消按需下载，未执行运行库修改。";
+                return false;
+            }
+            var (ok, msg) = downloadResult;
             RefreshRuntimePayloadSummary();
             if (!ok)
             {
                 ViewModel.RepairStatusText = msg;
-                await new ContentDialog
+                if (XamlRoot is not null)
                 {
-                    XamlRoot = XamlRoot,
-                    Title = "运行库载荷下载未完成",
-                    Content = msg,
-                    CloseButtonText = "知道了",
-                }.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner);
+                    await new ContentDialog
+                    {
+                        XamlRoot = XamlRoot,
+                        Title = "运行库载荷下载未完成",
+                        Content = msg,
+                        CloseButtonText = "知道了",
+                    }.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner);
+                }
                 return false;
             }
         }
@@ -115,26 +128,32 @@ public sealed partial class RuntimePage
         if (ViewModel.RepairIsBusy || ViewModel.GuardIsBusy) return;
         var window = App.MainWindow;
         if (window is null) return;
+        ViewModel.RepairIsBusy = true;
         try
         {
-            var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.Downloads };
+            // Windows App SDK 1.8's picker accepts the owning WindowId, including elevated desktops.
+            var picker = new FileOpenPicker(window.AppWindow.Id)
+            {
+                SuggestedStartLocation = PickerLocationId.Downloads,
+            };
             picker.FileTypeFilter.Add(".zip");
-            InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(window));
             var file = await picker.PickSingleFileAsync();
-            if (file is null) return;
+            if (file is null || string.IsNullOrWhiteSpace(file.Path)) return;
 
-            ViewModel.RepairIsBusy = true;
             ViewModel.RepairStatusText = "正在校验并导入本地运行库离线包…";
             var (ok, msg, _) = await Task.Run(() => RuntimeAssetDownloader.ImportOfflineArchive(file.Path));
             ViewModel.RepairStatusText = msg;
             RefreshRuntimePayloadSummary();
-            await new ContentDialog
+            if (XamlRoot is not null)
             {
-                XamlRoot = XamlRoot,
-                Title = ok ? "离线包导入完成" : "离线包导入未通过",
-                Content = msg,
-                CloseButtonText = "知道了",
-            }.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner);
+                await new ContentDialog
+                {
+                    XamlRoot = XamlRoot,
+                    Title = ok ? "离线包导入完成" : "离线包导入未通过",
+                    Content = msg,
+                    CloseButtonText = "知道了",
+                }.ShowWithBackendRecoveryAsync(pageOwner: _pageOwner);
+            }
         }
         catch (Exception ex)
         {

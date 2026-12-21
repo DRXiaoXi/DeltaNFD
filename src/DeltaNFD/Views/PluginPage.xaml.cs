@@ -50,6 +50,7 @@ public sealed partial class PluginPage : Page
     private bool _suppressHistoryFilter;
     private bool _suppressPluginSelection;
     private bool _importInProgress;
+    private bool _actionInProgress;
     private int _pageGeneration;
 
     /// <summary>共享声明式页面当前渲染的条目身份（ID+版本+哈希+状态）；未变则不重渲染，保留操作结果文本。</summary>
@@ -57,12 +58,20 @@ public sealed partial class PluginPage : Page
 
     private async void Page_Loaded(object sender, RoutedEventArgs e)
     {
-        _pageGeneration++;
-        ImportButton.IsEnabled = !_importInProgress;
-        _historyActive = true;
-        RefreshAll();
-        HistoryList.ItemsSource = _historyRows;
-        await RefreshHistoryAsync();
+        try
+        {
+            _pageGeneration++;
+            ImportButton.IsEnabled = !_importInProgress;
+            _historyActive = true;
+            RefreshAll();
+            HistoryList.ItemsSource = _historyRows;
+            await RefreshHistoryAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("插件页加载异常", ex);
+            if (_historyActive) ImportStatusText.Text = "插件页加载未完成：" + ex.Message;
+        }
     }
 
     private void Page_Unloaded(object sender, RoutedEventArgs e)
@@ -148,7 +157,15 @@ public sealed partial class PluginPage : Page
     private void HistoryFilter_SelectionChanged(object sender, SelectionChangedEventArgs e)
     { if (_historyActive && !_suppressHistoryFilter) ApplyHistoryFilter(); }
 
-    private async void HistoryRefresh_Click(object sender, RoutedEventArgs e) => await RefreshHistoryAsync();
+    private async void HistoryRefresh_Click(object sender, RoutedEventArgs e)
+    {
+        try { await RefreshHistoryAsync(); }
+        catch (Exception ex)
+        {
+            Log.Error("刷新插件运行历史异常", ex);
+            if (_historyActive) HistoryStatusText.Text = "历史读取未完成：" + ex.Message;
+        }
+    }
     private void HistoryMore_Click(object sender, RoutedEventArgs e) => LoadMoreHistory();
 
     private void HistoryList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -255,7 +272,7 @@ public sealed partial class PluginPage : Page
 
     private async void ImportButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_importInProgress) return;
+        if (_importInProgress || _actionInProgress) return;
         _importInProgress = true;
         ImportButton.IsEnabled = false;
         var generation = _pageGeneration;
@@ -326,43 +343,56 @@ public sealed partial class PluginPage : Page
 
     private async void AuthorizeButton_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.Selected is not { } selected)
+        if (_actionInProgress || _importInProgress) return;
+        _actionInProgress = true;
+        var generation = _pageGeneration;
+        try
         {
-            DetailStatusText.Text = "请先在列表中选择插件。";
-            return;
-        }
-        // 授权确认清单：逐条展示，必须全部确认（规范第 5 节）。
-        var checklist = ViewModel.AuthorizationChecklist;
-        if (checklist.Count == 0)
-        {
-            DetailStatusText.Text = "无法生成授权清单（读取插件信息失败）。";
-            return;
-        }
-        var dialog = new ContentDialog
-        {
-            Title = $"启用插件：{selected.Name}",
-            Content = new ScrollViewer
+            if (ViewModel.Selected is not { } selected)
             {
-                Content = new StackPanel { Spacing = 8, Children = { BuildChecklistPanel(checklist) } },
-                MaxHeight = 420,
-            },
-            PrimaryButtonText = "确认全部并启用",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = XamlRoot,
-        };
-        var answer = await dialog.ShowWithBackendRecoveryAsync();
-        if (answer != ContentDialogResult.Primary) return;
-        // 用户点“确认全部”即视为逐项确认；文本原样传给管理服务做内容比对。
-        if (ViewModel.TryAuthorize(checklist, out var error))
-        {
-            DetailStatusText.Text = "已授权并启用，尚未运行。";
+                DetailStatusText.Text = "请先在列表中选择插件。";
+                return;
+            }
+            // 授权确认清单：逐条展示，必须全部确认（规范第 5 节）。
+            var checklist = ViewModel.AuthorizationChecklist;
+            if (checklist.Count == 0)
+            {
+                DetailStatusText.Text = "无法生成授权清单（读取插件信息失败）。";
+                return;
+            }
+            if (!_historyActive || XamlRoot is null) return;
+            var dialog = new ContentDialog
+            {
+                Title = $"启用插件：{selected.Name}",
+                Content = new ScrollViewer
+                {
+                    Content = new StackPanel { Spacing = 8, Children = { BuildChecklistPanel(checklist) } },
+                    MaxHeight = 420,
+                },
+                PrimaryButtonText = "确认全部并启用",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = XamlRoot,
+            };
+            var answer = await dialog.ShowWithBackendRecoveryAsync();
+            if (answer != ContentDialogResult.Primary || !_historyActive || generation != _pageGeneration) return;
+            // 用户点“确认全部”即视为逐项确认；文本原样传给管理服务做内容比对。
+            var message = ViewModel.TryAuthorize(selected, checklist, out var error)
+                ? "已授权并启用，尚未运行。"
+                : "启用失败：" + error;
+            RefreshAll();
+            SetDetailOutcome(message);
         }
-        else
+        catch (Exception ex)
         {
-            DetailStatusText.Text = "启用失败：" + error;
+            Log.Error("插件授权启用异常", ex);
+            if (_historyActive && generation == _pageGeneration)
+                DetailStatusText.Text = "启用失败：" + ex.Message;
         }
-        RefreshAll();
+        finally
+        {
+            _actionInProgress = false;
+        }
     }
 
     private static StackPanel BuildChecklistPanel(IReadOnlyList<string> checklist)
@@ -390,144 +420,225 @@ public sealed partial class PluginPage : Page
 
     private async void DisableButton_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.Selected is null) return;
-        if (ViewModel.TryDisable(out var error))
+        if (_actionInProgress || _importInProgress) return;
+        _actionInProgress = true;
+        var generation = _pageGeneration;
+        try
         {
-            DetailStatusText.Text = "已停用并撤回授权。再次启用需重新确认授权清单。";
+            if (ViewModel.Selected is not { } selected) return;
+            var message = ViewModel.TryDisable(selected, out var error)
+                ? "已停用并撤回授权。再次启用需重新确认授权清单。"
+                : "停用失败：" + error;
+            RefreshAll();
+            SetDetailOutcome(message);
+            await Task.CompletedTask;
         }
-        else
+        catch (Exception ex)
         {
-            DetailStatusText.Text = "停用失败：" + error;
+            Log.Error("插件停用异常", ex);
+            if (_historyActive && generation == _pageGeneration)
+                DetailStatusText.Text = "停用失败：" + ex.Message;
         }
-        RefreshAll();
-        await Task.CompletedTask;
+        finally
+        {
+            _actionInProgress = false;
+        }
     }
 
     /// <summary>continuous 插件驻留启动（规范第 5 节：明确启用持续运行后驻留；崩溃不自动重启）。</summary>
     private async void PersistentButton_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.Selected is not { } selected) return;
-        if (!ServiceLocator.Plugins.Index.TryGet(selected.Id, out var entry, out var error) || entry is null)
+        if (_actionInProgress || _importInProgress) return;
+        _actionInProgress = true;
+        var generation = _pageGeneration;
+        try
         {
-            DetailStatusText.Text = "读取插件信息失败：" + error;
-            return;
-        }
-        // 声明资源冲突先检（持续驻留会执行修改操作前仍会在 invoke 时再检）。
-        var dialog = new ContentDialog
-        {
-            Title = $"持续运行：{entry.Name}",
-            Content = new TextBlock
+            if (ViewModel.Selected is not { } selected) return;
+            if (!ServiceLocator.Plugins.Index.TryGet(selected.Id, out var entry, out var error) || entry is null)
             {
-                Text = "该插件声明支持持续运行。驻留期间宿主每 5 秒心跳，15 秒无响应标记失联" +
-                       "（提示人工处理，不自动强杀）；插件崩溃不会自动重启。" + Environment.NewLine +
-                       "关闭本工具前会先停止插件。",
-                TextWrapping = TextWrapping.Wrap,
-            },
-            PrimaryButtonText = "开始持续运行",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = XamlRoot,
-        };
-        if (await dialog.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary) return;
-        var result = await ServiceLocator.PluginRuntime.StartPersistentAsync(entry);
-        DetailStatusText.Text = result.Length == 0 ? "已持续运行（心跳监控中）。" : result;
+                DetailStatusText.Text = "读取插件信息失败：" + error;
+                return;
+            }
+            if (!_historyActive || XamlRoot is null) return;
+            // 声明资源冲突先检（持续驻留会执行修改操作前仍会在 invoke 时再检）。
+            var dialog = new ContentDialog
+            {
+                Title = $"持续运行：{entry.Name}",
+                Content = new TextBlock
+                {
+                    Text = "该插件声明支持持续运行。驻留期间宿主每 5 秒心跳，15 秒无响应标记失联" +
+                           "（提示人工处理，不自动强杀）；插件崩溃不会自动重启。" + Environment.NewLine +
+                           "关闭本工具前会先停止插件。",
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                PrimaryButtonText = "开始持续运行",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = XamlRoot,
+            };
+            if (await dialog.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary
+                || !_historyActive || generation != _pageGeneration) return;
+            var result = await ServiceLocator.PluginRuntime.StartPersistentAsync(entry);
+            if (_historyActive && generation == _pageGeneration)
+                DetailStatusText.Text = result.Length == 0 ? "已持续运行（心跳监控中）。" : result;
+        }
+        catch (Exception ex)
+        {
+            Log.Error("插件持续运行启动异常", ex);
+            if (_historyActive && generation == _pageGeneration)
+                DetailStatusText.Text = "启动持续运行失败：" + ex.Message;
+        }
+        finally
+        {
+            _actionInProgress = false;
+        }
     }
 
     private async void StopPersistentButton_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.Selected is not { } selected) return;
-        var stopped = await ServiceLocator.PluginRuntime.StopAsync(selected.Id);
-        DetailStatusText.Text = stopped ? "已停止持续运行。" : "停止未确认（进程可能仍在；请人工检查）。";
+        if (_actionInProgress || _importInProgress) return;
+        _actionInProgress = true;
+        var generation = _pageGeneration;
+        try
+        {
+            if (ViewModel.Selected is not { } selected) return;
+            var stopped = await ServiceLocator.PluginRuntime.StopAsync(selected.Id);
+            if (_historyActive && generation == _pageGeneration)
+                DetailStatusText.Text = stopped ? "已停止持续运行。" : "停止未确认（进程可能仍在；请人工检查）。";
+        }
+        catch (Exception ex)
+        {
+            Log.Error("插件停止持续运行异常", ex);
+            if (_historyActive && generation == _pageGeneration)
+                DetailStatusText.Text = "停止失败：" + ex.Message;
+        }
+        finally
+        {
+            _actionInProgress = false;
+        }
     }
 
     private async void RestoreButton_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.Selected is not { } selected) return;
-        if (!ServiceLocator.Plugins.Index.TryGet(selected.Id, out var entry, out var error) || entry is null)
-        {
-            DetailStatusText.Text = "读取插件信息失败：" + error;
-            return;
-        }
-        if (!ServiceLocator.Plugins.Backups.TryListPending(entry.Id, out var pending, out var listError))
-        {
-            DetailStatusText.Text = "读取恢复记录失败：" + listError;
-            return;
-        }
-        if (pending.Count == 0)
-        {
-            DetailStatusText.Text = "该插件没有待恢复的备份。";
-            return;
-        }
-        var dialog = new ContentDialog
-        {
-            Title = $"恢复插件“{entry.Name}”的备份",
-            Content = new TextBlock
-            {
-                Text = $"将启动插件后端并恢复 {pending.Count} 条备份（幂等，可重试）。" + Environment.NewLine +
-                       "恢复结果由后端报告；失败或身份未知会保留记录与证据。",
-                TextWrapping = TextWrapping.Wrap,
-            },
-            PrimaryButtonText = "开始恢复",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-            XamlRoot = XamlRoot,
-        };
-        if (await dialog.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary) return;
-        DetailStatusText.Text = "正在恢复…";
+        if (_actionInProgress || _importInProgress) return;
+        _actionInProgress = true;
+        var generation = _pageGeneration;
         try
         {
+            if (ViewModel.Selected is not { } selected) return;
+            if (!ServiceLocator.Plugins.Index.TryGet(selected.Id, out var entry, out var error) || entry is null)
+            {
+                DetailStatusText.Text = "读取插件信息失败：" + error;
+                return;
+            }
+            if (!ServiceLocator.Plugins.Backups.TryListPending(entry.Id, out var pending, out var listError))
+            {
+                DetailStatusText.Text = "读取恢复记录失败：" + listError;
+                return;
+            }
+            if (pending.Count == 0)
+            {
+                DetailStatusText.Text = "该插件没有待恢复的备份。";
+                return;
+            }
+            if (!_historyActive || XamlRoot is null) return;
+            var dialog = new ContentDialog
+            {
+                Title = $"恢复插件“{entry.Name}”的备份",
+                Content = new TextBlock
+                {
+                    Text = $"将启动插件后端并恢复 {pending.Count} 条备份（幂等，可重试）。" + Environment.NewLine +
+                           "恢复结果由后端报告；失败或身份未知会保留记录与证据。",
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                PrimaryButtonText = "开始恢复",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Primary,
+                XamlRoot = XamlRoot,
+            };
+            if (await dialog.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary
+                || !_historyActive || generation != _pageGeneration) return;
+            DetailStatusText.Text = "正在恢复…";
             var summary = await ServiceLocator.PluginRuntime.RestoreAsync(entry);
             if (!ServiceLocator.Plugins.TryConfirmRestored(entry.Id, out var confirmError)) summary += "\n" + confirmError;
+            if (!_historyActive || generation != _pageGeneration) return;
             RefreshAll();
             DetailStatusText.Text = summary;
         }
         catch (Exception ex)
         {
-            DetailStatusText.Text = "恢复未确认：" + ex.GetType().Name + "；原记录保留。";
+            if (_historyActive && generation == _pageGeneration)
+                DetailStatusText.Text = "恢复未确认：" + ex.GetType().Name + "；原记录保留。";
             Log.Error("插件恢复入口异常", ex);
+        }
+        finally
+        {
+            _actionInProgress = false;
         }
     }
 
     private async void UninstallButton_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.Selected is not { } selected) return;
-        // 卸载前统一拦截：停止/恢复/排空失败则阻止卸载（待做清单第 9 项）。
-        var blocker = await PluginLifecycleGuard.PrepareHandoverAsync(
-            ServiceLocator.Plugins, ServiceLocator.PluginRuntime, "卸载");
-        if (blocker.Length > 0)
+        if (_actionInProgress || _importInProgress) return;
+        _actionInProgress = true;
+        var generation = _pageGeneration;
+        try
         {
-            DetailStatusText.Text = blocker;
-            await ShowDialogAsync("卸载被阻止", blocker);
-            return;
-        }
-        var dialog = new ContentDialog
-        {
-            Title = $"卸载插件：{selected.Name}",
-            Content = new TextBlock
+            if (ViewModel.Selected is not { } selected) return;
+            // 卸载前统一拦截：停止/恢复/排空失败则阻止卸载（待做清单第 9 项）。
+            var blocker = await PluginLifecycleGuard.PrepareHandoverAsync(
+                ServiceLocator.Plugins, ServiceLocator.PluginRuntime, "卸载");
+            if (!_historyActive || generation != _pageGeneration) return;
+            if (blocker.Length > 0)
             {
-                Text = "将删除插件安装目录、配置文件并从索引移除。\n" +
-                       "插件自身对系统的直接改动（如有）不在宿主卸载范围内，需由插件恢复或人工处理。",
-                TextWrapping = TextWrapping.Wrap,
-            },
-            PrimaryButtonText = "卸载",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = XamlRoot,
-        };
-        if (await dialog.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary) return;
-        if (ViewModel.TryUninstall(out var error))
-        {
-            DetailStatusText.Text = "已卸载。";
+                DetailStatusText.Text = blocker;
+                await ShowDialogAsync("卸载被阻止", blocker);
+                return;
+            }
+            if (XamlRoot is null) return;
+            var dialog = new ContentDialog
+            {
+                Title = $"卸载插件：{selected.Name}",
+                Content = new TextBlock
+                {
+                    Text = "将删除插件安装目录、配置文件并从索引移除。\n" +
+                           "插件自身对系统的直接改动（如有）不在宿主卸载范围内，需由插件恢复或人工处理。",
+                    TextWrapping = TextWrapping.Wrap,
+                },
+                PrimaryButtonText = "卸载",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close,
+                XamlRoot = XamlRoot,
+            };
+            if (await dialog.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary
+                || !_historyActive || generation != _pageGeneration) return;
+            var ok = ViewModel.TryUninstall(selected, out var error);
+            var message = ok ? $"已卸载“{selected.Name}”。" : "卸载失败：" + error;
+            RefreshAll();
+            if (ok) ImportStatusText.Text = message;
+            if (ViewModel.Selected is not null) SetDetailOutcome(message);
         }
-        else
+        catch (Exception ex)
         {
-            DetailStatusText.Text = "卸载失败：" + error;
+            Log.Error("插件卸载异常", ex);
+            if (_historyActive && generation == _pageGeneration)
+                ImportStatusText.Text = "卸载失败：" + ex.Message;
         }
-        RefreshAll();
+        finally
+        {
+            _actionInProgress = false;
+        }
+    }
+
+    private void SetDetailOutcome(string message)
+    {
+        var existing = DetailStatusText.Text;
+        DetailStatusText.Text = string.IsNullOrWhiteSpace(existing) ? message : message + "\n" + existing;
     }
 
     private async Task ShowDialogAsync(string title, string message)
     {
+        if (!_historyActive || XamlRoot is null) return;
         var dialog = new ContentDialog
         {
             Title = title,

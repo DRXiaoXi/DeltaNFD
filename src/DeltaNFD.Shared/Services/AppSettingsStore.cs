@@ -12,7 +12,15 @@ public enum UpdateMode { ChangedFiles, FullInstaller }
 /// </summary>
 public sealed class AppSettings
 {
-    internal AppSettings Copy() => (AppSettings)MemberwiseClone();
+    internal AppSettings Copy()
+    {
+        var copy = (AppSettings)MemberwiseClone();
+        copy.TimerIgnoreExtraProcesses = [.. TimerIgnoreExtraProcesses ?? []];
+        copy.TimerIgnoreDetectedPaths = [.. TimerIgnoreDetectedPaths ?? []];
+        copy.GameInstallRoots = [.. GameInstallRoots ?? []];
+        copy.AceGameSearchRoots = [.. AceGameSearchRoots ?? []];
+        return copy;
+    }
     // ---- 帧格 ----
     /// <summary>目标游戏启动后自动尝试重启一次 DWM，默认关闭。</summary>
     public bool DwmRestartOnGameStart { get; set; }
@@ -312,13 +320,29 @@ public sealed class AppSettings
     /// <summary>已下载并通过校验的安装包完整路径（升级成功后按此清理）。</summary>
     public string PendingUpdateInstallerPath { get; set; } = "";
 
+    internal static FileStream OpenReadShared(string path)
+    {
+        const int maxAttempts = 6;
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            }
+            catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < maxAttempts - 1 && File.Exists(path))
+            {
+                Thread.Sleep(15 * (attempt + 1));
+            }
+        }
+    }
+
     public static AppSettings Load(string path)
     {
         try
         {
             if (File.Exists(path))
             {
-                using var stream = File.OpenRead(path);
+                using var stream = OpenReadShared(path);
                 var settings = JsonSerializer.Deserialize(stream, SharedDefaultJsonContext.Default.AppSettings) ?? new AppSettings();
                 settings.BackgroundPath = AppDataPaths.RemapLegacyPath(settings.BackgroundPath);
                 return settings;
@@ -334,6 +358,7 @@ public sealed class AppSettings
 
     public static bool Save(string path, AppSettings settings, bool durable = false)
     {
+        string? tempPath = null;
         try
         {
             var dir = Path.GetDirectoryName(path);
@@ -342,18 +367,35 @@ public sealed class AppSettings
                 Directory.CreateDirectory(dir);
             }
 
-            var tempPath = path + ".tmp";
-            using (var stream = File.Create(tempPath))
+            tempPath = $"{path}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 JsonSerializer.Serialize(stream, settings, SharedDefaultJsonContext.Default.AppSettings);
                 if (durable) stream.Flush(flushToDisk: true);
             }
 
-            File.Move(tempPath, path, overwrite: true);
-            return true;
+            const int maxAttempts = 6;
+            for (var attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    if (File.Exists(path)) File.Replace(tempPath, path, null);
+                    else File.Move(tempPath, path);
+                    return true;
+                }
+                catch (Exception ex) when ((ex is IOException or UnauthorizedAccessException) && attempt < maxAttempts - 1)
+                {
+                    Thread.Sleep(15 * (attempt + 1));
+                }
+            }
         }
         catch
         {
+            if (tempPath is not null)
+            {
+                try { File.Delete(tempPath); } catch { }
+            }
+
             // 保存失败不影响功能运行
             return false;
         }
@@ -413,7 +455,7 @@ public static class AppSettingsStore
         lock (Gate)
         {
             if (!File.Exists(path)) return new AppSettings();
-            using var stream = File.OpenRead(path);
+            using var stream = AppSettings.OpenReadShared(path);
             return JsonSerializer.Deserialize(stream, SharedDefaultJsonContext.Default.AppSettings) ?? throw new IOException("设置文件为空，无法核对恢复状态。");
         }
     }
@@ -466,16 +508,35 @@ public static class AppSettingsStore
         {
             if (ResetWriteBlocks.ContainsKey(path)) throw new InvalidOperationException("恢复出厂设置期间暂停配置写入，请等待工具关闭后重新打开。");
             Cache.Remove(path); // Writers must reload under the cross-process lease, not modify an old snapshot.
-            var settings = required && File.Exists(path)
-                ? JsonSerializer.Deserialize(File.ReadAllText(path), SharedDefaultJsonContext.Default.AppSettings) ?? throw new IOException("设置文件为空，未覆盖原配置。")
-                : ReadCore(path);
+            AppSettings settings;
+            try
+            {
+                using var readStream = AppSettings.OpenReadShared(path);
+                settings = JsonSerializer.Deserialize(readStream, SharedDefaultJsonContext.Default.AppSettings)
+                    ?? throw new IOException("设置文件为空，未覆盖原配置。");
+                if (!required) settings.BackgroundPath = AppDataPaths.RemapLegacyPath(settings.BackgroundPath);
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                settings = new AppSettings();
+            }
+            catch (JsonException ex)
+            {
+                throw new IOException("设置文件损坏，已保留原文件。", ex);
+            }
             mutate(settings);
             var saved = AppSettings.Save(path, settings, durable: required);
             if (saved)
             {
-                if (required && !JsonSerializer.SerializeToUtf8Bytes(settings, SharedDefaultJsonContext.Default.AppSettings).SequenceEqual(
-                    JsonSerializer.SerializeToUtf8Bytes(JsonSerializer.Deserialize(File.ReadAllText(path), SharedDefaultJsonContext.Default.AppSettings)!, SharedDefaultJsonContext.Default.AppSettings)))
-                    throw new IOException("设置保存后的回读核验失败，请保留恢复记录。");
+                if (required)
+                {
+                    using var verifyStream = AppSettings.OpenReadShared(path);
+                    var roundTripped = JsonSerializer.Deserialize(verifyStream, SharedDefaultJsonContext.Default.AppSettings)
+                        ?? throw new IOException("设置保存后的回读核验失败，请保留恢复记录。");
+                    if (!JsonSerializer.SerializeToUtf8Bytes(settings, SharedDefaultJsonContext.Default.AppSettings).SequenceEqual(
+                        JsonSerializer.SerializeToUtf8Bytes(roundTripped, SharedDefaultJsonContext.Default.AppSettings)))
+                        throw new IOException("设置保存后的回读核验失败，请保留恢复记录。");
+                }
                 var snapshot = settings.Copy();
                 // Required writes verify the unmodified on-disk path. Cached ordinary reads must match Load's migration view.
                 if (required) snapshot.BackgroundPath = AppDataPaths.RemapLegacyPath(snapshot.BackgroundPath);

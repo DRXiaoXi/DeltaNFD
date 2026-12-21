@@ -1,6 +1,6 @@
 use crate::capabilities::{
-    enumerate_pids, foreground_pid, is_ace_protected, is_protected_path, open_process,
-    read_working_set_bytes, try_identify, verify_identity, ProcessIdentityArgs,
+    enumerate_pids, foreground_pid, is_ace_protected, is_protected_path, open_pinned_process,
+    read_working_set_bytes, try_identify, ProcessIdentityArgs,
 };
 use delta_v1_backend_sdk::app_data_root;
 use serde::{Deserialize, Serialize};
@@ -72,15 +72,21 @@ fn atomic_write_json(path: &Path, content: &str) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let tmp = path.with_extension(format!("tmp.{}", uuid::Uuid::new_v4().simple()));
-    std::fs::write(&tmp, content.as_bytes()).map_err(|e| e.to_string())?;
-    if let Err(e) = std::fs::rename(&tmp, path) {
-        let _ = std::fs::remove_file(path);
-        if let Err(e2) = std::fs::rename(&tmp, path) {
-            let _ = std::fs::remove_file(&tmp);
-            return Err(format!("{e}; {e2}"));
-        }
+    {
+        use std::io::Write;
+        let mut f = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        f.write_all(content.as_bytes()).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
     }
-    Ok(())
+    delta_v1_backend_sdk::atomic_replace_file(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })
 }
 
 // ---------------- ChangeLog (procman-changes.json) ----------------
@@ -110,21 +116,57 @@ impl ChangeRecord {
             self.capability
         )
     }
+
+    pub fn root_original_value(&self) -> &str {
+        let mut cur = self;
+        while let Some(ref p) = cur.parent {
+            cur = p.as_ref();
+        }
+        &cur.original_value
+    }
 }
 
 pub struct ChangeLog {
     path: PathBuf,
     records: Vec<ChangeRecord>,
+    load_error: Option<String>,
 }
 
 impl ChangeLog {
     pub fn open(root: &Path) -> Self {
         let path = root.join("procman-changes.json");
-        let records = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Vec<ChangeRecord>>(&s).ok())
-            .unwrap_or_default();
-        Self { path, records }
+        let (loaded, load_error) = match std::fs::read_to_string(&path) {
+            Ok(s) => match serde_json::from_str::<Vec<ChangeRecord>>(
+                delta_v1_backend_sdk::strip_utf8_bom_str(&s),
+            ) {
+                Ok(v) => (v, None),
+                Err(e) => (
+                    Vec::new(),
+                    Some(format!("修改恢复日志解析失败，已保留原文件拒绝覆盖：{e}")),
+                ),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (Vec::new(), None),
+            Err(e) => (
+                Vec::new(),
+                Some(format!("修改恢复日志无法读取，已保留原文件拒绝覆盖：{e}")),
+            ),
+        };
+        // Deduplicate by case-insensitive key (keep latest record on disk)
+        let mut records: Vec<ChangeRecord> = Vec::with_capacity(loaded.len());
+        for rec in loaded {
+            let k = rec.key();
+            records.retain(|r| !r.key().eq_ignore_ascii_case(&k));
+            records.push(rec);
+        }
+        Self {
+            path,
+            records,
+            load_error,
+        }
+    }
+
+    pub fn load_error(&self) -> Option<&str> {
+        self.load_error.as_deref()
     }
 
     pub fn records(&self) -> &[ChangeRecord] {
@@ -156,26 +198,39 @@ impl ChangeLog {
     }
 
     pub fn replace(&mut self, record: ChangeRecord) -> Result<(), String> {
+        if let Some(ref err) = self.load_error {
+            return Err(err.clone());
+        }
         let key = record.key();
-        self.records.retain(|r| !r.key().eq_ignore_ascii_case(&key));
-        self.records.push(record);
-        self.save()
+        let mut next = self.records.clone();
+        next.retain(|r| !r.key().eq_ignore_ascii_case(&key));
+        next.push(record);
+        self.commit(next)
     }
 
     pub fn remove_key(&mut self, key: &str) -> Result<bool, String> {
+        if let Some(ref err) = self.load_error {
+            return Err(err.clone());
+        }
         let before = self.records.len();
-        self.records.retain(|r| !r.key().eq_ignore_ascii_case(key));
-        if self.records.len() != before {
-            self.save()?;
+        let mut next = self.records.clone();
+        next.retain(|r| !r.key().eq_ignore_ascii_case(key));
+        if next.len() != before {
+            self.commit(next)?;
             Ok(true)
         } else {
             Ok(false)
         }
     }
 
-    fn save(&self) -> Result<(), String> {
-        let txt = serde_json::to_string_pretty(&self.records).map_err(|e| e.to_string())?;
-        atomic_write_json(&self.path, &txt)
+    fn commit(&mut self, next: Vec<ChangeRecord>) -> Result<(), String> {
+        if let Some(ref err) = self.load_error {
+            return Err(err.clone());
+        }
+        let txt = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
+        atomic_write_json(&self.path, &txt)?;
+        self.records = next;
+        Ok(())
     }
 }
 
@@ -249,7 +304,8 @@ impl RuleStore {
         }
         let raw = std::fs::read_to_string(&self.path)
             .map_err(|_| "进程规则文件无法读取，已暂停规则；原文件保留。".to_string())?;
-        if let Ok(file) = serde_json::from_str::<DiskRuleFile>(&raw) {
+        let trimmed = delta_v1_backend_sdk::strip_utf8_bom_str(&raw);
+        if let Ok(file) = serde_json::from_str::<DiskRuleFile>(trimmed) {
             return Ok(file
                 .rules
                 .into_iter()
@@ -277,15 +333,32 @@ impl RuleStore {
         if is_ace_protected(p) {
             return Err(crate::capabilities::ACE_REASON.to_string());
         }
-        if rule.capability.trim().is_empty() {
+        let cap = rule.capability.trim();
+        if cap.is_empty() {
             return Err("规则能力名不能为空。".to_string());
         }
+        if cap == crate::capabilities::CAP_AFFINITY {
+            return Err("硬锁核（affinity）规则已退役，请改用软锁核（cpuSet）规则。".to_string());
+        }
+        if cap == crate::capabilities::CAP_PRIORITY {
+            let v = rule.value.trim();
+            if v.eq_ignore_ascii_case("RealTime") || v == "256" || v.eq_ignore_ascii_case("0x100") {
+                return Err("不允许保存实时（RealTime）优先级规则。".to_string());
+            }
+            if crate::capabilities::parse_priority_class(v).is_none() {
+                return Err("无效的 CPU 优先级规则值。".to_string());
+            }
+        }
         rule.executable_path = p.to_string();
+        rule.capability = cap.to_string();
         rule.updated_utc = utc_now_iso();
         let mut all = self.load()?;
         all.retain(|r| {
-            !(r.executable_path.eq_ignore_ascii_case(&rule.executable_path)
-                && r.capability == rule.capability)
+            let same_exe = r.executable_path.eq_ignore_ascii_case(&rule.executable_path);
+            let same_cap = r.capability == rule.capability;
+            let legacy_affinity = rule.capability == crate::capabilities::CAP_CPU_SET
+                && r.capability == crate::capabilities::CAP_AFFINITY;
+            !(same_exe && (same_cap || legacy_affinity))
         });
         all.push(rule);
         self.write_all(&all)
@@ -426,7 +499,7 @@ impl BackgroundStore {
         }
         let raw = std::fs::read_to_string(&self.path)
             .map_err(|_| "后台管理配置无法读取，已暂停自动回收；原文件保留。".to_string())?;
-        let val: Value = serde_json::from_str(&raw)
+        let val: Value = serde_json::from_str(delta_v1_backend_sdk::strip_utf8_bom_str(&raw))
             .map_err(|_| "后台管理配置无法读取，已暂停自动回收；原文件保留。".to_string())?;
         // Support both PascalCase (C# disk default) and camelCase
         let get_i32 = |a: &str, b: &str, d: i32| {
@@ -499,9 +572,10 @@ impl BackgroundStore {
 
 pub fn read_app_settings_json() -> Value {
     let path = app_data_root().join("settings.json");
-    std::fs::read_to_string(&path)
+    delta_v1_backend_sdk::read_settings_json_object(&path)
         .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .flatten()
+        .map(Value::Object)
         .unwrap_or_else(|| json!({}))
 }
 
@@ -509,14 +583,7 @@ pub fn update_app_settings_json<F>(mutate: F) -> Result<(), String>
 where
     F: FnOnce(&mut serde_json::Map<String, Value>),
 {
-    let path = app_data_root().join("settings.json");
-    let mut obj = read_app_settings_json()
-        .as_object()
-        .cloned()
-        .unwrap_or_default();
-    mutate(&mut obj);
-    let txt = serde_json::to_string_pretty(&Value::Object(obj)).map_err(|e| e.to_string())?;
-    atomic_write_json(&path, &txt)
+    delta_v1_backend_sdk::update_app_settings_json(mutate)
 }
 
 pub fn settings_bool(v: &Value, key: &str, default: bool) -> bool {
@@ -769,26 +836,19 @@ pub fn trim_single_process(id: &ProcessIdentityArgs) -> ProcmanMemoryTrimItem {
         .and_then(|s| s.to_str())
         .unwrap_or("")
         .to_string();
-    let Some(h) = open_process(id.pid, 0x1000 | 0x0100) else {
-        return ProcmanMemoryTrimItem {
-            pid: id.pid,
-            name,
-            status: "skipped".to_string(),
-            message: "无法确认进程身份或没有工作集操作权限。".to_string(),
-            before_bytes: None,
-            after_bytes: None,
-        };
+    let h = match open_pinned_process(id, 0x1000 | 0x0100) {
+        Ok(h) => h,
+        Err(_) => {
+            return ProcmanMemoryTrimItem {
+                pid: id.pid,
+                name,
+                status: "skipped".to_string(),
+                message: "无法确认进程身份或没有工作集操作权限。".to_string(),
+                before_bytes: None,
+                after_bytes: None,
+            };
+        }
     };
-    if !verify_identity(id) {
-        return ProcmanMemoryTrimItem {
-            pid: id.pid,
-            name,
-            status: "skipped".to_string(),
-            message: "无法确认进程身份或没有工作集操作权限。".to_string(),
-            before_bytes: None,
-            after_bytes: None,
-        };
-    }
     let mut before: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
     before.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
     if unsafe { K32GetProcessMemoryInfo(h.0, &mut before, before.cb) } == 0 {
@@ -941,5 +1001,80 @@ pub fn trim_global_memory() -> ProcmanMemoryTrimReport {
         message: "激进回收：请求系统全局工作集与低优先级待备列表回收；保留其他待备缓存，不强制写回修改页列表。范围包括三角洲、前台和系统，仍可能导致重新调页及短暂卡顿。".to_string(),
         before,
         after: read_memory_telemetry(),
+    }
+}
+
+#[cfg(test)]
+mod stores_tests {
+    use super::*;
+
+    #[test]
+    fn changelog_refuses_to_overwrite_corrupt_file() {
+        let dir = std::env::temp_dir().join(format!(
+            "deltanfd-procman-cl-test-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("procman-changes.json");
+        let corrupt = "{ not valid json !!!";
+        std::fs::write(&file, corrupt).unwrap();
+
+        let mut cl = ChangeLog::open(&dir);
+        assert!(cl.load_error().is_some());
+        let rec = ChangeRecord {
+            pid: 123,
+            start_time_utc_ticks: 999,
+            executable_path: r"C:\test\app.exe".to_string(),
+            capability: "priority".to_string(),
+            original_value: "Normal".to_string(),
+            applied_value: "High".to_string(),
+            owner: "manual".to_string(),
+            applied_utc: utc_now_iso(),
+            parent: None,
+        };
+        assert!(cl.replace(rec).is_err());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), corrupt);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn change_record_root_original_value_walks_parent_chain() {
+        let root = ChangeRecord {
+            pid: 42,
+            start_time_utc_ticks: 100,
+            executable_path: r"C:\game.exe".to_string(),
+            capability: "priority".to_string(),
+            original_value: "Normal".to_string(),
+            applied_value: "High".to_string(),
+            owner: "rule".to_string(),
+            applied_utc: utc_now_iso(),
+            parent: None,
+        };
+        let takeover = ChangeRecord {
+            pid: 42,
+            start_time_utc_ticks: 100,
+            executable_path: r"C:\game.exe".to_string(),
+            capability: "priority".to_string(),
+            original_value: "High".to_string(),
+            applied_value: "AboveNormal".to_string(),
+            owner: "manual".to_string(),
+            applied_utc: utc_now_iso(),
+            parent: Some(Box::new(root)),
+        };
+        assert_eq!(takeover.root_original_value(), "Normal");
+
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let mut log = ChangeLog::open(&dir);
+        log.replace(takeover.clone()).unwrap();
+        let real = log.path.clone();
+        log.path = real.join("invalid-file-child");
+        assert!(log.remove_key(&takeover.key()).is_err());
+        assert_eq!(log.records().len(), 1);
+        let mut changed = takeover.clone();
+        changed.original_value = "Idle".into();
+        assert!(log.replace(changed).is_err());
+        assert_eq!(log.records()[0].original_value, "High");
+        assert_eq!(ChangeLog::open(&dir).records()[0].original_value, "High");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

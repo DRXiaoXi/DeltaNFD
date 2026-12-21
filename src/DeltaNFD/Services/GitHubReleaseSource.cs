@@ -102,8 +102,9 @@ internal static class GitHubReleaseSource
                 return false;
             }
 
-            if (!asset.Digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) ||
-                !UpdateService.IsValidSha256(asset.Digest[7..]))
+            if (asset.Digest is not { } installerDigest
+                || !installerDigest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
+                || !UpdateService.IsValidSha256(installerDigest[7..]))
             {
                 reason = $"最新发布 {latest.Tag} 的安装包缺少 GitHub SHA256，不能安全安装。";
                 return false;
@@ -119,15 +120,16 @@ internal static class GitHubReleaseSource
                 PublishedAtUtc = latest.PublishedAt,
                 Installers = [new UpdateInstallerInfo
                 {
-                    Url = asset.DownloadUrl, SizeBytes = asset.Size, Sha256 = asset.Digest[7..],
+                    Url = asset.DownloadUrl, SizeBytes = asset.Size, Sha256 = installerDigest[7..],
                 }],
             };
             var fileAssets = (latest.Assets ?? []).Where(a => a is not null && a.State == "uploaded"
-                && a.Name.Equals($"DeltaNFD_Files_{AppVersion.Format(highest)}_x64.json", StringComparison.OrdinalIgnoreCase)).ToList();
+                && string.Equals(a.Name, $"DeltaNFD_Files_{AppVersion.Format(highest)}_x64.json", StringComparison.OrdinalIgnoreCase)).ToList();
             if (fileAssets.Count == 1 && fileAssets[0].Size is > 0 and <= DeltaNFD.Updates.FileUpdateRules.MaximumManifestBytes
-                && fileAssets[0].Digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
-                && UpdateService.IsValidSha256(fileAssets[0].Digest[7..]))
-                generated.FileUpdate = new() { Url = fileAssets[0].DownloadUrl, SizeBytes = fileAssets[0].Size, Sha256 = fileAssets[0].Digest[7..] };
+                && fileAssets[0].Digest is { } fileDigest
+                && fileDigest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase)
+                && UpdateService.IsValidSha256(fileDigest[7..]))
+                generated.FileUpdate = new() { Url = fileAssets[0].DownloadUrl, SizeBytes = fileAssets[0].Size, Sha256 = fileDigest[7..] };
             return UpdateService.TryParseManifest(JsonSerializer.Serialize(generated, DeltaNfdDefaultJsonContext.Default.UpdateManifest), config, out manifest, out reason);
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException or NullReferenceException)
@@ -154,7 +156,7 @@ internal static class GitHubReleaseSource
         [JsonPropertyName("name")] public string Name { get; set; } = "";
         [JsonPropertyName("state")] public string State { get; set; } = "";
         [JsonPropertyName("size")] public long Size { get; set; }
-        [JsonPropertyName("digest")] public string Digest { get; set; } = "";
+        [JsonPropertyName("digest")] public string? Digest { get; set; } = "";
         [JsonPropertyName("browser_download_url")] public string DownloadUrl { get; set; } = "";
     }
 }

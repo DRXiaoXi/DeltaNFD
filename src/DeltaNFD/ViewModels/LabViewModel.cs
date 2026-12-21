@@ -105,7 +105,7 @@ public partial class LabViewModel : ObservableObject
 
     private CpuTopology? _topology;
 
-    public bool AffinityRuleSupported => _topology?.AllMask != 0;
+    public bool AffinityRuleSupported => _topology is { AllMask: not 0 };
 
     private bool isLoading;
     public bool IsLoading
@@ -488,6 +488,7 @@ public partial class LabViewModel : ObservableObject
             catch (Exception ex)
             {
                 Log.Warn("CPU 拓扑读取未完成：" + ex.Message);
+                OnPropertyChanged(nameof(AffinityRuleSupported));
                 LoadDualCcdChoices(null, AppSettingsStore.Read());
                 TopologyText = DualCcdStatusText = "CPU 拓扑暂不可用，已保留双 CCD 设置，请重新检测。";
                 return;
@@ -570,8 +571,14 @@ public partial class LabViewModel : ObservableObject
 
             IsGameRunning = await _cpu.IsGameRunningAsync();
         }
+        catch (Exception ex)
+        {
+            Log.Error("CPU 实验室刷新失败", ex);
+            TopologyText = "CPU 实验室刷新未完成：" + ex.Message;
+        }
         finally
         {
+            _affinitySuppress = false;
             IsLoading = false;
         }
     }
@@ -715,9 +722,15 @@ public partial class LabViewModel : ObservableObject
 
     partial void OnGameAffinityRuleEnabledChanged(bool value)
     {
-        if (value && !AffinityRuleSupported)
+        if (value && (!AffinityRuleSupported || AffinityCores.Count == 0))
         {
             GameAffinityRuleEnabled = false;
+            return;
+        }
+
+        if (_topology is null)
+        {
+            // 拓扑尚未读取成功时，不覆写持久化掩码。
             return;
         }
 
@@ -725,7 +738,7 @@ public partial class LabViewModel : ObservableObject
         AppSettingsStore.Update(s =>
         {
             s.GameAffinityRuleEnabled = value;
-            if (value) s.GameAffinityRuleMask = mask;
+            if (value && AffinityCores.Count > 0) s.GameAffinityRuleMask = mask;
         });
         UpdateAffinityStatusTextFromMask(AffinityRuleMask);
         if (value)
@@ -741,7 +754,7 @@ public partial class LabViewModel : ObservableObject
     /// <summary>把当前勾选持久化到设置并刷新状态文字。</summary>
     public void PersistAffinitySelection()
     {
-        if (_affinitySuppress)
+        if (_affinitySuppress || !AffinityRuleSupported || AffinityCores.Count == 0)
         {
             return;
         }
@@ -1177,6 +1190,16 @@ public partial class LabViewModel : ObservableObject
             RefreshPowerLockNotice();
             if (result.Success) { item.CurrentText = $"当前值：{value}"; item.LastReadIndex = value; }
             return result;
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"异类调度策略 {item.Title} 应用失败", ex);
+            HeteroStatusText = $"{item.Title}：应用失败（{ex.Message}）";
+            if (item.LastReadIndex >= 0 && item.SelectedIndex != item.LastReadIndex)
+            {
+                item.SelectedIndex = item.LastReadIndex;
+            }
+            return OperationResult.Fail(ex.Message);
         }
         finally
         {

@@ -29,7 +29,7 @@ public sealed partial class ColorDisplayPage
             PrimaryButtonText = action, CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close
         };
         visit.Dialog = dialog;
-        try { return await dialog.ShowAsync() == ContentDialogResult.Primary && Current(visit); }
+        try { return await dialog.ShowGatedAsync(visit.Token) == ContentDialogResult.Primary && Current(visit); }
         finally { if (ReferenceEquals(visit.Dialog, dialog)) visit.Dialog = null; }
     }
     private Task<bool> MayReplaceDraftAsync(Visit visit) => NeedsFileConfirmation ? ConfirmAsync(visit,

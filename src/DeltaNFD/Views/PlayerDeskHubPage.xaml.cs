@@ -161,7 +161,12 @@ public sealed partial class PlayerDeskHubPage : Page
         AdaptToWidth(); RefreshEntries(); BeginLogPreview();
         if (_pendingSearchFocus) FocusToolSearch();
     }
-    private void Hub_Unloaded(object sender, RoutedEventArgs e) { DetachWindow(); CancelLogPreview(); }
+    private void Hub_Unloaded(object sender, RoutedEventArgs e)
+    {
+        if (IsLoaded) return;
+        DetachWindow();
+        CancelLogPreview();
+    }
     private void DetachWindow()
     {
         if (_owner is not null) _owner.PlayerDeskAvailabilityChanged -= AvailabilityChanged;

@@ -11,7 +11,7 @@ namespace DeltaNFD;
 public sealed partial class MainWindow
 {
     internal event Action? PlayerDeskAvailabilityChanged;
-    private (bool? Running, bool Custom)? _lastDeskAvailability;
+    private (bool? Running, bool Custom, bool Reduced)? _lastDeskAvailability;
     private readonly HashSet<PageBackendLease> _pageLeases = [];
     private bool _timerHealthReadStarted;
     private void InitializePageBackendNavigation()
@@ -25,11 +25,14 @@ public sealed partial class MainWindow
             _timerHealthReadStarted = true;
             _ = TimerHealthCache.ReadAsync(); // 独立的只读计时器提醒，不读取优化清单。
         };
+        ServiceLocator.Frame.PropertyChanged += OnFrameActivityChanged;
+        PageBackendSessions.Manager.ObserveFrame(ServiceLocator.Frame.FrameModeActive);
         ServiceLocator.GameMonitor.DeltaStateChanged += OnDeltaPageState;
         ServiceLocator.GameMonitor.StatusChanged += OnGameObservationStatus;
         PageBackendSessions.Manager.Changed += OnPageBackendState;
         Closed += (_, _) =>
         {
+            ServiceLocator.Frame.PropertyChanged -= OnFrameActivityChanged;
             ServiceLocator.GameMonitor.DeltaStateChanged -= OnDeltaPageState;
             ServiceLocator.GameMonitor.StatusChanged -= OnGameObservationStatus;
             ServiceLocator.GameMonitor.Dispose();
@@ -37,13 +40,24 @@ public sealed partial class MainWindow
             PageBackendSessions.Manager.Navigate("");
         };
     }
+    private void OnFrameActivityChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName != nameof(IFrameService.FrameModeActive)) return;
+        void Observe() => PageBackendSessions.Manager.ObserveFrame(ServiceLocator.Frame.FrameModeActive);
+        if (DispatcherQueue.HasThreadAccess) Observe();
+        else DispatcherQueue.TryEnqueue(() => Observe());
+    }
+
     private static string PageRoute(Type? page) => page == typeof(SystemOptimizePage) || page == typeof(TimerRecoveryPage) || page == typeof(LowMemoryRecoveryPage) || page == typeof(StartupItemsPage) ? "system"
         : page == typeof(GpuSpoofPage) ? "spoof" : page == typeof(ShaderPage) || page == typeof(ShaderRecoveryPage) ? "shader"
         : page == typeof(AcePage) ? "ace" : page == typeof(RuntimePage) ? "runtime"
         : page == typeof(NvSettingsPage) ? "nvsettings" : page == typeof(GameModificationsPage) ? "gamemods"
+        : page == typeof(Fsr4Page) ? "fsr4" : page == typeof(DeltaGcPage) ? "deltagc"
         : page == typeof(RtssPage) ? "rtss" : "";
-    private static bool CanEnterGamePage(string route) => !PlayerDeskRoutePolicy.RequiresStoppedDelta(route)
-        || PageBackendSessions.Manager.DeltaRunning == false;
+    private static bool CanEnterGamePage(string route) =>
+        !PlayerDeskRoutePolicy.PausedDuringPlay(route, PageBackendSessions.Manager.Reduced, FsrMonitor.Active)
+        && ((route == "fsr4" && FsrMonitor.Active) || !PlayerDeskRoutePolicy.RequiresStoppedDelta(route)
+            || PageBackendSessions.Manager.DeltaRunning == false);
     private void PageFrameNavigating(object sender, NavigatingCancelEventArgs e)
     {
         // 旧页面直接 Frame.Navigate、工作台、返回和刷新都经过这里；通过后才交接栏目租约。
@@ -89,7 +103,7 @@ public sealed partial class MainWindow
         UpdatePageAvailability();
         var owner = PageBackendSessions.Manager.Current;
         // 系统优化及其辅助页的租约保留；只读展示无需预热写入后端，原有命令仍通过租约按需启动。
-        if (owner is null || owner.Route == "system" || PageBackendSessions.Manager.DeltaRunning != false && owner.Route != "nvsettings") return;
+        if (owner is null || PageBackendSessions.Manager.Reduced || owner.Route == "system" || PageBackendSessions.Manager.DeltaRunning != false && owner.Route != "nvsettings") return;
         var module = owner.Route switch { "spoof" or "nvsettings" => BackendModules.Gpu,
             "runtime" => BackendModules.Runtime, "ace" => BackendModules.Ace, _ => BackendModules.System };
         try
@@ -130,7 +144,8 @@ public sealed partial class MainWindow
         UpdateGameVersionNotice();
         foreach (var lease in _pageLeases) lease.RefreshReviewedExit();
         var running = PageBackendSessions.Manager.DeltaRunning;
-        var snapshot = (running, ServiceLocator.GameTarget.IsCustom);
+        bool reduced = PageBackendSessions.Manager.Reduced;
+        var snapshot = (running, ServiceLocator.GameTarget.IsCustom, reduced);
         if (refreshDeskLinks || _lastDeskAvailability != snapshot)
         {
             _lastDeskAvailability = snapshot;
@@ -139,7 +154,7 @@ public sealed partial class MainWindow
                 if (item.Tag is not string tag) continue;
                 var gate = ReadPlayerDeskPolicy(tag);
                 item.IsEnabled = gate.Enabled;
-                if (PlayerDeskRoutePolicy.RequiresStoppedDelta(tag) || tag is "clock" or "system")
+                if (PlayerDeskRoutePolicy.RequiresStoppedDelta(tag) || tag is "clock" or "system" or "nvsettings" or "deltagc")
                 {
                     ToolTipService.SetToolTip(item, gate.Reason.Length == 0 ? SidebarDefaultToolTip(tag) : gate.Reason);
                     AutomationProperties.SetHelpText(item, gate.Reason);
@@ -150,10 +165,10 @@ public sealed partial class MainWindow
             foreach (Action observer in PlayerDeskAvailabilityChanged?.GetInvocationList() ?? [])
                 try { observer(); } catch (Exception ex) { Log.Warn("工作台入口状态刷新失败：" + ex.Message); }
         }
-        GamePageRestriction.IsOpen = running != false;
-        GamePageRestriction.Title = running == true ? "三角洲运行期间的功能限制" : "三角洲运行状态待确认";
-        GamePageRestriction.Message = running == true
-            ? "游戏改动、显卡伪装、着色器、ACE相关和运行库暂不可用；系统优化仅供查看。完全退出三角洲后恢复。"
+        GamePageRestriction.IsOpen = reduced || running != false;
+        GamePageRestriction.Title = reduced ? "帧格或游戏运行期间的功能限制" : "三角洲运行状态待确认";
+        GamePageRestriction.Message = reduced
+            ? "仅保留帧格和进程管理后端。卡顿检测、显卡设置和维护操作已暂停，系统优化仅供查看。关闭帧格并退出游戏后可重新使用。"
             : ServiceLocator.GameMonitor.StatusDetail + " 系统优化暂时仅供查看，其他维护栏目确认后开放。";
         GameStateRetryButton.Visibility = running is null ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
         GameStateRetryButton.IsEnabled = !ServiceLocator.GameMonitor.IsConnecting;

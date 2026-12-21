@@ -9,23 +9,23 @@ mod topology;
 mod worker;
 
 use capabilities::{
-    can_open_write, clear_affinity, enumerate_pids, is_ace_protected, is_protected_path,
+    can_open_write, clear_affinity_pinned, enumerate_pids, is_ace_protected, is_protected_path,
     parse_gpu_preference_name, parse_group_masks_str, parse_io_priority, parse_priority_class,
     parse_priority_class_for_restore,
     priority_class_name, read_affinity, read_cpu_set, read_eco_qos, read_gpu_preference,
     read_gpu_priority, read_io_priority, read_memory_priority, read_priority, read_priority_boost,
-    read_working_set_bytes, set_affinity, set_cpu_set, set_gpu_preference, set_gpu_priority,
-    set_io_priority, set_memory_priority, set_priority, set_priority_boost, try_identify,
-    verify_identity, write_eco_qos_raw, CapResult, ProcessIdentityArgs, ACE_REASON, CAP_AFFINITY,
-    CAP_CPU_SET, CAP_ECO_QOS, CAP_GPU_PREFERENCE, CAP_GPU_PRIORITY, CAP_IO_PRIORITY,
-    CAP_MEMORY_PRIORITY, CAP_PRIORITY, CAP_PRIORITY_BOOST,
+    read_working_set_bytes, set_affinity_pinned, set_cpu_set_pinned, set_gpu_preference, set_gpu_priority_pinned,
+    set_io_priority_pinned, set_memory_priority_pinned, set_priority_pinned, set_priority_boost_pinned,
+    set_priority_for_restore_pinned, try_identify, verify_identity, write_eco_qos_raw_pinned, CapResult,
+    ProcessIdentityArgs, ACE_REASON, CAP_AFFINITY, CAP_CPU_SET, CAP_ECO_QOS, CAP_GPU_PREFERENCE,
+    CAP_GPU_PRIORITY, CAP_IO_PRIORITY, CAP_MEMORY_PRIORITY, CAP_PRIORITY, CAP_PRIORITY_BOOST,
 };
 use ccd::{CcdScheduler, STANDALONE_CCD_REJECT_MSG};
 use clock::OptimalClockManager;
 use delta_v1_backend_sdk::{
-    app_data_root, procman_module_spec, run_backend_host, BackendCommandContext,
-    BackendHostOptions, BackendResult, BackendResultItem, BackendStatus, CapabilityVersions,
-    OperationResult,
+    app_data_root, current_emergency_decision, procman_module_spec, run_backend_host,
+    BackendCommandContext, BackendHostOptions, BackendResult, BackendResultItem, BackendStatus,
+    CapabilityVersions, OperationResult,
 };
 use rtss::{
     apply_rtss_change, download_rtss_installer, install_rtss_silent, maintain_rtss,
@@ -51,7 +51,6 @@ use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetPriorityClass}
 const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
 
 struct EngineState {
-    change_log: ChangeLog,
     rule_store: RuleStore,
     bg_store: BackgroundStore,
     bg_config: ProcmanBackgroundConfig,
@@ -66,6 +65,7 @@ struct EngineState {
 
 struct ProcmanService {
     state: Mutex<EngineState>,
+    change_log: Arc<Mutex<ChangeLog>>,
     ccd: CcdScheduler,
     clock: OptimalClockManager,
     worker: BackgroundWorker,
@@ -83,7 +83,6 @@ impl ProcmanService {
         };
         Self {
             state: Mutex::new(EngineState {
-                change_log: ChangeLog::open(&root),
                 rule_store: RuleStore::new(&root),
                 bg_store,
                 bg_config,
@@ -95,6 +94,7 @@ impl ProcmanService {
                 last_action: String::new(),
                 last_error: String::new(),
             }),
+            change_log: Arc::new(Mutex::new(ChangeLog::open(&root))),
             ccd: CcdScheduler::new(),
             clock: OptimalClockManager::new(),
             worker: BackgroundWorker::new(),
@@ -104,16 +104,24 @@ impl ProcmanService {
     }
 
     fn ensure_worker_started(&self) {
-        self.worker.ensure_started(|| {
-            let st = service().state.lock().unwrap();
-            let rules = st.rule_store.load().unwrap_or_default();
-            (
-                st.rules_engine_running,
-                st.automatic_memory_active,
-                st.bg_config.clone(),
-                rules,
-            )
-        });
+        let cl = Arc::clone(&self.change_log);
+        let cl_ccd = Arc::clone(&self.change_log);
+        self.worker.ensure_started(
+            cl,
+            || {
+                let st = service().state.lock().unwrap();
+                let rules = st.rule_store.load().unwrap_or_default();
+                (
+                    st.rules_engine_running,
+                    st.automatic_memory_active,
+                    st.bg_config.clone(),
+                    rules,
+                )
+            },
+            move || {
+                service().ccd.maintain_tick(&cl_ccd);
+            },
+        );
     }
 
     fn snapshot_json(&self) -> Value {
@@ -127,7 +135,7 @@ impl ProcmanService {
             }
         };
         let now = utc_now_iso();
-        let held_count = st.change_log.records().len() as i32;
+        let held_count = self.change_log.lock().unwrap().records().len() as i32;
         let clock_snap = self.clock.snapshot();
         json!({
             "rtssBackground": self.rtss_bg.snapshot_json(),
@@ -139,7 +147,7 @@ impl ProcmanService {
             "backendPid": std::process::id() as i32,
             "backendPriorityClass": own_prio,
             "rulesEngineRunning": st.rules_engine_running,
-            "affinityRuleReadbacks": [],
+            "affinityRuleReadbacks": self.worker.affinity_rule_readbacks_json(),
             "responsivenessEnabled": false,
             "responsivenessConfig": Value::Null,
             "heldChangeCount": held_count,
@@ -157,8 +165,11 @@ impl ProcmanService {
         let settings = read_app_settings_json();
         let frame_active = settings_bool(&settings, "FrameModeActive", false);
         let frame_mem = settings_bool(&settings, "FrameAutomaticMemoryEnabled", false);
+        let emergency = current_emergency_decision();
         let note = if !st.bg_load_error.is_empty() {
             st.bg_load_error.clone()
+        } else if emergency.manual_memory_clean_only() {
+            "紧急策略已临时限制为仅手动内存回收。".to_string()
         } else if !frame_mem {
             "未选择帧格中的“自动内存回收”功能。".to_string()
         } else if !frame_active {
@@ -166,6 +177,7 @@ impl ProcmanService {
         } else {
             String::new()
         };
+        let eff_cooldown = emergency.memory_cooldown(st.bg_config.memory_cooldown_seconds);
         let live = self.worker.status.lock().unwrap();
         json!({
             "config": st.bg_config,
@@ -175,7 +187,7 @@ impl ProcmanService {
             "note": note,
             "feedback": "",
             "effectiveCandidateCpuFloorPercent": 0,
-            "effectiveMemoryCooldownSeconds": st.bg_config.memory_cooldown_seconds
+            "effectiveMemoryCooldownSeconds": eff_cooldown
         })
     }
 }
@@ -252,7 +264,6 @@ struct ProcmanSetArgs {
     priority_boost: Option<bool>,
     io_priority: Option<String>,
     gpu_preference: Option<String>,
-    #[allow(dead_code)]
     confirmed_takeover: Option<bool>,
 }
 
@@ -288,7 +299,7 @@ fn handle_list(ctx: &BackendCommandContext) -> BackendResult {
     let limit = (if args.limit <= 0 { 200 } else { args.limit }).clamp(1, 500) as usize;
     let filter = args.name_filter.as_deref().unwrap_or("").trim().to_ascii_lowercase();
 
-    let st = service().state.lock().unwrap();
+    let cl = service().change_log.lock().unwrap();
     let mut entries = Vec::new();
     let mut skipped = 0i32;
     let mut total = 0i32;
@@ -311,8 +322,7 @@ fn handle_list(ctx: &BackendCommandContext) -> BackendResult {
         }
         total += 1;
         let ws_mb = read_working_set_bytes(pid).map(|b| (b as f64) / (1024.0 * 1024.0));
-        let owned = st
-            .change_log
+        let owned = cl
             .for_process(id.pid, id.start_time_utc_ticks, &id.executable_path)
             .len() as i32;
         entries.push(ProcmanProcessEntry {
@@ -325,7 +335,7 @@ fn handle_list(ctx: &BackendCommandContext) -> BackendResult {
             owned_property_count: owned,
         });
     }
-    drop(st);
+    drop(cl);
 
     if args.sort_order == "name" {
         entries.sort_by(|a, b| {
@@ -412,10 +422,10 @@ fn handle_detail(ctx: &BackendCommandContext) -> BackendResult {
     }
     let protected = is_protected_path(&cur.executable_path);
     let writable = can_open_write(cur.pid);
-    let caps = vec![
+    let mut caps = vec![
         describe_cap(CAP_PRIORITY, protected, writable, read_priority(cur.pid)),
         describe_cap(CAP_AFFINITY, protected, false, read_affinity(cur.pid)),
-        describe_cap(CAP_CPU_SET, protected, writable, read_cpu_set(cur.pid)),
+        describe_cap(CAP_CPU_SET, protected, capabilities::can_open_cpu_set_write(cur.pid), read_cpu_set(cur.pid)),
         describe_cap(
             CAP_MEMORY_PRIORITY,
             protected,
@@ -437,7 +447,7 @@ fn handle_detail(ctx: &BackendCommandContext) -> BackendResult {
         describe_cap(
             CAP_GPU_PREFERENCE,
             protected,
-            writable,
+            !cur.executable_path.is_empty(),
             read_gpu_preference(&cur.executable_path),
         ),
         describe_cap(CAP_ECO_QOS, protected, writable, read_eco_qos(cur.pid)),
@@ -448,9 +458,8 @@ fn handle_detail(ctx: &BackendCommandContext) -> BackendResult {
             read_priority_boost(cur.pid),
         ),
     ];
-    let st = service().state.lock().unwrap();
-    let held: Vec<Value> = st
-        .change_log
+    let cl = service().change_log.lock().unwrap();
+    let held: Vec<Value> = cl
         .for_process(cur.pid, cur.start_time_utc_ticks, &cur.executable_path)
         .into_iter()
         .map(|r| {
@@ -463,6 +472,11 @@ fn handle_detail(ctx: &BackendCommandContext) -> BackendResult {
             })
         })
         .collect();
+    for cap in &mut caps {
+        if let Some(entry) = held.iter().find(|r| r["capability"] == cap["capability"]) {
+            cap["owner"] = entry["owner"].clone();
+        }
+    }
     let name = Path::new(&cur.executable_path)
         .file_stem()
         .and_then(|s| s.to_str())
@@ -492,12 +506,33 @@ fn handle_detail(ctx: &BackendCommandContext) -> BackendResult {
 }
 
 fn apply_recorded_cap(
-    st: &mut EngineState,
+    cl: &mut ChangeLog,
     id: &ProcessIdentityArgs,
     cap: &str,
+    desired_val: &str,
+    confirmed_takeover: bool,
     orig: CapResult,
     apply_fn: impl FnOnce() -> CapResult,
 ) -> ProcmanCapOutcome {
+    let existing = cl.find(id.pid, id.start_time_utc_ticks, &id.executable_path, cap);
+    let active_owner: Option<&str> = match existing.as_ref() {
+        Some(ex) if !matches!(ex.owner.as_str(), "system" | "manual" | "responsiveness") => {
+            Some(ex.owner.as_str())
+        }
+        _ if service().worker.owns_frame_property(id, cap) => Some("game-mode"),
+        _ => None,
+    };
+    if let Some(owner) = active_owner {
+        if !confirmed_takeover {
+            return ProcmanCapOutcome {
+                capability: cap.to_string(),
+                status: "rejected".to_string(),
+                message: format!("该属性由 {owner} 控制，需要明确确认接管。"),
+                actual_value: String::new(),
+                requires_review: false,
+            };
+        }
+    }
     if !orig.ok {
         return ProcmanCapOutcome {
             capability: cap.to_string(),
@@ -508,28 +543,49 @@ fn apply_recorded_cap(
         };
     }
     let original_val = orig.value.unwrap_or_default();
-    let existing = st
-        .change_log
-        .find(id.pid, id.start_time_utc_ticks, &id.executable_path, cap);
-    let earliest_original = existing
-        .as_ref()
-        .map(|r| r.original_value.clone())
-        .unwrap_or_else(|| original_val.clone());
+    let (earliest_original, parent) = match existing.as_ref() {
+        Some(ex) if ex.owner == "manual" => (ex.original_value.clone(), ex.parent.clone()),
+        Some(ex) => (original_val.clone(), Some(Box::new(ex.clone()))),
+        None => (original_val.clone(), None),
+    };
+
+    // Write-ahead ChangeLog BEFORE mutating so crash/interruption never loses original backup.
+    let pre_rec = ChangeRecord {
+        pid: id.pid,
+        start_time_utc_ticks: id.start_time_utc_ticks,
+        executable_path: id.executable_path.clone(),
+        capability: cap.to_string(),
+        original_value: earliest_original,
+        applied_value: desired_val.to_string(),
+        owner: "manual".to_string(),
+        applied_utc: utc_now_iso(),
+        parent,
+    };
+    if let Err(e) = cl.replace(pre_rec.clone()) {
+        return ProcmanCapOutcome {
+            capability: cap.to_string(),
+            status: "failed".to_string(),
+            message: format!("修改记录落盘失败，已放弃写入：{e}"),
+            actual_value: String::new(),
+            requires_review: false,
+        };
+    }
+
     let applied = apply_fn();
     if applied.ok {
-        let actual = applied.value.unwrap_or_default();
-        let rec = ChangeRecord {
-            pid: id.pid,
-            start_time_utc_ticks: id.start_time_utc_ticks,
-            executable_path: id.executable_path.clone(),
-            capability: cap.to_string(),
-            original_value: earliest_original,
-            applied_value: actual.clone(),
-            owner: "manual".to_string(),
-            applied_utc: utc_now_iso(),
-            parent: None,
-        };
-        let _ = st.change_log.replace(rec);
+        let actual = applied.value.unwrap_or_else(|| desired_val.to_string());
+        let mut final_rec = pre_rec;
+        final_rec.applied_value = actual.clone();
+        final_rec.applied_utc = utc_now_iso();
+        if let Err(e) = cl.replace(final_rec) {
+            return ProcmanCapOutcome {
+                capability: cap.to_string(),
+                status: "failed".to_string(),
+                message: format!("属性已写入但更新恢复记录失败：{e}，已保留写前记录供核对。"),
+                actual_value: actual,
+                requires_review: true,
+            };
+        }
         ProcmanCapOutcome {
             capability: cap.to_string(),
             status: "applied".to_string(),
@@ -538,12 +594,49 @@ fn apply_recorded_cap(
             requires_review: false,
         }
     } else {
-        ProcmanCapOutcome {
+        // Attempt rollback to the immediate pre-write value; only clear ChangeLog if rollback is confirmed.
+        let rollback_rec = ChangeRecord {
+            pid: id.pid,
+            start_time_utc_ticks: id.start_time_utc_ticks,
+            executable_path: id.executable_path.clone(),
             capability: cap.to_string(),
-            status: "failed".to_string(),
-            message: applied.error,
-            actual_value: String::new(),
-            requires_review: false,
+            original_value: original_val,
+            applied_value: String::new(),
+            owner: "manual".to_string(),
+            applied_utc: utc_now_iso(),
+            parent: None,
+        };
+        let rolled_back = restore_record(&rollback_rec);
+        if rolled_back.ok {
+            let saved = match existing {
+                Some(prev) => cl.replace(prev),
+                None => cl.remove_key(&pre_rec.key()).map(|_| ()),
+            };
+            if let Err(e) = saved {
+                return ProcmanCapOutcome {
+                    capability: cap.to_string(), status: "failed".into(),
+                    message: format!("原值已恢复，但无法提交日志：{e}"),
+                    actual_value: String::new(), requires_review: true,
+                };
+            }
+            ProcmanCapOutcome {
+                capability: cap.to_string(),
+                status: "failed".to_string(),
+                message: format!("{} 原值已恢复。", applied.error),
+                actual_value: String::new(),
+                requires_review: false,
+            }
+        } else {
+            ProcmanCapOutcome {
+                capability: cap.to_string(),
+                status: "failed".to_string(),
+                message: format!(
+                    "{} 已保留修改记录供核对（如需还原请用「还原」）。",
+                    applied.error
+                ),
+                actual_value: String::new(),
+                requires_review: true,
+            }
         }
     }
 }
@@ -568,18 +661,22 @@ fn handle_set(ctx: &BackendCommandContext) -> BackendResult {
         return BackendResult::failed(&ctx.command, reason);
     }
     service().session_modified.store(true, Ordering::Release);
-    let mut st = service().state.lock().unwrap();
+    let mut cl = service().change_log.lock().unwrap();
     let mut outcomes = Vec::new();
     let id = &args.identity;
+    let takeover = args.confirmed_takeover == Some(true);
 
     if let Some(ref p) = args.cpu_priority {
         if let Some(raw) = parse_priority_class(p) {
+            let desired = priority_class_name(raw);
             outcomes.push(apply_recorded_cap(
-                &mut st,
+                &mut cl,
                 id,
                 CAP_PRIORITY,
+                desired,
+                takeover,
                 read_priority(id.pid),
-                || set_priority(id.pid, raw),
+                || set_priority_pinned(id, raw),
             ));
         } else {
             let msg = if p.trim().eq_ignore_ascii_case("RealTime") {
@@ -599,51 +696,64 @@ fn handle_set(ctx: &BackendCommandContext) -> BackendResult {
     if let Some(ref aff) = args.affinity_masks {
         // Hard core-pinning is retired: redirect transparently to soft CPU Sets.
         if args.cpu_set_masks.is_none() {
+            let desired = format_masks_desc(aff);
             outcomes.push(apply_recorded_cap(
-                &mut st,
+                &mut cl,
                 id,
                 CAP_CPU_SET,
+                &desired,
+                takeover,
                 read_cpu_set(id.pid),
-                || set_cpu_set(id.pid, aff),
+                || set_cpu_set_pinned(id, aff),
             ));
         }
     }
     if let Some(ref cs) = args.cpu_set_masks {
+        let desired = format_masks_desc(cs);
         outcomes.push(apply_recorded_cap(
-            &mut st,
+            &mut cl,
             id,
             CAP_CPU_SET,
+            &desired,
+            takeover,
             read_cpu_set(id.pid),
-            || set_cpu_set(id.pid, cs),
+            || set_cpu_set_pinned(id, cs),
         ));
     }
     if let Some(eco) = args.eco_qos_enabled {
         let target = if eco { "eco:1:1" } else { "eco:1:0" };
         outcomes.push(apply_recorded_cap(
-            &mut st,
+            &mut cl,
             id,
             CAP_ECO_QOS,
+            target,
+            takeover,
             read_eco_qos(id.pid),
-            || write_eco_qos_raw(id.pid, target),
+            || write_eco_qos_raw_pinned(id, target),
         ));
     }
     if let Some(boost) = args.priority_boost {
+        let desired = if boost { "True" } else { "False" };
         outcomes.push(apply_recorded_cap(
-            &mut st,
+            &mut cl,
             id,
             CAP_PRIORITY_BOOST,
+            desired,
+            takeover,
             read_priority_boost(id.pid),
-            || set_priority_boost(id.pid, boost),
+            || set_priority_boost_pinned(id, boost),
         ));
     }
     if let Some(ref io) = args.io_priority {
         if let Some(val) = parse_io_priority(io) {
             outcomes.push(apply_recorded_cap(
-                &mut st,
+                &mut cl,
                 id,
                 CAP_IO_PRIORITY,
+                io,
+                takeover,
                 read_io_priority(id.pid),
-                || set_io_priority(id.pid, val),
+                || set_io_priority_pinned(id, val),
             ));
         } else {
             outcomes.push(ProcmanCapOutcome {
@@ -658,10 +768,12 @@ fn handle_set(ctx: &BackendCommandContext) -> BackendResult {
     if let Some(ref gp) = args.gpu_preference {
         if let Some(val) = parse_gpu_preference_name(gp) {
             outcomes.push(apply_recorded_cap(
-                &mut st,
+                &mut cl,
                 id,
                 CAP_GPU_PREFERENCE,
-                read_gpu_preference(&id.executable_path),
+                gp,
+                takeover,
+                capabilities::read_gpu_preference_backup(&id.executable_path),
                 || set_gpu_preference(&id.executable_path, val),
             ));
         } else {
@@ -675,23 +787,30 @@ fn handle_set(ctx: &BackendCommandContext) -> BackendResult {
         }
     }
     if let Some(mp) = args.memory_priority {
+        let desired = mp.to_string();
         outcomes.push(apply_recorded_cap(
-            &mut st,
+            &mut cl,
             id,
             CAP_MEMORY_PRIORITY,
+            &desired,
+            takeover,
             read_memory_priority(id.pid),
-            || set_memory_priority(id.pid, mp),
+            || set_memory_priority_pinned(id, mp),
         ));
     }
     if let Some(gp) = args.gpu_priority {
+        let desired = gp.to_string();
         outcomes.push(apply_recorded_cap(
-            &mut st,
+            &mut cl,
             id,
             CAP_GPU_PRIORITY,
+            &desired,
+            takeover,
             read_gpu_priority(id.pid),
-            || set_gpu_priority(id.pid, gp),
+            || set_gpu_priority_pinned(id, gp),
         ));
     }
+    drop(cl);
     if outcomes.is_empty() {
         return BackendResult::failed(&ctx.command, "没有可执行的属性修改。");
     }
@@ -700,7 +819,8 @@ fn handle_set(ctx: &BackendCommandContext) -> BackendResult {
     let failed = outcomes.iter().filter(|o| o.status == "failed").count();
     let req_review = outcomes.iter().any(|o| o.requires_review);
     let msg = format!("修改完成：生效 {applied}，拒绝 {rejected}，失败 {failed}。");
-    st.last_action = format!("已处理 PID {} 的 {} 项属性修改请求。", id.pid, outcomes.len());
+    service().state.lock().unwrap().last_action =
+        format!("已处理 PID {} 的 {} 项属性修改请求。", id.pid, outcomes.len());
     let data = json!({
         "identityOk": true,
         "identityError": "",
@@ -718,45 +838,65 @@ fn handle_set(ctx: &BackendCommandContext) -> BackendResult {
                 message: o.message.clone(),
             })
             .collect();
-        BackendResult::partial(&ctx.command, msg, items, Some(data), req_review, false)
+        BackendResult::partial(&ctx.command, msg, items, Some(data), false, req_review)
     }
 }
 
+fn format_masks_desc(masks: &[ProcmanGroupMask]) -> String {
+    if masks.is_empty() {
+        return "(系统默认)".to_string();
+    }
+    masks
+        .iter()
+        .map(|m| format!("g{}:0x{:X}", m.group, m.mask))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+fn restore_original(rec: &ChangeRecord) -> CapResult {
+    let mut root = rec;
+    while let Some(parent) = &root.parent {
+        if !parent.key().eq_ignore_ascii_case(&rec.key()) {
+            return CapResult::err("父记录身份不一致，保留记录待核对。");
+        }
+        root = parent;
+    }
+    restore_record(root)
+}
+
 fn restore_record(rec: &ChangeRecord) -> CapResult {
+    let id = ProcessIdentityArgs { pid: rec.pid, start_time_utc_ticks: rec.start_time_utc_ticks, executable_path: rec.executable_path.clone() };
     match rec.capability.as_str() {
         CAP_PRIORITY => match parse_priority_class_for_restore(&rec.original_value) {
-            Some(c) => set_priority(rec.pid, c),
+            Some(c) => set_priority_for_restore_pinned(&id, c),
             None => CapResult::err("原 CPU 优先级格式无效。"),
         },
         CAP_AFFINITY => match parse_group_masks_str(&rec.original_value) {
-            Some(m) if !m.is_empty() => set_affinity(rec.pid, &m),
-            _ => clear_affinity(rec.pid),
+            Some(m) if !m.is_empty() => set_affinity_pinned(&id, &m),
+            _ => clear_affinity_pinned(&id),
         },
         CAP_CPU_SET => match parse_group_masks_str(&rec.original_value) {
-            Some(m) => set_cpu_set(rec.pid, &m),
+            Some(m) => set_cpu_set_pinned(&id, &m),
             None => CapResult::err("原 CPU 集合格式无效。"),
         },
-        CAP_ECO_QOS => write_eco_qos_raw(rec.pid, &rec.original_value),
+        CAP_ECO_QOS => write_eco_qos_raw_pinned(&id, &rec.original_value),
         CAP_PRIORITY_BOOST => {
             let b = rec.original_value.eq_ignore_ascii_case("true");
-            set_priority_boost(rec.pid, b)
+            set_priority_boost_pinned(&id, b)
         }
         CAP_IO_PRIORITY => match parse_io_priority(&rec.original_value) {
-            Some(v) => set_io_priority(rec.pid, v),
+            Some(v) => set_io_priority_pinned(&id, v),
             None => CapResult::err("原 I/O 优先级格式无效。"),
         },
         CAP_MEMORY_PRIORITY => match rec.original_value.parse::<i32>() {
-            Ok(v) => set_memory_priority(rec.pid, v),
+            Ok(v) => set_memory_priority_pinned(&id, v),
             Err(_) => CapResult::err("原内存优先级格式无效。"),
         },
         CAP_GPU_PRIORITY => match rec.original_value.parse::<i32>() {
-            Ok(v) => set_gpu_priority(rec.pid, v),
+            Ok(v) => set_gpu_priority_pinned(&id, v),
             Err(_) => CapResult::err("原 GPU 优先级格式无效。"),
         },
-        CAP_GPU_PREFERENCE => match parse_gpu_preference_name(&rec.original_value) {
-            Some(v) => set_gpu_preference(&rec.executable_path, v),
-            None => CapResult::err("原 GPU 首选项格式无效。"),
-        },
+        CAP_GPU_PREFERENCE => capabilities::restore_gpu_preference(&rec.executable_path, &rec.original_value),
         _ => CapResult::err("未知能力类型。"),
     }
 }
@@ -766,12 +906,9 @@ fn handle_reset_or_release(ctx: &BackendCommandContext, what: &str) -> BackendRe
         Ok(a) => a,
         Err(e) => return BackendResult::failed(&ctx.command, format!("参数解析失败：{e}")),
     };
-    if !verify_identity(&args.identity) {
-        return BackendResult::failed(&ctx.command, "进程身份复核失败，无法还原。");
-    }
-    let mut st = service().state.lock().unwrap();
-    let targets: Vec<ChangeRecord> = st
-        .change_log
+    let identity_alive = verify_identity(&args.identity);
+    let mut cl = service().change_log.lock().unwrap();
+    let all_targets: Vec<ChangeRecord> = cl
         .for_process(
             args.identity.pid,
             args.identity.start_time_utc_ticks,
@@ -783,6 +920,21 @@ fn handle_reset_or_release(ctx: &BackendCommandContext, what: &str) -> BackendRe
             _ => true,
         })
         .collect();
+    if !identity_alive {
+        // Persistent HKCU registry GPU preference entries MUST still be restored even after the process exits.
+        let has_gpu_pref = all_targets.iter().any(|r| r.capability == CAP_GPU_PREFERENCE);
+        if !has_gpu_pref {
+            return BackendResult::failed(&ctx.command, "进程身份复核失败，无法还原。");
+        }
+    }
+    let targets: Vec<ChangeRecord> = if identity_alive {
+        all_targets
+    } else {
+        all_targets
+            .into_iter()
+            .filter(|r| r.capability == CAP_GPU_PREFERENCE)
+            .collect()
+    };
     if targets.is_empty() {
         return BackendResult::ok(
             &ctx.command,
@@ -793,9 +945,18 @@ fn handle_reset_or_release(ctx: &BackendCommandContext, what: &str) -> BackendRe
     }
     let mut outcomes = Vec::new();
     for rec in targets {
-        let r = restore_record(&rec);
+        let release = what == "释放接管";
+        let mut r = if release { restore_record(&rec) } else { restore_original(&rec) };
         if r.ok {
-            let _ = st.change_log.remove_key(&rec.key());
+            let saved = match (release, rec.parent.as_deref()) {
+                (true, Some(parent)) => cl.replace(parent.clone()),
+                _ => cl.remove_key(&rec.key()).map(|_| ()),
+            };
+            if let Err(e) = saved {
+                r = CapResult::err(format!("已恢复但日志提交失败：{e}"));
+            }
+        }
+        if r.ok {
             outcomes.push(ProcmanCapOutcome {
                 capability: rec.capability,
                 status: "restored".to_string(),
@@ -834,15 +995,71 @@ fn handle_reset_or_release(ctx: &BackendCommandContext, what: &str) -> BackendRe
                 message: o.message.clone(),
             })
             .collect();
-        BackendResult::partial(&ctx.command, msg, items, Some(data), req_review, false)
+        BackendResult::partial(&ctx.command, msg, items, Some(data), false, req_review)
+    }
+}
+
+fn restore_rule_changes(executable_path: &str, capability: &str) -> Result<usize, String> {
+    let mut cl = service().change_log.lock().unwrap();
+    let matches_cap = |rec_cap: &str| -> bool {
+        rec_cap == capability
+            || (capability == CAP_AFFINITY && rec_cap == CAP_CPU_SET)
+            || (capability == CAP_CPU_SET && rec_cap == CAP_AFFINITY)
+    };
+    let records: Vec<ChangeRecord> = cl
+        .records()
+        .iter()
+        .filter(|r| r.executable_path.eq_ignore_ascii_case(executable_path) && matches_cap(&r.capability))
+        .cloned()
+        .collect();
+    let mut restored = 0usize;
+    let mut failures = Vec::new();
+    for rec in records {
+        if rec.owner != "rule" && !rec.owner.starts_with("rule:") {
+            // If a manual takeover wraps a rule record, unlink the rule layer while keeping the earliest original value.
+            if let Some(ref parent) = rec.parent {
+                if parent.owner == "rule" || parent.owner.starts_with("rule:") {
+                    let mut promoted = rec.clone();
+                    promoted.original_value = parent.original_value.clone();
+                    promoted.parent = parent.parent.clone();
+                    cl.replace(promoted)?;
+                }
+            }
+            continue;
+        }
+        let id = ProcessIdentityArgs {
+            pid: rec.pid,
+            start_time_utc_ticks: rec.start_time_utc_ticks,
+            executable_path: rec.executable_path.clone(),
+        };
+        if rec.capability != CAP_GPU_PREFERENCE && matches!(capabilities::check_identity(&id), capabilities::ProcessIdentityCheck::ExitedOrReused) {
+            cl.remove_key(&rec.key())?;
+            continue;
+        }
+        let r = restore_record(&rec);
+        if r.ok {
+            cl.remove_key(&rec.key())?;
+            restored += 1;
+        } else {
+            failures.push(format!("PID {} {}：{}", rec.pid, rec.capability, r.error));
+        }
+    }
+    if failures.is_empty() {
+        Ok(restored)
+    } else {
+        Err(failures.join("；"))
     }
 }
 
 fn restore_all_generic() -> OperationResult {
-    let mut st = service().state.lock().unwrap();
-    st.rules_engine_running = false;
-    st.automatic_memory_active = false;
-    let records = st.change_log.records().to_vec();
+    {
+        let mut st = service().state.lock().unwrap();
+        st.rules_engine_running = false;
+        st.automatic_memory_active = false;
+    }
+    let mut cl = service().change_log.lock().unwrap();
+    if let Some(e) = cl.load_error() { return OperationResult::fail(e.to_string()); }
+    let records = cl.records().to_vec();
     let mut failed = 0usize;
     for rec in records {
         let id = ProcessIdentityArgs {
@@ -850,13 +1067,14 @@ fn restore_all_generic() -> OperationResult {
             start_time_utc_ticks: rec.start_time_utc_ticks,
             executable_path: rec.executable_path.clone(),
         };
-        if !verify_identity(&id) {
-            let _ = st.change_log.remove_key(&rec.key());
+        // Persistent HKCU registry GPU preference entries MUST be restored even if the process already exited!
+        if rec.capability != CAP_GPU_PREFERENCE && matches!(capabilities::check_identity(&id), capabilities::ProcessIdentityCheck::ExitedOrReused) {
+            if cl.remove_key(&rec.key()).is_err() { failed += 1; }
             continue;
         }
-        let r = restore_record(&rec);
+        let r = restore_original(&rec);
         if r.ok {
-            let _ = st.change_log.remove_key(&rec.key());
+            if cl.remove_key(&rec.key()).is_err() { failed += 1; }
         } else {
             failed += 1;
         }
@@ -869,8 +1087,10 @@ fn restore_all_generic() -> OperationResult {
 }
 
 fn build_reconcile_payload() -> (Value, String) {
-    let st = service().state.lock().unwrap();
-    let records = st.change_log.records().to_vec();
+    let (records, load_error) = {
+        let log = service().change_log.lock().unwrap();
+        (log.records().to_vec(), log.load_error().map(str::to_owned))
+    };
     let mut entries = Vec::new();
     let mut items = Vec::new();
     for rec in &records {
@@ -879,8 +1099,8 @@ fn build_reconcile_payload() -> (Value, String) {
             start_time_utc_ticks: rec.start_time_utc_ticks,
             executable_path: rec.executable_path.clone(),
         };
-        let (status, msg) = if verify_identity(&id) {
-            ("held", "进程仍在运行，持有记录待还原或保持。")
+        let (status, msg) = if rec.capability == CAP_GPU_PREFERENCE || verify_identity(&id) {
+            ("held", "进程仍在运行或注册表项仍由本工具持有，待还原或保持。")
         } else {
             ("missing", "进程已退出或 PID 已复用。")
         };
@@ -899,16 +1119,23 @@ fn build_reconcile_payload() -> (Value, String) {
             "detail": msg
         }));
     }
+    let fp = service().worker.frame_priority_json();
+    let fp_msg = fp
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("尚未核对三角洲进程优先级");
+    let fp_baks = fp.get("backupCount").and_then(Value::as_u64).unwrap_or(0) as usize;
     items.push(json!({
         "id": "frame-priority",
         "kind": "procman",
-        "state": "尚未核对三角洲进程优先级",
-        "hasBackup": false,
+        "state": fp_msg,
+        "hasBackup": fp_baks > 0,
         "detail": ""
     }));
+    let live_worker_baks = service().worker.total_live_backups();
     let has_ccd = service().ccd.any_active() || service().ccd.has_restore_pending();
-    let affected = records.len() + usize::from(has_ccd);
-    let summary = if affected == 0 {
+    let affected = records.len() + live_worker_baks + usize::from(has_ccd);
+    let summary = if let Some(e) = &load_error { e.clone() } else if affected == 0 {
         "进程管理状态已核对：无待恢复记录。".to_string()
     } else {
         format!("进程管理状态核对完成：当前有 {affected} 项记录待还原。")
@@ -917,7 +1144,7 @@ fn build_reconcile_payload() -> (Value, String) {
         "entries": entries,
         "summary": summary,
         "module": "procman",
-        "complete": true,
+        "complete": load_error.is_none(),
         "items": items,
         "recoveryScopes": [{
             "id": "all",
@@ -932,21 +1159,7 @@ fn build_reconcile_payload() -> (Value, String) {
 }
 
 fn wrap_op(cmd: &str, op: OperationResult) -> BackendResult {
-    if op.success {
-        let msg = if op.message.is_empty() {
-            "操作已完成。".to_string()
-        } else {
-            op.message.clone()
-        };
-        BackendResult::ok(cmd, msg, Some(serde_json::to_value(&op).unwrap_or_default()), false)
-    } else {
-        let msg = if op.message.is_empty() {
-            "操作失败。".to_string()
-        } else {
-            op.message
-        };
-        BackendResult::failed(cmd, msg)
-    }
+    op.into_backend_result(cmd)
 }
 
 fn dispatch(ctx: &BackendCommandContext) -> BackendResult {
@@ -962,6 +1175,7 @@ fn dispatch(ctx: &BackendCommandContext) -> BackendResult {
             )
         }
         "procman.activate" => {
+            service().session_modified.store(true, Ordering::Release);
             {
                 let mut st = service().state.lock().unwrap();
                 st.rules_engine_running = true;
@@ -1015,11 +1229,11 @@ fn dispatch(ctx: &BackendCommandContext) -> BackendResult {
         "procman.process.release" => handle_reset_or_release(ctx, "释放接管"),
         "procman.restore-all" => {
             ctx.report_progress("正在还原通用进程控制…", Some(10), "procman.restore-all");
-            service().worker.stop_and_restore();
+            let worker_ok = service().worker.stop_and_restore();
             let _ = service().clock.release();
-            let ccd_res = service().ccd.revert_all();
+            let ccd_res = service().ccd.revert_all(&service().change_log);
             let gen_res = restore_all_generic();
-            if ccd_res.success && gen_res.success {
+            if worker_ok && ccd_res.success && gen_res.success {
                 service().session_modified.store(false, Ordering::Release);
                 wrap_op(
                     cmd,
@@ -1027,6 +1241,9 @@ fn dispatch(ctx: &BackendCommandContext) -> BackendResult {
                 )
             } else {
                 let mut errs = Vec::new();
+                if !worker_ok {
+                    errs.push("帧格游戏优先级或定时器忽略仍有未恢复的进程备份".to_string());
+                }
                 if !ccd_res.success {
                     errs.push(ccd_res.message);
                 }
@@ -1040,18 +1257,19 @@ fn dispatch(ctx: &BackendCommandContext) -> BackendResult {
             let scope = ctx.arg_str("scope");
             let scope_label = if scope.is_empty() { "all" } else { scope };
             ctx.report_progress("正在按记录还原通用进程控制…", Some(10), "procman.recover");
-            service().worker.stop_and_restore();
+            let worker_ok = service().worker.stop_and_restore();
             let _ = service().clock.release();
-            let ccd_res = service().ccd.revert_all();
+            let ccd_res = service().ccd.revert_all(&service().change_log);
             let gen_res = restore_all_generic();
-            let ok = ccd_res.success && gen_res.success;
+            let ok = worker_ok && ccd_res.success && gen_res.success;
             let msg = if ok {
                 gen_res.message
             } else {
                 format!("{}；{}", ccd_res.message, gen_res.message)
             };
             let (snap, _) = build_reconcile_payload();
-            let remaining = service().state.lock().unwrap().change_log.records().len();
+            let remaining = service().change_log.lock().unwrap().records().len()
+                + service().worker.total_live_backups();
             let verified = ok && remaining == 0 && !service().ccd.any_active();
             let data = json!({
                 "scope": scope_label,
@@ -1084,18 +1302,51 @@ fn dispatch(ctx: &BackendCommandContext) -> BackendResult {
                 Ok(r) => r,
                 Err(e) => return BackendResult::failed(cmd, format!("规则参数无效：{e}")),
             };
-            let st = service().state.lock().unwrap();
-            match st.rule_store.save(rule) {
-                Ok(()) => wrap_op(cmd, OperationResult::ok("进程规则已保存。")),
-                Err(e) => BackendResult::failed(cmd, e),
+            let exe = rule.executable_path.trim().to_string();
+            let cap = rule.capability.trim().to_string();
+            let enabled = rule.enabled;
+            {
+                let mut st = service().state.lock().unwrap();
+                if let Err(e) = st.rule_store.save(rule) {
+                    return BackendResult::failed(cmd, e);
+                }
+                if enabled {
+                    st.rules_engine_running = true;
+                }
+            }
+            if enabled {
+                service().session_modified.store(true, Ordering::Release);
+                service().ensure_worker_started();
+                wrap_op(cmd, OperationResult::ok("进程规则已保存，规则引擎已启动。"))
+            } else {
+                match restore_rule_changes(&exe, &cap) {
+                    Ok(n) => wrap_op(
+                        cmd,
+                        OperationResult::ok(if n > 0 {
+                            format!("进程规则已停用，已还原 {n} 项已应用的进程修改。")
+                        } else {
+                            "进程规则已停用。".to_string()
+                        }),
+                    ),
+                    Err(e) => BackendResult::failed(
+                        cmd,
+                        format!("进程规则已停用，但还原已应用的修改未完成：{e}"),
+                    ),
+                }
             }
         }
         "procman.rules.delete" => {
             let exe = ctx.arg_str("executablePath");
             let cap = ctx.arg_str("capability");
+            if let Err(e) = restore_rule_changes(exe, cap) {
+                return BackendResult::failed(
+                    cmd,
+                    format!("规则恢复未完成，定义与证据保留：{e}"),
+                );
+            }
             let st = service().state.lock().unwrap();
             match st.rule_store.delete(exe, cap) {
-                Ok(true) => wrap_op(cmd, OperationResult::ok("进程规则已删除。")),
+                Ok(true) => wrap_op(cmd, OperationResult::ok("进程规则已删除，其应用的修改已还原。")),
                 Ok(false) => wrap_op(cmd, OperationResult::ok("未找到匹配的进程规则。")),
                 Err(e) => BackendResult::failed(cmd, e),
             }
@@ -1145,31 +1396,77 @@ fn dispatch(ctx: &BackendCommandContext) -> BackendResult {
             let settings = read_app_settings_json();
             let active = settings_bool(&settings, "FrameModeActive", false);
             let mem = active && settings_bool(&settings, "FrameAutomaticMemoryEnabled", false);
+            let pendulum_on = active && settings_bool(&settings, "FramePendulumEnabled", true);
+            let has_timer_list = ["TimerIgnoreExtraProcesses", "TimerIgnoreDetectedPaths"]
+                .iter()
+                .any(|k| {
+                    settings
+                        .get(*k)
+                        .and_then(Value::as_array)
+                        .is_some_and(|arr| {
+                            arr.iter()
+                                .filter_map(Value::as_str)
+                                .any(|s| !s.trim().is_empty())
+                        })
+                });
+            let (keep_worker, frame_ok, clock_note);
             {
                 let mut st = service().state.lock().unwrap();
                 st.automatic_memory_active = mem;
                 st.bg_config.automatic_memory_enabled = mem;
+                let has_enabled_rules = st
+                    .rule_store
+                    .load()
+                    .map(|r| r.iter().any(|x| x.enabled))
+                    .unwrap_or(false);
+                keep_worker = active || mem || st.rules_engine_running
+                    || has_enabled_rules
+                    || has_timer_list
+                    || service().ccd.any_active();
             }
             if active {
+                service().session_modified.store(true, Ordering::Release);
                 service().ensure_worker_started();
+                frame_ok = true;
+                if pendulum_on {
+                    let clk = service().clock.sync_for_frame(&settings);
+                    clock_note = clk.message;
+                } else {
+                    let _ = service().clock.release();
+                    clock_note = String::new();
+                }
             } else {
-                service().worker.stop_and_restore();
-            }
-            if !active || !settings_bool(&settings, "FramePendulumEnabled", false) {
+                // Only stop/revert Frame-owned state: preserve BackgroundWorker if rules_engine_running
+                // or independent TimerIgnoreExtraProcesses / CCD is active, and NEVER revert independent timer ignore list!
+                frame_ok = service().worker.stop_frame_only(keep_worker);
                 let _ = service().clock.release();
+                clock_note = String::new();
             }
-            let msg = if active {
+            if !frame_ok {
+                return BackendResult::failed(
+                    cmd,
+                    "帧格进程优先级或定时器忽略未能全部还原，已保留原值备份。",
+                );
+            }
+            let base = if active {
                 format!("帧格自动内存回收{}。", if mem { "已启用" } else { "未选择" })
             } else {
                 "自动内存回收已随帧格停用，功能选项和详细参数保留。".to_string()
+            };
+            let msg = if clock_note.is_empty() {
+                base
+            } else {
+                format!("{base}；{clock_note}")
             };
             wrap_op(cmd, OperationResult::ok(msg))
         }
         "procman.memory.preview" => {
             let mut st = service().state.lock().unwrap();
             let rules = st.rule_store.load().unwrap_or_default();
+            let cl = service().change_log.lock().unwrap();
             let (preview, exp) =
-                build_memory_preview(&st.bg_config, &rules, &st.change_log, &st.last_trims);
+                build_memory_preview(&st.bg_config, &rules, &cl, &st.last_trims);
+            drop(cl);
             let msg = preview.message.clone();
             let val = serde_json::to_value(&preview).unwrap_or_default();
             st.last_preview = Some((preview, exp));
@@ -1298,7 +1595,7 @@ fn dispatch(ctx: &BackendCommandContext) -> BackendResult {
             BackendResult::ok(cmd, msg, Some(serde_json::to_value(report).unwrap_or_default()), false)
         }
         "procman.rtss.frame-limiter.status" => {
-            let st = read_rtss_status();
+            let st = read_rtss_status(&service().rtss_bg);
             BackendResult::ok(
                 cmd,
                 "RTSS 三角洲专用锁帧配置只读状态。",
@@ -1321,9 +1618,9 @@ fn dispatch(ctx: &BackendCommandContext) -> BackendResult {
                 Ok(c) => c,
                 Err(e) => return BackendResult::failed(cmd, format!("参数解析失败：{e}")),
             };
-            apply_rtss_change(&change, cmd)
+            apply_rtss_change(&change, cmd, &service().rtss_bg)
         }
-        "procman.rtss.frame-limiter.maintain" => maintain_rtss(cmd),
+        "procman.rtss.frame-limiter.maintain" => maintain_rtss(cmd, &service().rtss_bg),
         "procman.rtss.installer.download" => download_rtss_installer(ctx),
         "procman.rtss.installer.install" => install_rtss_silent(ctx),
         "procman.ccd.apply" | "procman.single-ccd.apply" => {
@@ -1335,7 +1632,10 @@ fn dispatch(ctx: &BackendCommandContext) -> BackendResult {
                 .get("active")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let res = service().ccd.sync_frame(active);
+            if active {
+                service().ensure_worker_started();
+            }
+            let res = service().ccd.sync_frame(active, &service().change_log);
             if service().ccd.has_restore_pending() {
                 BackendResult::partial(
                     cmd,
@@ -1349,14 +1649,13 @@ fn dispatch(ctx: &BackendCommandContext) -> BackendResult {
                 wrap_op(cmd, res)
             }
         }
-        "procman.ccd.revert" => wrap_op(cmd, service().ccd.revert_dual()),
-        "procman.single-ccd.revert" => wrap_op(cmd, service().ccd.revert_single()),
+        "procman.ccd.revert" => wrap_op(cmd, service().ccd.revert_dual(&service().change_log)),
+        "procman.single-ccd.revert" => wrap_op(cmd, service().ccd.revert_single(&service().change_log)),
         "procman.clock.apply" => {
-            let res = ctx
-                .args
-                .get("resolution100ns")
-                .and_then(Value::as_u64)
-                .map(|v| v as u32);
+            let res = match clock::parse_resolution_100ns(&ctx.args) {
+                Ok(v) => v,
+                Err(e) => return BackendResult::failed(cmd, e),
+            };
             wrap_op(cmd, service().clock.apply(res))
         }
         "procman.clock.release" => wrap_op(cmd, service().clock.release()),
@@ -1380,7 +1679,10 @@ fn dispatch(ctx: &BackendCommandContext) -> BackendResult {
             wrap_op(cmd, service().clock.scan(ctx, quick, cmd))
         }
         "procman.clock.requests.v1" => {
-            let survey = OptimalClockManager::read_timer_requests();
+            let survey = match OptimalClockManager::read_timer_requests() {
+                Ok(v) => v,
+                Err(e) => return BackendResult::failed(cmd, e),
+            };
             BackendResult::ok(cmd, "定时器请求检测完成。", Some(survey), false)
         }
         "procman.clock.value" => wrap_op(cmd, service().clock.clock_value(&ctx.args)),
@@ -1390,9 +1692,9 @@ fn dispatch(ctx: &BackendCommandContext) -> BackendResult {
 
 fn on_stopping() -> OperationResult {
     service().rtss_bg.stop();
-    service().worker.stop_and_restore();
+    let worker_ok = service().worker.stop_and_restore();
     let _ = service().clock.release();
-    let ccd = service().ccd.revert_all();
+    let ccd = service().ccd.revert_all(&service().change_log);
     let generic = if service().session_modified.load(Ordering::Acquire)
         || service().state.lock().unwrap().rules_engine_running
     {
@@ -1400,10 +1702,13 @@ fn on_stopping() -> OperationResult {
     } else {
         OperationResult::ok("只读会话已停止；遗留日志保持不变。")
     };
-    if ccd.success && generic.success {
+    if worker_ok && ccd.success && generic.success {
         generic
     } else {
         let mut errs = Vec::new();
+        if !worker_ok {
+            errs.push("帧格游戏优先级或定时器忽略仍有未恢复的进程备份".to_string());
+        }
         if !ccd.success {
             errs.push(ccd.message);
         }

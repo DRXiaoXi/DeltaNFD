@@ -40,9 +40,11 @@ internal static class NvVendorRuntime
                 !string.Equals(version.OriginalFilename, expectedName, StringComparison.OrdinalIgnoreCase)) throw new IOException("系统文件的 NVIDIA 厂商或原始文件名不符。");
             var file = new TrustFile { Size = (uint)Marshal.SizeOf<TrustFile>(), Path = path, Handle = pin.SafeFileHandle.DangerousGetHandle() };
             IntPtr ptr = Marshal.AllocHGlobal(Marshal.SizeOf<TrustFile>());
+            bool structureMarshaled = false;
             try
             {
                 Marshal.StructureToPtr(file, ptr, false);
+                structureMarshaled = true;
                 var data = new TrustData { Size = (uint)Marshal.SizeOf<TrustData>(), Ui = 2, Choice = 1, File = ptr, Flags = 0x1000 /* cache only, no network */ };
                 var action = new Guid("00AAC56B-CD44-11D0-8CC2-00C04FC295EE");
                 if (WinVerifyTrust(new(-1), ref action, ref data) != 0) throw new IOException("Windows 未确认厂商组件的本地有效签名。");
@@ -54,7 +56,11 @@ internal static class NvVendorRuntime
                 if (signer is not ("NVIDIA Corporation" or "NVIDIA Corporation PE Sign v2016" or "Microsoft Windows Hardware Compatibility Publisher"))
                     throw new IOException("厂商组件的签名者不是预期的 NVIDIA/WHQL 发布者。");
             }
-            finally { Marshal.DestroyStructure<TrustFile>(ptr); Marshal.FreeHGlobal(ptr); }
+            finally
+            {
+                if (structureMarshaled) Marshal.DestroyStructure<TrustFile>(ptr);
+                Marshal.FreeHGlobal(ptr);
+            }
             return pin;
         }
         catch { pin.Dispose(); throw; }
@@ -87,28 +93,46 @@ internal static class NvVendorRuntime
 
     private static unsafe bool TryActivatePackagedApp(string appId)
     {
-        var clsid = new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C");
-        var iid = new Guid("2e941141-7f97-4756-ba1d-9decde894a3d");
-        const uint ClsctxLocalServer = 4;
-        const uint ClsctxInprocServer = 1;
-        int hr = CoCreateInstance(in clsid, nint.Zero, ClsctxInprocServer | ClsctxLocalServer, in iid, out nint punk);
-        if (hr < 0 || punk == nint.Zero) return false;
+        const uint CoinitMultithreaded = 0x0;
+        const int RpcEChangedMode = unchecked((int)0x80010106);
+        int initHr = CoInitializeEx(nint.Zero, CoinitMultithreaded);
+        bool shouldUninit = initHr >= 0;
+        if (!shouldUninit && initHr != RpcEChangedMode) return false;
         try
         {
-            var vtable = *(nint**)punk;
-            var activate = (delegate* unmanaged[Stdcall]<nint, char*, char*, uint, uint*, int>)vtable[3];
-            uint pid = 0;
-            fixed (char* pAppId = appId)
+            var clsid = new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C");
+            var iid = new Guid("2e941141-7f97-4756-ba1d-9decde894a3d");
+            const uint ClsctxLocalServer = 4;
+            const uint ClsctxInprocServer = 1;
+            int hr = CoCreateInstance(in clsid, nint.Zero, ClsctxInprocServer | ClsctxLocalServer, in iid, out nint punk);
+            if (hr < 0 || punk == nint.Zero) return false;
+            try
             {
-                return activate(punk, pAppId, null, 0, &pid) >= 0;
+                var vtable = *(nint**)punk;
+                var activate = (delegate* unmanaged[Stdcall]<nint, char*, char*, uint, uint*, int>)vtable[3];
+                uint pid = 0;
+                fixed (char* pAppId = appId)
+                {
+                    return activate(punk, pAppId, null, 0, &pid) >= 0;
+                }
+            }
+            finally
+            {
+                var vtable = *(nint**)punk;
+                ((delegate* unmanaged[Stdcall]<nint, uint>)vtable[2])(punk);
             }
         }
         finally
         {
-            var vtable = *(nint**)punk;
-            ((delegate* unmanaged[Stdcall]<nint, uint>)vtable[2])(punk);
+            if (shouldUninit) CoUninitialize();
         }
     }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32), DllImport("ole32.dll", ExactSpelling = true)]
+    private static extern int CoInitializeEx(nint pvReserved, uint dwCoInit);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32), DllImport("ole32.dll", ExactSpelling = true)]
+    private static extern void CoUninitialize();
 
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32), DllImport("ole32.dll", ExactSpelling = true)]
     private static extern int CoCreateInstance(in Guid rclsid, nint pUnkOuter, uint dwClsContext, in Guid riid, out nint ppv);

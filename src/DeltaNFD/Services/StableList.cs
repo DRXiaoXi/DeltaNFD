@@ -19,10 +19,13 @@ internal static class StableList
             if (!incoming.Add(sourceKey(snapshots[i])))
                 throw new ArgumentException("Duplicate snapshot key.", nameof(snapshots));
         }
-        for (var i = rows.Count - 1; i >= 0; i--)
-            if (!incoming.Contains(rowKey(rows[i]))) rows.RemoveAt(i);
         var existing = new Dictionary<TKey, T>(rows.Count, comparer);
-        for (var i = 0; i < rows.Count; i++) existing[rowKey(rows[i])] = rows[i];
+        for (var i = rows.Count - 1; i >= 0; i--)
+        {
+            var key = rowKey(rows[i]);
+            if (!incoming.Contains(key) || !existing.TryAdd(key, rows[i]))
+                rows.RemoveAt(i);
+        }
         for (var i = 0; i < snapshots.Count; i++)
         {
             var snapshot = snapshots[i];

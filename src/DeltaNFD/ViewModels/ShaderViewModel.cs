@@ -436,6 +436,7 @@ public partial class ShaderViewModel : ObservableObject
         finally
         {
             IsCleaningSystem = false;
+            await LoadManualAsdAsync();
         }
     }
 }

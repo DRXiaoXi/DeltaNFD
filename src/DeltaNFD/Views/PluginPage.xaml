@@ -87,7 +87,7 @@
 
                 <StackPanel x:Name="ImportWorkspace" ui:DeskSectionPicker.Index="1" ui:DeskSectionPicker.Owner="{Binding ElementName=PluginSections}" Spacing="8">
                     <!-- 表单内部仍处理与呈现唯一的操作；仅在离开本机列表时镜像实际结果。 -->
-                    <Grid Visibility="{Binding ElementName=PluginFormHost, Path=Visibility}">
+                    <Grid Visibility="{x:Bind PluginFormHost.Visibility, Mode=OneWay}">
                         <TextBlock x:Name="ImportPluginFeedback" Text="{x:Bind DeclarativeView.StatusTextControl.Text, Mode=OneWay}" Visibility="{x:Bind PluginHeading.ShowSummary(ImportPluginFeedback.Text), Mode=OneWay}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
                     </Grid>
                     <Border x:Name="AddPackagePanel" Style="{StaticResource DeskCardStyle}">
@@ -100,7 +100,7 @@
                 </StackPanel>
 
                 <StackPanel x:Name="HistoryWorkspace" ui:DeskSectionPicker.Index="2" ui:DeskSectionPicker.Owner="{Binding ElementName=PluginSections}" Spacing="8">
-                    <Grid Visibility="{Binding ElementName=PluginFormHost, Path=Visibility}">
+                    <Grid Visibility="{x:Bind PluginFormHost.Visibility, Mode=OneWay}">
                         <TextBlock x:Name="HistoryPluginFeedback" Text="{x:Bind DeclarativeView.StatusTextControl.Text, Mode=OneWay}" Visibility="{x:Bind PluginHeading.ShowSummary(HistoryPluginFeedback.Text), Mode=OneWay}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
                     </Grid>
                     <StackPanel x:Name="LocalHistoryPanel">

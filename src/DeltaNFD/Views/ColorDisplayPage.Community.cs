@@ -112,11 +112,12 @@ public sealed partial class ColorDisplayPage
         bool dirty = kind == "nvidia" ? _nvidiaPanel?.IsDraftDirty == true : NeedsFileConfirmation;
         if (dirty)
         {
+            if (XamlRoot is null) return false;
             var dialog = new ContentDialog { XamlRoot = XamlRoot, RequestedTheme = ActualTheme, Title = "替换当前草稿？",
                 Content = new TextBlock { Text = kind == "nvidia" ? $"「{title}」将替换正在编辑的 NVIDIA 草稿。显示器和已保存文件保持不变。" : $"从工坊打开「{title}」？\n\n{FileChangeWarning}", TextWrapping = TextWrapping.Wrap },
                 PrimaryButtonText = "替换草稿", CloseButtonText = "保留原草稿", DefaultButton = ContentDialogButton.Close };
             _replacement = dialog;
-            try { if (await dialog.ShowAsync().AsTask(token) != ContentDialogResult.Primary) return false; }
+            try { if (await dialog.ShowGatedAsync(token) != ContentDialogResult.Primary) return false; }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { return false; }
             finally { if (ReferenceEquals(_replacement, dialog)) _replacement = null; }
         }

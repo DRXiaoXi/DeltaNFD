@@ -32,6 +32,75 @@ internal static class PageBackendSessionChecks
         try { await action(); } catch (PageBackendUnavailableException) { Check(true, message); return; }
         throw new Exception(message);
     }
+    private static async Task CheckPlayResidencyAsync()
+    {
+        var live = PageBackendSessions.Manager;
+        live.ObserveGames(false, false);
+        var changes = 0;
+        void CountTransition() => changes++;
+        live.ReducedChanged += CountTransition;
+        try
+        {
+            foreach (var route in new[] { "system", "nvsettings", "runtime", "ace", "spoof", "shader" })
+            {
+                var module = route switch
+                {
+                    "runtime" => BackendModules.Runtime, "ace" => BackendModules.Ace,
+                    "nvsettings" or "spoof" => BackendModules.Gpu, _ => BackendModules.System
+                };
+                live.Navigate(route);
+                var page = live.Current!;
+                var process = new Worker(module);
+                using (await page.BeginStartAsync(default)) page.Attach(process);
+                var operation = page.BeginCommand(process);
+                live.ObserveFrame(true);
+                Check(live.Reduced && !page.IsAvailable && process.Stops == 0, route + " 帧格暂停，不打断在途操作");
+                await Rejected(() => { PlayBackendPolicy.Check(module); return Task.CompletedTask; }, route + " 禁止新建维护后端");
+                operation.Dispose();
+                await page.Stopping.WaitAsync(TimeSpan.FromSeconds(3));
+                Check(process.Stops == 1, route + " 收尾一次");
+                live.ObserveGames(true, false);
+                live.ObserveFrame(false);
+                live.ObserveGames(null, null);
+                Check(live.Reduced && !page.IsAvailable, "游戏未确认退出不能放行");
+                live.ObserveGames(false, true);
+                Check(live.Reduced, "自定义游戏独立保留限制");
+                live.ObserveGames(false, false);
+                await page.Stopping.WaitAsync(TimeSpan.FromSeconds(3));
+                Check(!live.Reduced && page.IsAvailable && process.Stops == 1, "恢复入口，不自动启动");
+                PlayBackendPolicy.Check(module);
+            }
+            Check(changes == 12, "只在组合状态改变时通知");
+            live.ObserveGames(false, true);
+            Check(live.Reduced, "自定义游戏单独触发");
+            live.ObserveGames(false, false);
+            live.ObserveGames(true, false);
+            foreach (var module in new[] { BackendModules.CpuFrame, BackendModules.Procman })
+            {
+                PlayBackendPolicy.Check(module);
+                Check(PlayBackendPolicy.Retained(module), "保留自动化后端");
+            }
+            using (PlayBackendPolicy.FinishRestore(BackendModules.Gpu))
+            {
+                PlayBackendPolicy.Check(BackendModules.Gpu);
+                await Rejected(() => { PlayBackendPolicy.Check(BackendModules.System); return Task.CompletedTask; }, "恢复不能放行其他模块");
+            }
+            await Rejected(() => { PlayBackendPolicy.Check(BackendModules.Gpu); return Task.CompletedTask; }, "恢复结束后重新禁止");
+            foreach (var tag in new[] { "deltagc", "nvsettings", "spoof", "shader", "gamemods", "runtime", "ace", "fsr4" })
+                Check(DeltaNFD.PlayerDeskRoutePolicy.PausedDuringPlay(tag, true, false), tag + " 暂停");
+            foreach (var tag in new[] { "frame", "process", "clock", "rtss", "system", "fsr4" })
+                Check(!DeltaNFD.PlayerDeskRoutePolicy.PausedDuringPlay(tag, true, true), tag + " 保留核心、只读或恢复入口");
+        }
+        finally
+        {
+            live.ReducedChanged -= CountTransition;
+            live.Navigate("");
+            live.ObserveFrame(false);
+            live.ObserveGames(false, false);
+            live.ObserveDelta(null);
+        }
+    }
+
     internal static async Task RunAsync()
     {
         _count = 0;
@@ -39,6 +108,7 @@ internal static class PageBackendSessionChecks
         Directory.CreateDirectory(isolated); File.WriteAllText(Path.Combine(isolated, "isolated-test.marker"), id.ToString("D"));
         AppDataPaths.ConfigureIsolatedDataRoot(isolated, id);
         await PageBusyStatusChecks.RunAsync(isolated, id);
+        await CheckPlayResidencyAsync();
         var stream = System.Threading.Channels.Channel.CreateUnbounded<BackendStatus>();
         var stalled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var accepted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);

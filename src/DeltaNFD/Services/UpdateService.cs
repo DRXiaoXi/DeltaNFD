@@ -102,7 +102,7 @@ public sealed partial class UpdateService : IUpdateService
       ],
       "internalManifestUrls": [
         "https://api.github.com/repos/DRXiaoXi/DeltaNFD/releases?per_page=20",
-        "https://deltaxiaoxi.xin/updates/update.json"
+        "https://deltaxiaoxi.xin/updates/internal/update.json"
       ],
       "allowedHosts": [
         "deltaxiaoxi.xin",
@@ -799,6 +799,7 @@ public sealed partial class UpdateService : IUpdateService
     /// <summary>安装前的条件复检（等价 Inno 脚本 PrepareToInstall 的拒绝条件），把失败前置成可读提示。</summary>
     internal string? DescribeInstallBlocker()
     {
+        if (Backends.PageBackendSessions.Manager.Reduced) return Backends.PageBackendSessionManager.PauseReason;
         var installLocation = ReadInstalledLocation();
         if (string.IsNullOrWhiteSpace(installLocation))
         {
@@ -960,11 +961,13 @@ public sealed partial class UpdateService : IUpdateService
         if (config.ManifestUrls is null || config.ManifestUrls.Count == 0)
         {
             config.ManifestUrls = [.. DefaultManifestUrls];
-            if (config.InternalManifestUrls is not { Count: > 0 })
-                config.InternalManifestUrls = [.. DefaultInternalManifestUrls];
+        }
+        if (config.InternalManifestUrls is not { Count: > 0 })
+        {
+            config.InternalManifestUrls = [.. DefaultInternalManifestUrls];
         }
         config.ManifestUrls = NormalizeSources(config.ManifestUrls);
-        config.InternalManifestUrls = NormalizeSources(config.InternalManifestUrls ?? [], internalChannel: true);
+        config.InternalManifestUrls = NormalizeSources(config.InternalManifestUrls, internalChannel: true);
         if (config.AllowedHosts is null || config.AllowedHosts.Count == 0)
             config.AllowedHosts = [.. DefaultAllowedHosts];
         config.AllowedHosts.RemoveAll(h => h is not null

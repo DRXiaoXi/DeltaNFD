@@ -1,4 +1,5 @@
 using DeltaNFD.ColorWorkshop;
+using DeltaNFD.Views;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -320,7 +321,7 @@ public sealed partial class ColorWorkshopPanel : UserControl
                 "不会另传本地文件名、路径、游戏截图或设备检测结果。方案可能立即公开，或经审核后公开。\n\n确认后先检查此工坊是否支持本人撤回；旧版工坊不会收到文件。收据只保存在本机，可在「我的投稿」管理。不会更改本机显示设置。" }
         };
         w.Dialog = dialog; ContentDialogResult choice;
-        try { choice = await dialog.ShowAsync(); } finally { w.Dialog = null; }
+        try { choice = await dialog.ShowGatedAsync(w.Token); } finally { w.Dialog = null; }
         w.Token.ThrowIfCancellationRequested();
         if (choice != ContentDialogResult.Primary) { StatusText.Text = "已取消提交，方案仍在本机。"; return; }
         RequireCurrentOrigin(w, api.Source);

@@ -172,14 +172,16 @@ public sealed partial class ProcessPage
         }
         var name = Path.GetFileName(row.ExecutablePath);
         if (name.Length == 0) { ShowResult(false, "无法确认该进程的映像名。"); return; }
-        var list = (AppSettingsStore.Read().TimerIgnoreExtraProcesses ?? new List<string>()).ToList();
-        var inList = list.Any(n => n.Equals(name, StringComparison.OrdinalIgnoreCase));
-        if (inList) list.RemoveAll(n => n.Equals(name, StringComparison.OrdinalIgnoreCase));
-        else list.Add(name);
         _timerIgnoreBusy = true;
         try
         {
-            AppSettingsStore.Update(s => s.TimerIgnoreExtraProcesses = list);
+            var inList = false;
+            AppSettingsStore.UpdateRequired(s =>
+            {
+                var list = s.TimerIgnoreExtraProcesses ??= [];
+                inList = list.RemoveAll(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase)) > 0;
+                if (!inList) list.Add(name);
+            });
             UpdateSelectedTimerIgnoreList();
             var synced = await BackendProcmanService.Instance.SyncFrameBackgroundAsync();
             var backend = BackendProcmanService.Instance;

@@ -79,7 +79,7 @@ internal static class UiDensityChecks
         var frame = Source("Views", "FramePage.xaml");
         foreach (var status in new[] { "DwmStatusText", "PowerSaveStatusText", "GamePowerStatusText", "GameTimerIgnoreStatusText", "GamePriorityStatusText", "AutomaticMemoryStatusText" })
             Check(frame.Contains(status), "frame status retained: " + status);
-        foreach (var warning in new[] { "屏幕会短暂闪烁", "帧格意外退出", "实时 CPU 优先级可能影响输入响应" })
+        foreach (var warning in new[] { "屏幕会短暂闪烁", "帧格意外退出", "管理员权限下已禁止实时（RealTime）CPU 档" })
             Check(frame.Contains(warning), "frame risk remains available: " + warning);
         Check(!frame.Contains("FrameSrv.StatusText") && !frame.Contains("ForegroundStatusText"), "document removes generic and foreground configuration status");
         Check(frame.Contains("PowerLockHelpText") && Source("Views", "FramePage.xaml.cs").Contains("亮度相关设置保留用户调整"), "power lock description and warning moved into title help");

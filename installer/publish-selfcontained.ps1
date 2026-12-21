@@ -1,7 +1,7 @@
-﻿# ============================================================
+# ============================================================
 #  T5 self-contained publish layout (isolated output dir only; no installer, no upload)
 #
-#  Default mode: Slim .NET 10 NativeAOT frontend + 7 Rust native backends +
+#  Default mode: Slim .NET 10 NativeAOT frontend + NativeAOT GC worker + 7 Rust native backends +
 #                Rust MCP host + Microsoft-CDN on-demand runtimes (~96 MB, ~200 files).
 #  Optional full offline mode: pass -IncludeBundledRuntimes true.
 #
@@ -24,12 +24,17 @@ param(
     [ValidateSet('true','false')][string]$RuntimeUiEnabled = 'true',
     [ValidateSet('true','false')][string]$PublishAot = 'true',
     [ValidateSet('true','false')][string]$IncludeBundledRuntimes = 'false',
-    [ValidateSet('true','false')][string]$CargoOffline = 'true',
+    [ValidateSet('auto','true','false')][string]$CargoOffline = 'auto',
     [switch]$CleanStaging
 )
 
 $ErrorActionPreference = "Stop"
 $repo = Split-Path -Parent $PSScriptRoot
+$effectiveCargoOffline = if ($CargoOffline -eq 'auto') {
+    if (Test-Path -LiteralPath (Join-Path $repo 'src/rust-backends/vendor')) { 'true' } else { 'false' }
+} else {
+    $CargoOffline
+}
 $frontendProject = Join-Path $repo "src/DeltaNFD/DeltaNFD.csproj"
 & (Join-Path $repo 'tools/Check-DeploymentScript.ps1') -ScriptPath (Join-Path $PSScriptRoot 'DeploymentControl.ps1')
 # 调用同会话 PowerShell 脚本时 $LASTEXITCODE 可能是上一次原生命令的旧值（新进程里还是 $null），
@@ -50,27 +55,33 @@ if (-not $SkipFrontendBuild) {
     dotnet build $frontendProject -c $Configuration -p:Platform=x64 -m:1 -nr:false `
         -p:UseArtifactsOutput=true "-p:ArtifactsPath=$frontendArtifacts" -p:NuGetAudit=false `
         "-p:RuntimeUiEnabled=$RuntimeUiEnabled" "-p:PublishAot=$PublishAot" `
-        "-p:IncludeBundledRuntimes=$IncludeBundledRuntimes" "-p:CargoOffline=$CargoOffline"
+        "-p:IncludeBundledRuntimes=$IncludeBundledRuntimes" "-p:CargoOffline=$effectiveCargoOffline"
     if ($LASTEXITCODE -ne 0) { throw "frontend build failed (exit=$LASTEXITCODE)" }
 }
 
-Write-Host "[2/3] Publish isolated self-contained components (frontend + 7 backends + MCP)..."
+Write-Host "[2/3] Publish isolated self-contained components (frontend + 8 backends + MCP)..."
 dotnet publish $frontendProject -c $Configuration -r win-x64 --self-contained true -p:Platform=x64 -m:1 -nr:false `
     -p:UseArtifactsOutput=true "-p:ArtifactsPath=$frontendArtifacts" `
     "-p:PublishComponentsArtifactsPath=$artifacts/components" `
     -p:PublishSelfContainedComponents=true -p:NuGetAudit=false `
     "-p:RuntimeUiEnabled=$RuntimeUiEnabled" "-p:PublishAot=$PublishAot" `
-    "-p:IncludeBundledRuntimes=$IncludeBundledRuntimes" "-p:CargoOffline=$CargoOffline" -o $componentLayout
+    "-p:IncludeBundledRuntimes=$IncludeBundledRuntimes" "-p:CargoOffline=$effectiveCargoOffline" -o $componentLayout
 if ($LASTEXITCODE -ne 0) { throw "publish failed (exit=$LASTEXITCODE)" }
 
-# WinUI3 unpackaged publish is known to drop .xbf and pri in some SDK paths; ensure they are staged at root.
+# WinUI3 unpackaged publish generates and stages .xbf and DeltaNFD.pri via IncludeWinUiResourcesInPublish.
+# Never copy from $buildOut when -SkipFrontendBuild was specified (stale files in $ArtifactsRoot would clobber fresh output),
+# and never overwrite freshly published resources already present in $componentLayout.
 Write-Host "[3/3] Verify/copy WinUI resources (xbf + pri)..."
-$buildOut = Join-Path $frontendArtifacts ("bin/DeltaNFD/" + $Configuration.ToLower() + "_win-x64")
-if (Test-Path -LiteralPath $buildOut) {
-    robocopy $buildOut $componentLayout *.xbf DeltaNFD.pri /S /NFL /NDL /NJH /NP | Out-Null
-    if ($LASTEXITCODE -ge 8) { throw "copy WinUI resources failed (robocopy exit=$LASTEXITCODE)" }
-} elseif (-not (Test-Path -LiteralPath (Join-Path $componentLayout 'App.xbf'))) {
-    throw "frontend build output not found and App.xbf missing from publish layout: $buildOut"
+$hasPublishedWinUiResources = (Test-Path -LiteralPath (Join-Path $componentLayout 'App.xbf')) -and
+    (Test-Path -LiteralPath (Join-Path $componentLayout 'DeltaNFD.pri'))
+if (-not $hasPublishedWinUiResources) {
+    $buildOut = Join-Path $frontendArtifacts ("bin/DeltaNFD/" + $Configuration.ToLower() + "_win-x64")
+    if (-not $SkipFrontendBuild -and (Test-Path -LiteralPath $buildOut)) {
+        robocopy $buildOut $componentLayout *.xbf DeltaNFD.pri /S /NFL /NDL /NJH /NP | Out-Null
+        if ($LASTEXITCODE -ge 8) { throw "copy WinUI resources failed (robocopy exit=$LASTEXITCODE)" }
+    } else {
+        throw "WinUI resources (App.xbf / DeltaNFD.pri) missing from publish layout: $componentLayout"
+    }
 }
 
 # Merge component backends into one Backends/ folder and copy frontend payload.
@@ -89,6 +100,7 @@ $required = @(
     "Backends/DeltaNFD.Backend.SystemMaintenance.exe",
     "Backends/DeltaNFD.Backend.CpuFrame.exe",
     "Backends/DeltaNFD.Backend.Procman.exe",
+    "Backends/DeltaNFD.Backend.GcAnalysis.exe",
     "Backends/DeltaNFD.FileUpdater.exe",
     "Backends/DeploymentControl.ps1",
     "Tools/DeploymentControl.ps1",
@@ -121,6 +133,64 @@ if ($PublishAot -eq 'true') {
     if ($leakedPdbs.Count -gt 0) { throw ('NativeAOT slim layout must not contain .pdb files: ' + ($leakedPdbs[0].FullName)) }
     foreach ($forbidden in @('DeltaNFD.dll', 'DeltaNFD.deps.json', 'DeltaNFD.runtimeconfig.json', 'coreclr.dll', 'hostfxr.dll', 'hostpolicy.dll', 'onnxruntime.dll', 'DirectML.dll', 'WindowsAppSdk.AppxDeploymentExtensions.Desktop.dll')) {
         if (Test-Path -LiteralPath (Join-Path $out $forbidden)) { throw ('NativeAOT slim layout contains unexpected file: ' + $forbidden) }
+    }
+    # Verify zero binaries dynamically import VCRUNTIME140/MSVCP140 (must be statically linked so the app works without VC++ installed).
+    $peCheckerCode = @'
+using System; using System.Collections.Generic; using System.IO; using System.Text;
+public static class DeltaPeImportAudit {
+    public static List<string> FindDynamicVcCrtImports(string path) {
+        var hits = new List<string>();
+        byte[] b = File.ReadAllBytes(path);
+        if (b.Length < 0x40 || b[0] != 'M' || b[1] != 'Z') return hits;
+        int pe = BitConverter.ToInt32(b, 0x3C);
+        if (pe <= 0 || pe + 24 > b.Length) return hits;
+        ushort numSec = BitConverter.ToUInt16(b, pe + 6);
+        ushort optSize = BitConverter.ToUInt16(b, pe + 20);
+        int optStart = pe + 24;
+        ushort magic = BitConverter.ToUInt16(b, optStart);
+        int ddOff = (magic == 0x20B) ? optStart + 112 : optStart + 96;
+        uint impRva = BitConverter.ToUInt32(b, ddOff + 8);
+        if (impRva == 0) return hits;
+        int secStart = optStart + optSize;
+        Func<uint, int> rvaToOff = delegate(uint rva) {
+            for (int i = 0; i < numSec; i++) {
+                int s = secStart + i * 40;
+                uint vSize = BitConverter.ToUInt32(b, s + 8);
+                uint vAddr = BitConverter.ToUInt32(b, s + 12);
+                uint rSize = BitConverter.ToUInt32(b, s + 16);
+                uint rPtr = BitConverter.ToUInt32(b, s + 20);
+                if (rva >= vAddr && rva < vAddr + Math.Max(vSize, rSize)) return (int)(rva - vAddr + rPtr);
+            }
+            return -1;
+        };
+        int off = rvaToOff(impRva);
+        if (off < 0) return hits;
+        while (off + 20 <= b.Length) {
+            uint nameRva = BitConverter.ToUInt32(b, off + 12);
+            if (nameRva == 0) break;
+            int nOff = rvaToOff(nameRva);
+            if (nOff >= 0) {
+                int end = nOff;
+                while (end < b.Length && b[end] != 0) end++;
+                string name = Encoding.ASCII.GetString(b, nOff, end - nOff);
+                if (name.IndexOf("vcruntime", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    name.IndexOf("msvcp", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    name.IndexOf("concrt", StringComparison.OrdinalIgnoreCase) >= 0) {
+                    hits.Add(name);
+                }
+            }
+            off += 20;
+        }
+        return hits;
+    }
+}
+'@
+    if (-not ('DeltaPeImportAudit' -as [type])) { Add-Type -TypeDefinition $peCheckerCode }
+    foreach ($bin in @(Get-ChildItem -LiteralPath $out -Recurse -File -Include *.exe,*.dll)) {
+        $vcDeps = [DeltaPeImportAudit]::FindDynamicVcCrtImports($bin.FullName)
+        if ($vcDeps.Count -gt 0) {
+            throw ("Published binary dynamically imports VC++ runtime ({0}): {1}" -f ($vcDeps -join ', '), $bin.FullName)
+        }
     }
 }
 
@@ -204,6 +274,11 @@ if ($IncludeBundledRuntimes -eq 'true') {
     }
     Write-Host "Slim mode verified: 0 offline runtime bundles included (VC++/DirectX fetched on demand from verified Microsoft URLs)."
 }
+
+$gcDir = Join-Path $out 'Tools/XiaoXiDeltaGC'
+New-Item -ItemType Directory -Path $gcDir -Force | Out-Null
+& (Join-Path $repo 'tools/XiaoXiDeltaGC/build.ps1') -OutputDirectory $gcDir
+Copy-Item -LiteralPath (Join-Path $repo 'tools/XiaoXiDeltaGC/LICENSE') -Destination $gcDir
 
 Write-Host "Validate actual runtime files and native apphost startup in the final layout..."
 dotnet build (Join-Path $repo 'tools/DotNetLayoutCheck/DotNetLayoutCheck.csproj') -c Release -m:1 -nr:false `

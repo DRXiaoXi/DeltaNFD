@@ -1,0 +1,5 @@
+# Link the MSVC C runtime statically into all native Rust backends, FileUpdater, and MCP host
+# so they never require System32\VCRUNTIME140.dll (especially during VC++ 14.x uninstall/repair
+# or on fresh Windows installations without Visual C++ Redistributable installed).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

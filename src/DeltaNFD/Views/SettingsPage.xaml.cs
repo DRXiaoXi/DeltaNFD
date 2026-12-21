@@ -136,10 +136,24 @@ public sealed partial class SettingsPage : Page
         if (_legacyRecoveryBusy) return;
         _legacyRecoveryBusy = true;
         RefreshLegacyRecoveryControls();
-        var result = await OfflineModeRetirement.RecoverAsync();
-        _legacyRecoveryBusy = false;
-        RefreshLegacyRecoveryControls();
-        if (result.Success) await Services.Backends.BackendProcmanService.Instance.ActivateSavedRulesAsync();
+        try
+        {
+            var result = await OfflineModeRetirement.RecoverAsync();
+            if (result.Success)
+            {
+                try { await Services.Backends.BackendProcmanService.Instance.ActivateSavedRulesAsync(); }
+                catch (Exception ex) { Log.Warn("旧脱机模式恢复后重新激活进程规则失败：" + ex.Message); }
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("旧脱机模式恢复失败", ex);
+        }
+        finally
+        {
+            _legacyRecoveryBusy = false;
+            RefreshLegacyRecoveryControls();
+        }
     }
 
     private void OnAppearanceChanged()
@@ -481,10 +495,15 @@ public sealed partial class SettingsPage : Page
             await foreach (var hit in source.WithCancellation(cts.Token)) results.Add(hit);
         });
 
-        _ = dialog.ShowWithBackendRecoveryAsync();
+        using var dialogCts = new CancellationTokenSource();
+        var dialogTask = dialog.ShowGatedAsync(dialogCts.Token);
         try { await searchTask; }
         catch (OperationCanceledException) { }
-        dialog.Hide();
+        finally
+        {
+            dialogCts.Cancel();
+            try { await dialogTask; } catch { }
+        }
         if (cts.IsCancellationRequested) return;
 
         if (results.Count == 0)
@@ -493,6 +512,7 @@ public sealed partial class SettingsPage : Page
             return;
         }
 
+        if (XamlRoot is null) return;
         await MainWindow.ConfirmAndRegisterGameRootsAsync(results, XamlRoot);
         RefreshGameRootsList();
     }

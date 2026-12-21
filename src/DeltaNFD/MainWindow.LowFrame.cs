@@ -22,6 +22,7 @@ public sealed partial class MainWindow
         if (App.WindowsSessionEnding || _exitRequested || _deploymentInProgress || _factoryResetInProgress || _closePromptInProgress
             || App.PendingFileFallback is not null || SingleInstanceGuard.DeploymentInProgress())
             return "窗口正在退出、恢复或部署，未切换到低占用模式。";
+        if (FsrMonitor.Active) return "请先停止 FSR4 监视，再切换到低占用模式。";
         if (_gpuWatchInFlight || _gameVersionChecking || UpdateViewModel.HasCurrentWork)
             return "版本、显卡状态检查或更新正在进行，请等它结束后再试。";
         if (_mcpOperations?.HasActive == true) return "外部接入任务尚未结束。请待其结束后，在帧格页手动开启低占用模式。";
@@ -83,6 +84,8 @@ public sealed partial class MainWindow
                 {
                     var ownership = await LowFrameEngine.CheckIdleWorkersBeforeHandoffAsync();
                     if (ownership.Length != 0) return ownership;
+                    if (!await Views.DeltaGcPage.PauseForLowFrameAsync())
+                        return "卡顿分析专业窗口仍在运行，请关闭后重试。";
                     drainAttempted = true;
                     await RtssBackendSession.StopAsync();
                     var pending = await BackendLifecycle.PrepareHandoverAsync("转入帧格低占用模式", idleTrayOnly: true);

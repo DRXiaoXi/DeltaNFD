@@ -10,6 +10,14 @@ pub const APP_DATA_DIR_NAME: &str = "Delta NFD";
 pub const LEGACY_APP_DATA_DIR_NAME: &str = "DeltaOptimizer";
 
 static ISOLATED_ROOT: OnceLock<PathBuf> = OnceLock::new();
+static HOST_DATA_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+pub fn set_host_data_directory(path: &str) {
+    let trimmed = path.trim();
+    if !trimmed.is_empty() && is_windows_fully_qualified_path(trimmed) {
+        let _ = HOST_DATA_DIR.set(PathBuf::from(trimmed));
+    }
+}
 
 fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -83,6 +91,9 @@ pub fn app_data_root() -> PathBuf {
     if let Some(isolated) = ISOLATED_ROOT.get() {
         return isolated.clone();
     }
+    if let Some(host_dir) = HOST_DATA_DIR.get() {
+        return host_dir.clone();
+    }
     if let Ok(appdata) = std::env::var("APPDATA") {
         let current = PathBuf::from(&appdata).join(APP_DATA_DIR_NAME);
         if current.exists() {
@@ -96,4 +107,19 @@ pub fn app_data_root() -> PathBuf {
         return current;
     }
     PathBuf::from(".")
+}
+
+/// Machine-wide data root for records that must remain readable by a SYSTEM boot task.
+/// Isolated test runs are redirected under the isolated root so no real ProgramData is touched.
+pub fn machine_data_root() -> PathBuf {
+    if let Some(isolated) = ISOLATED_ROOT.get() {
+        return isolated.join("machine");
+    }
+    if let Ok(program_data) = std::env::var("ProgramData") {
+        let trimmed = program_data.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("DeltaNFD");
+        }
+    }
+    PathBuf::from(r"C:\ProgramData").join("DeltaNFD")
 }

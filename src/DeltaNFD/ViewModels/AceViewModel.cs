@@ -9,7 +9,8 @@ namespace DeltaNFD.ViewModels;
 public partial class AceViewModel : ObservableObject
 {
     private readonly IAceService _ace;
-    private ISystemTweakService Tweaks => ServiceLocator.SystemTweaks;
+    private readonly ISystemTweakService? _tweaks;
+    internal Func<bool>? PageAdmission { get; set; }
 
     private bool isBusy;
     public bool IsBusy
@@ -770,7 +771,17 @@ public partial class AceViewModel : ObservableObject
                 await CheckVirtualizationAsync();
                 return OperationResult.Skip(VirtFixText);
             }
-            var result = await Tweaks.DisableAsync(SystemTweak.HyperVAndVbs);
+            if (PageAdmission is { } admission && !admission())
+            {
+                VirtFixText = "⛔ 已离开 ACE 栏目或游戏状态变化，未执行系统虚拟化修复。";
+                return OperationResult.Fail("已离开 ACE 栏目或游戏状态变化，未执行系统虚拟化修复。");
+            }
+            if (DeltaForceLocator.IsGameRunning())
+            {
+                VirtFixText = "⛔ 三角洲正在运行，请完全退出游戏后再执行系统虚拟化修复。";
+                return OperationResult.Fail("三角洲正在运行，请完全退出游戏后再执行系统虚拟化修复。");
+            }
+            var result = await (_tweaks ?? ServiceLocator.SystemTweaks).DisableAsync(SystemTweak.HyperVAndVbs);
             VirtFixText = (result.Success ? "✓ " : "⛔ ") + result.Message
                           + (result.RequiresReboot ? "\n请先重启电脑，重启后再点「检测虚拟化环境」复核。" : "");
             // 修复完自动复核（状态刷新依赖重启，未重启时部分项仍会显示原状）。

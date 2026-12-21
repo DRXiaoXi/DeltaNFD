@@ -44,7 +44,7 @@ public sealed partial class ProcessPage : Page
     private string _search = "";
     private bool _suppressSelection;
     private bool _detachedFromWindow;
-    private bool _listBusy, _listQueued;
+    private bool _listBusy, _listQueued, _queuedPreserveSelection;
     private long _listGeneration;
     private int _offset;
     private readonly List<ToggleButton> _processorToggles = [];
@@ -144,8 +144,8 @@ public sealed partial class ProcessPage : Page
                 case "gpuPriority": GpuPriorityCombo.SelectedIndex = int.TryParse(rule.Value, out var gpu) && gpu is >= 0 and <= 4 ? gpu : -1; break;
             }
         }
-        var maskRule = rules.FirstOrDefault(r => r.Enabled && r.Capability == "affinity")
-            ?? rules.FirstOrDefault(r => r.Enabled && r.Capability == "cpuSet");
+        var maskRule = rules.FirstOrDefault(r => r.Enabled && r.Capability == "cpuSet")
+            ?? rules.FirstOrDefault(r => r.Enabled && r.Capability == "affinity");
         if (maskRule is not null && maskRule.Value.Length > 0) SetAffinityToggles(maskRule.Value, primaryOnly: false);
     }
 
@@ -184,12 +184,20 @@ public sealed partial class ProcessPage : Page
                 _timer.Start();
                 _ = RefreshListAsync(preserveSelection: false);
             }
-            if (_topology is null) _ = LoadTopologyAsync();
+            if (_topology is not { Groups.Count: > 0 }) _ = LoadTopologyAsync();
+            AttachMemoryPrelaunchGate();
             _ = LoadRulesAsync();
             _ = LoadBackgroundAsync(syncControls: true);
             if (IsBackgroundTab) _ = LoadMemoryPrelaunchAsync();
         };
-        Unloaded += (_, _) => StopPolling();
+        Unloaded += (_, _) =>
+        {
+            if (!IsLoaded)
+            {
+                DetachMemoryPrelaunchGate();
+                StopPolling();
+            }
+        };
         _lastProcessTab = ProcessTabs.SelectedItem;
         _workspaceReady = true;
     }
@@ -226,7 +234,12 @@ public sealed partial class ProcessPage : Page
     private async Task RefreshListAsync(bool preserveSelection)
     {
         if (_detachedFromWindow || !IsProcessTab) return;
-        if (_listBusy) { _listQueued = true; return; }
+        if (_listBusy)
+        {
+            _queuedPreserveSelection = _listQueued ? (_queuedPreserveSelection && preserveSelection) : preserveSelection;
+            _listQueued = true;
+            return;
+        }
         _listBusy = true;
         var generation = _listGeneration;
         try
@@ -238,16 +251,24 @@ public sealed partial class ProcessPage : Page
                 _search.Length == 0 ? null : _search, scope: "general");
         }
         catch (Exception ex) { ListNoteText.Text = "本次读取失败：" + ex.Message; return; }
-        if (_detachedFromWindow || generation != _listGeneration) { _listQueued = true; return; }
+        if (_detachedFromWindow || generation != _listGeneration)
+        {
+            _queuedPreserveSelection = _listQueued ? (_queuedPreserveSelection && preserveSelection) : preserveSelection;
+            _listQueued = true;
+            return;
+        }
 
         _suppressSelection = true;
         try
         {
+            var distinctProcesses = result.Processes
+                .DistinctBy(static p => (p.Pid, p.StartTimeUtcTicks, p.ExecutablePath), ProcessIdentityKeyComparer.Instance)
+                .ToArray();
             if (preserveSelection)
             {
                 StableList.Apply(
                     _rows,
-                    result.Processes,
+                    distinctProcesses,
                     static r => (r.Pid, r.StartTimeUtcTicks, r.ExecutablePath),
                     static p => (p.Pid, p.StartTimeUtcTicks, p.ExecutablePath),
                     CreateProcessRow,
@@ -258,7 +279,7 @@ public sealed partial class ProcessPage : Page
             else
             {
                 _rows.Clear();
-                foreach (var p in result.Processes) _rows.Add(CreateProcessRow(p));
+                foreach (var p in distinctProcesses) _rows.Add(CreateProcessRow(p));
             }
 
             // 选中保持：按完整身份重找（PID 复用/进程退出 → 选中消失，明确提示）
@@ -290,7 +311,12 @@ public sealed partial class ProcessPage : Page
         finally
         {
             _listBusy = false;
-            if (_listQueued && !_detachedFromWindow) { _listQueued = false; _ = RefreshListAsync(preserveSelection); }
+            if (_listQueued && !_detachedFromWindow)
+            {
+                var nextPreserve = _queuedPreserveSelection;
+                _listQueued = false;
+                _ = RefreshListAsync(nextPreserve);
+            }
         }
     }
 
@@ -339,7 +365,15 @@ public sealed partial class ProcessPage : Page
 
     private async Task LoadTopologyAsync()
     {
-        _topology = await BackendProcmanService.Instance.GetTopologyAsync();
+        try
+        {
+            _topology = await BackendProcmanService.Instance.GetTopologyAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("进程管理页处理器拓扑读取失败：" + ex.Message);
+            _topology = null;
+        }
         TopologyNoteText.Text = _topology is { Groups.Count: > 0 }
             ? _topology.DetectionNote
             : "处理器组拓扑读取失败：亲和性只能整组设置，不做猜测。";
@@ -347,7 +381,7 @@ public sealed partial class ProcessPage : Page
         RebuildAffinityPanel();
         BuildCpuSelectionPanel(RuleCpuGroupPanel, _ruleProcessorToggles);
         SetRuleCpuSelection(RuleValueBox.Text);
-        if (_lastAffinityValue.Length > 0) SetAffinityToggles(_lastAffinityValue, primaryOnly: true);
+        if (_lastAffinityValue.Length > 0) SetAffinityToggles(_lastAffinityValue, primaryOnly: false);
         if (IsAlways) ShowAlwaysSettings();
     }
 
@@ -440,7 +474,7 @@ public sealed partial class ProcessPage : Page
                 CurrentValue = capability.CurrentValue,
                 Owner = capability.Owner,
                 Error = capability.Error,
-            }).ToArray();
+            }).DistinctBy(static c => (c.Title, c.Support, c.CurrentValue, c.Owner, c.Error)).ToArray();
         StableList.Apply(_capabilities, capabilityRows, c => (c.Title, c.Support, c.CurrentValue, c.Owner, c.Error), (_, _) => { });
 
         var heldRows = detail.HeldChanges.Select(held => new HeldChangeVm
@@ -450,7 +484,7 @@ public sealed partial class ProcessPage : Page
                 AppliedValue = held.AppliedValue,
                 Owner = held.Owner,
                 AppliedUtc = held.AppliedUtc,
-            }).ToArray();
+            }).DistinctBy(static h => (h.Capability, h.OriginalValue, h.AppliedValue, h.Owner, h.AppliedUtc)).ToArray();
         StableList.Apply(_held, heldRows, h => (h.Capability, h.OriginalValue, h.AppliedValue, h.Owner, h.AppliedUtc), (_, _) => { });
         HeldPanel.Visibility = _held.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         UpdateSelectedExclusion();
@@ -721,6 +755,8 @@ public sealed partial class ProcessPage : Page
             await RemoveAlwaysSettingsAsync(identity.ExecutablePath);
             return;
         }
+        _propertyBusy = true;
+        DetailControlsHost.IsEnabled = ProcessList.IsEnabled = false;
         try
         {
             var result = await BackendProcmanService.Instance.ResetAsync(new ProcmanResetArgs { Identity = identity });
@@ -748,6 +784,11 @@ public sealed partial class ProcessPage : Page
         catch (Exception ex)
         {
             ShowResult(false, "还原未完成：" + ex.Message);
+        }
+        finally
+        {
+            _propertyBusy = false;
+            DetailControlsHost.IsEnabled = ProcessList.IsEnabled = true;
         }
     }
 
@@ -936,6 +977,11 @@ public sealed partial class ProcessPage : Page
         if (ProcmanProcessProtection.IsAceProtected(_ruleTargetPath)) { RuleNoteText.Text = ProcmanProcessProtection.AceReason; return; }
         var capability = ProcessRuleChoices.CapabilityAt(RuleCapabilityCombo.SelectedIndex);
         if (capability is null) { RuleNoteText.Text = "请选择能力。"; return; }
+        if (capability.Equals("cpuSet", StringComparison.OrdinalIgnoreCase) && !RequireCpuSetSupport())
+        {
+            RuleNoteText.Text = "当前系统暂不支持 CPU 软锁核（CPU Sets）。";
+            return;
+        }
         var value = ProcessRuleChoices.UsesMask(RuleCapabilityCombo.SelectedIndex) ? RuleValueBox.Text.Trim()
             : (RuleValueCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
         if (value.Length == 0) { RuleNoteText.Text = "请选择规则设置，CPU 规则需至少选择一个处理器。"; return; }
@@ -957,9 +1003,26 @@ public sealed partial class ProcessPage : Page
         {
             var result = await BackendProcmanService.Instance.InvokeAsync(BackendCommands.ProcmanRulesSave,
                 new ProcmanRulesSaveArgs { Rule = rule });
-            RuleNoteText.Text = result.Status == BackendResultStatuses.Ok
-                ? "规则已保存" + (rule.Enabled ? "（引擎会在后台应用到当前与未来实例）" : "（已停用）") + "。"
-                : "规则保存失败：" + result.Message;
+            string? legacyDeleteError = null;
+            if (result.Status == BackendResultStatuses.Ok && string.Equals(rule.Capability, "cpuSet", StringComparison.OrdinalIgnoreCase))
+            {
+                var legacy = _savedRules.FirstOrDefault(r => r.Capability.Equals("affinity", StringComparison.OrdinalIgnoreCase)
+                    && r.ExecutablePath.Equals(rule.ExecutablePath, StringComparison.OrdinalIgnoreCase));
+                if (legacy is not null)
+                {
+                    var deleteResult = await BackendProcmanService.Instance.InvokeAsync(BackendCommands.ProcmanRulesDelete,
+                        new ProcmanRulesDeleteArgs { ExecutablePath = legacy.ExecutablePath, Capability = legacy.Capability });
+                    if (deleteResult.Status != BackendResultStatuses.Ok)
+                    {
+                        legacyDeleteError = deleteResult.Message;
+                    }
+                }
+            }
+            RuleNoteText.Text = result.Status != BackendResultStatuses.Ok
+                ? "规则保存失败：" + result.Message
+                : legacyDeleteError is not null
+                    ? $"新规则已保存，但旧版硬锁核规则未能删除（{legacyDeleteError}），请手动删除旧规则。"
+                    : "规则已保存" + (rule.Enabled ? "（引擎会在后台应用到当前与未来实例）" : "（已停用）") + "。";
             await LoadRulesAsync();
         }
         catch (Exception ex)

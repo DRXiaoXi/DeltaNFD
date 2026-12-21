@@ -29,6 +29,15 @@ internal static unsafe class DirectXCabExtractor
         public fixed char FullTargetName[MAX_PATH];
     }
 
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct FILEPATHS_W
+    {
+        public char* Target;
+        public char* Source;
+        public uint Win32Error;
+        public uint Flags;
+    }
+
     private sealed class ExtractContext
     {
         public required string TargetDirectory;
@@ -78,6 +87,12 @@ internal static unsafe class DirectXCabExtractor
             }
             if (notification == SPFILENOTIFY_FILEEXTRACTED)
             {
+                var pathInfo = (FILEPATHS_W*)param1;
+                if (pathInfo is not null && pathInfo->Win32Error != 0)
+                {
+                    ctx.Error = $"解压 CAB 内文件失败（Win32 错误 {pathInfo->Win32Error}）。";
+                    return pathInfo->Win32Error;
+                }
                 ctx.ExtractedCount++;
                 return 0u; // NO_ERROR
             }

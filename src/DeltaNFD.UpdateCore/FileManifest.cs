@@ -43,7 +43,7 @@ public static class FileUpdateRules
     public const int MaximumManifestBytes = 8 * 1024 * 1024;
     public static readonly JsonSerializerOptions Json = CreateJsonOptions();
     private static readonly HashSet<string> Directories = new(StringComparer.OrdinalIgnoreCase)
-        { "Assets", "Backends", "Views", "licenses", "Tools", "Microsoft.UI.Xaml", "NpuDetect", "Controls", "Themes" };
+        { "Assets", "Backends", "Views", "licenses", "Tools", "Docs", "Microsoft.UI.Xaml", "NpuDetect", "Controls", "Themes" };
     private static readonly string[] Required = ["DeltaNFD.exe", "DeltaNFD.pri", "Tools/DeploymentControl.ps1",
         "Backends/DeltaNFD.FileUpdater.exe"];
     private static readonly string[] ClassicManagedRequired = ["DeltaNFD.deps.json", "DeltaNFD.runtimeconfig.json",

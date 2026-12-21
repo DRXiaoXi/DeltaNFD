@@ -14,7 +14,7 @@ public sealed partial class MainWindow
     private bool _lightweightTrayTransition;
     private DispatcherQueueTimer? _trayWorkingSetTimer;
 
-    private bool HasInFlightWinUiWork() => _gameVersionChecking || UpdateViewModel.HasCurrentWork || _mcpOperations?.HasActive == true
+    private bool HasInFlightWinUiWork() => FsrMonitor.Active || Views.DeltaGcPage.RequiresResident || _gameVersionChecking || UpdateViewModel.HasCurrentWork || _mcpOperations?.HasActive == true
         || ColorDisplaySession.RequiresResident || BackendOperationGate.HasStartingBackends || BackendSessions.Snapshot().Any(c => c.HasInvocationInFlight || c.RequiresAttention)
         || BackendUnconfirmedStore.PendingModules().Count > 0
         || ServiceLocator.PluginRuntime.HasInFlightOperations || ServiceLocator.PluginRuntime.RunningPluginIds.Count > 0;
@@ -51,6 +51,7 @@ public sealed partial class MainWindow
         }
 
         var keepVisible = false;
+        var drainAttempted = false;
         var navEnabled = NavView.IsEnabled;
         var frameEnabled = ContentFrame.IsEnabled;
         using var stop = new ExitOperationScope();
@@ -67,6 +68,7 @@ public sealed partial class MainWindow
                 // A passive handoff must not cancel a running command or perform recovery on its own.
                 if (CanReleaseWinUi())
                 {
+                    drainAttempted = true;
                     var failures = await BackendLifecycle.PrepareHandoverAsync("转入轻量托盘", idleTrayOnly: true);
                     if (failures.Count != 0)
                     {
@@ -93,6 +95,7 @@ public sealed partial class MainWindow
         catch (Exception ex) { Log.Warn("轻量托盘未完成，保留现有进程：" + ex.Message); }
         finally
         {
+            stop.Dispose();
             if (_lightweightTrayTransition)
             {
                 _lightweightTrayTransition = false;
@@ -103,6 +106,12 @@ public sealed partial class MainWindow
                 {
                     NavView.IsEnabled = navEnabled;
                     ContentFrame.IsEnabled = frameEnabled;
+                    if (drainAttempted && !App.WindowsSessionEnding && !SingleInstanceGuard.DeploymentInProgress()
+                        && !BackendSessions.Snapshot().Any(c => c.RequiresAttention)
+                        && BackendUnconfirmedStore.PendingModules().Count == 0)
+                    {
+                        _ = ServiceLocator.GameMonitor.ReconnectAsync();
+                    }
                 }
             }
         }

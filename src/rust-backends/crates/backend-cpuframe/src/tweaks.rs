@@ -1,14 +1,15 @@
 use crate::win_proc::{
-    is_elevated, is_reparse_point, read_active_power_scheme, read_power_ac_dc_native,
-    reg_delete_value, reg_enum_subkeys, reg_read_dword, reg_write_dword, run_hidden_command,
-    RegHive, NOT_ELEVATED_MESSAGE,
+    enumerate_power_scheme_settings, is_elevated, is_reparse_point, read_active_power_scheme,
+    read_power_ac_dc_native, reg_delete_value, reg_enum_subkeys, reg_read_dword,
+    reg_read_dword_checked, reg_write_dword, run_hidden_command, RegHive, NOT_ELEVATED_MESSAGE,
 };
-use delta_v1_backend_sdk::app_data_root;
+use delta_v1_backend_sdk::{app_data_root, atomic_replace_file, strip_utf8_bom_bytes};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, UNIX_EPOCH};
 use uuid::Uuid;
 
 pub const MULTIMEDIA_PROFILE_PATH: &str =
@@ -100,54 +101,114 @@ pub struct CpuFrameTempArgs {
     pub laptop_excluded: bool,
 }
 
+pub(crate) fn atomic_write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败：{e}"))?;
+    }
+    let tmp_name = format!(
+        "{}.{}.{}.tmp",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("backup"),
+        std::process::id(),
+        Uuid::new_v4().simple()
+    );
+    let tmp = path.with_file_name(tmp_name);
+    let write_res = (|| -> Result<(), String> {
+        let mut f = std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&tmp)
+            .map_err(|e| format!("创建临时文件失败：{e}"))?;
+        f.write_all(bytes)
+            .map_err(|e| format!("写入临时文件失败：{e}"))?;
+        f.sync_all()
+            .map_err(|e| format!("刷盘临时文件失败：{e}"))?;
+        drop(f);
+        atomic_replace_file(&tmp, path).map_err(|e| format!("原子替换文件失败：{e}"))?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    write_res
+}
+
 fn reg_backup_path() -> PathBuf {
     app_data_root().join(REG_BACKUP_FILE)
 }
 
-fn read_reg_backup() -> Vec<FrameRegBackupEntry> {
-    let p = reg_backup_path();
-    let Ok(bytes) = std::fs::read(&p) else {
-        return Vec::new();
-    };
-    serde_json::from_slice(&bytes).unwrap_or_default()
+pub fn reg_backup_file_signature() -> Option<(u64, u128)> {
+    let meta = std::fs::metadata(reg_backup_path()).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some((meta.len(), modified))
 }
 
-fn save_reg_backup(entries: &[FrameRegBackupEntry]) {
-    let p = reg_backup_path();
-    if let Some(parent) = p.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(bytes) = serde_json::to_vec_pretty(entries) {
-        let tmp = p.with_extension(format!("{}.tmp", Uuid::new_v4().simple()));
-        if std::fs::write(&tmp, &bytes).is_ok() {
-            let _ = std::fs::rename(&tmp, &p);
+fn read_reg_backup_checked_at(p: &Path) -> Result<Vec<FrameRegBackupEntry>, String> {
+    match std::fs::read(p) {
+        Ok(bytes) => {
+            let slice = strip_utf8_bom_bytes(&bytes);
+            serde_json::from_slice(slice)
+                .map_err(|e| format!("帧格注册表备份损坏，已中止操作并保留原文件：{e}"))
         }
-        let _ = std::fs::remove_file(&tmp);
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(format!("读取帧格注册表备份失败：{e}")),
     }
+}
+
+fn read_reg_backup_checked() -> Result<Vec<FrameRegBackupEntry>, String> {
+    read_reg_backup_checked_at(&reg_backup_path())
+}
+
+pub fn has_corrupt_reg_backup() -> bool {
+    reg_backup_path().is_file() && read_reg_backup_checked().is_err()
+}
+
+fn save_reg_backup_at(p: &Path, entries: &[FrameRegBackupEntry]) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(entries)
+        .map_err(|e| format!("序列化注册表备份失败：{e}"))?;
+    atomic_write_file(p, &bytes).map_err(|e| format!("保存注册表备份失败：{e}"))
+}
+
+fn save_reg_backup(entries: &[FrameRegBackupEntry]) -> Result<(), String> {
+    save_reg_backup_at(&reg_backup_path(), entries)
 }
 
 pub fn is_foreground_boost_applied() -> bool {
-    read_reg_backup().iter().any(|b| {
-        (b.key_path.eq_ignore_ascii_case(MULTIMEDIA_PROFILE_PATH)
-            && b.value_name == "SystemResponsiveness")
-            || (b.key_path.eq_ignore_ascii_case(PRIORITY_CONTROL_PATH)
-                && b.value_name == "Win32PrioritySeparation")
-    })
+    match read_reg_backup_checked() {
+        Ok(entries) => entries.iter().any(|b| {
+            (b.key_path.eq_ignore_ascii_case(MULTIMEDIA_PROFILE_PATH)
+                && b.value_name == "SystemResponsiveness")
+                || (b.key_path.eq_ignore_ascii_case(PRIORITY_CONTROL_PATH)
+                    && b.value_name == "Win32PrioritySeparation")
+        }),
+        Err(_) => true,
+    }
 }
 
 pub fn is_power_save_latency_applied() -> bool {
-    let has_reg = read_reg_backup().iter().any(|b| {
-        (b.key_path.to_ascii_lowercase().starts_with(&NETWORK_CLASS_PATH.to_ascii_lowercase())
-            && matches!(
-                b.value_name.as_str(),
-                "EnablePowerManagement" | "PnPCapabilities"
-            ))
-            || (b.key_path.eq_ignore_ascii_case(USB_CONTROL_PATH)
-                && b.value_name == "DisableSelectiveSuspend")
-    });
+    let has_reg = match read_reg_backup_checked() {
+        Ok(entries) => entries.iter().any(|b| {
+            (b.key_path
+                .to_ascii_lowercase()
+                .starts_with(&NETWORK_CLASS_PATH.to_ascii_lowercase())
+                && matches!(
+                    b.value_name.as_str(),
+                    "EnablePowerManagement" | "PnPCapabilities"
+                ))
+                || (b.key_path.eq_ignore_ascii_case(USB_CONTROL_PATH)
+                    && b.value_name == "DisableSelectiveSuspend")
+        }),
+        Err(_) => true,
+    };
     has_reg
-        && app_data_root().join(USB_BACKUP_FILE).is_file()
-        && app_data_root().join(PCIE_BACKUP_FILE).is_file()
+        || app_data_root().join(USB_BACKUP_FILE).is_file()
+        || app_data_root().join(PCIE_BACKUP_FILE).is_file()
 }
 
 pub fn has_power_scheme_snapshot() -> bool {
@@ -162,30 +223,41 @@ fn write_once_reg_dword(
     target_val: u32,
     label: &str,
 ) -> (bool, String) {
-    let mut entries = read_reg_backup();
+    let mut entries = match read_reg_backup_checked() {
+        Ok(v) => v,
+        Err(e) => return (false, format!("{label}：{e}")),
+    };
     let already_backed = entries.iter().any(|e| {
         e.hive.eq_ignore_ascii_case(hive_name)
             && e.key_path.eq_ignore_ascii_case(key_path)
             && e.value_name.eq_ignore_ascii_case(value_name)
     });
     if !already_backed {
-        match reg_read_dword(hive, key_path, value_name) {
-            Some(orig) => entries.push(FrameRegBackupEntry {
+        match reg_read_dword_checked(hive, key_path, value_name) {
+            Ok(Some(orig)) => entries.push(FrameRegBackupEntry {
                 hive: hive_name.to_string(),
                 key_path: key_path.to_string(),
                 value_name: value_name.to_string(),
                 kind: 4,
                 data: orig.to_string(),
             }),
-            None => entries.push(FrameRegBackupEntry {
+            Ok(None) => entries.push(FrameRegBackupEntry {
                 hive: hive_name.to_string(),
                 key_path: key_path.to_string(),
                 value_name: value_name.to_string(),
                 kind: 0,
                 data: String::new(),
             }),
+            Err(e) => {
+                return (
+                    false,
+                    format!("{label} 原值读取失败，未修改注册表：{e}"),
+                );
+            }
         }
-        save_reg_backup(&entries);
+        if let Err(e) = save_reg_backup(&entries) {
+            return (false, format!("{label} 备份写入失败，未修改注册表：{e}"));
+        }
     }
     match reg_write_dword(hive, key_path, value_name, target_val) {
         Ok(()) => (true, label.to_string()),
@@ -261,17 +333,18 @@ fn apply_plan_setting(
             ac: Some(ac as i64),
             dc: Some(dc as i64),
         };
-        if let Some(p) = backup_path.parent() {
-            let _ = std::fs::create_dir_all(p);
-        }
-        if let Ok(bytes) = serde_json::to_vec_pretty(&b) {
-            let _ = std::fs::write(&backup_path, bytes);
+        let bytes = match serde_json::to_vec_pretty(&b) {
+            Ok(v) => v,
+            Err(e) => return (false, format!("{label} 序列化原值备份失败，未修改设置：{e}")),
+        };
+        if let Err(e) = atomic_write_file(&backup_path, &bytes) {
+            return (false, format!("{label} 原值备份写入失败，未修改设置：{e}"));
         }
     }
     let Ok(raw) = std::fs::read(&backup_path) else {
         return (false, format!("{label} 备份读取失败，未继续修改。"));
     };
-    let Ok(existing) = serde_json::from_slice::<PowerSettingBackup>(&raw) else {
+    let Ok(existing) = serde_json::from_slice::<PowerSettingBackup>(strip_utf8_bom_bytes(&raw)) else {
         return (false, format!("{label} 备份无效，未继续修改。"));
     };
     if !existing.scheme.eq_ignore_ascii_case(&scheme)
@@ -344,7 +417,7 @@ fn revert_plan_setting(
     let Ok(raw) = std::fs::read(&backup_path) else {
         return (false, format!("{label} 备份不可读，已保留记录。"));
     };
-    let Ok(backup) = serde_json::from_slice::<PowerSettingBackup>(&raw) else {
+    let Ok(backup) = serde_json::from_slice::<PowerSettingBackup>(strip_utf8_bom_bytes(&raw)) else {
         return (
             false,
             format!(
@@ -540,8 +613,24 @@ pub fn apply_tweaks(args: &CpuFrameTempArgs) -> (bool, String) {
     }
 }
 
-pub fn revert_tweaks() -> (bool, String) {
-    let entries = read_reg_backup();
+pub(crate) fn revert_reg_backup_file_with<D, W>(
+    backup_path: &Path,
+    elevated: bool,
+    has_plan_backups: bool,
+    mut delete_fn: D,
+    mut write_fn: W,
+) -> Result<(usize, Vec<String>), String>
+where
+    D: FnMut(RegHive, &str, &str) -> Result<(), String>,
+    W: FnMut(RegHive, &str, &str, u32) -> Result<(), String>,
+{
+    let entries = read_reg_backup_checked_at(backup_path)?;
+    let needs_elevation =
+        entries.iter().any(|e| !e.hive.eq_ignore_ascii_case("HKCU")) || has_plan_backups;
+    if needs_elevation && !elevated {
+        return Err(NOT_ELEVATED_MESSAGE.to_string());
+    }
+
     let mut failures = Vec::new();
     let mut failed_entries = Vec::new();
     let mut restored = 0usize;
@@ -553,9 +642,9 @@ pub fn revert_tweaks() -> (bool, String) {
             RegHive::Hklm
         };
         let res = if entry.kind == 0 {
-            reg_delete_value(hive, &entry.key_path, &entry.value_name)
+            delete_fn(hive, &entry.key_path, &entry.value_name)
         } else if let Ok(v) = entry.data.parse::<u32>() {
-            reg_write_dword(hive, &entry.key_path, &entry.value_name, v)
+            write_fn(hive, &entry.key_path, &entry.value_name, v)
         } else {
             Err("备份值无效".to_string())
         };
@@ -567,6 +656,37 @@ pub fn revert_tweaks() -> (bool, String) {
             }
         }
     }
+
+    if !failed_entries.is_empty() {
+        if let Err(e) = save_reg_backup_at(backup_path, &failed_entries) {
+            failures.push(format!("保留未还原备份失败：{e}"));
+        }
+    } else if backup_path.is_file() {
+        if let Err(e) = std::fs::remove_file(backup_path) {
+            failures.push(format!("清理已还原注册表备份失败：{e}"));
+        }
+    }
+
+    Ok((restored, failures))
+}
+
+pub fn revert_tweaks() -> (bool, String) {
+    let has_plan_backups = app_data_root().join(USB_BACKUP_FILE).is_file()
+        || app_data_root().join(PCIE_BACKUP_FILE).is_file();
+    let reg_path = reg_backup_path();
+    let (restored, mut failures) = match revert_reg_backup_file_with(
+        &reg_path,
+        is_elevated(),
+        has_plan_backups,
+        reg_delete_value,
+        reg_write_dword,
+    ) {
+        Ok(res) => res,
+        Err(e) if e == NOT_ELEVATED_MESSAGE => {
+            return (false, NOT_ELEVATED_MESSAGE.to_string());
+        }
+        Err(e) => (0, vec![e]),
+    };
 
     let mut plan_msgs = Vec::new();
     let (uok, umsg) = revert_plan_setting(USB_SUBGROUP, USB_SUSPEND_SETTING, USB_BACKUP_FILE, "USB 选择性暂停");
@@ -583,16 +703,12 @@ pub fn revert_tweaks() -> (bool, String) {
     }
 
     if failures.is_empty() {
-        let _ = std::fs::remove_file(reg_backup_path());
         if restored > 0 {
             (true, format!("已还原 {restored} 项帧格临时优化。"))
         } else {
             (true, plan_msgs.join(" "))
         }
     } else {
-        if !failed_entries.is_empty() {
-            save_reg_backup(&failed_entries);
-        }
         (
             false,
             format!(
@@ -613,7 +729,7 @@ pub fn sha256_upper_hex(bytes: &[u8]) -> String {
     s
 }
 
-fn is_real_scheme_guid(g: &str) -> bool {
+pub(crate) fn is_real_scheme_guid(g: &str) -> bool {
     Uuid::try_parse(g)
         .ok()
         .is_some_and(|u| !u.is_nil() && !g.eq_ignore_ascii_case(ULTIMATE_TEMPLATE_GUID))
@@ -621,26 +737,74 @@ fn is_real_scheme_guid(g: &str) -> bool {
 
 pub fn snapshot_power_scheme_content(
     scheme: &str,
-    _exclude_usb: bool,
-    _exclude_pcie: bool,
+    exclude_usb: bool,
+    exclude_pcie: bool,
     previous_scheme: &str,
 ) -> (bool, String) {
     if !is_real_scheme_guid(scheme) {
         return (false, "目标电源计划 GUID 无效。".to_string());
     }
+    let raw_settings = match enumerate_power_scheme_settings(scheme) {
+        Ok(list) => list,
+        Err(e) => return (false, format!("读取电源计划设置清单失败：{e}")),
+    };
+    let mut settings = Vec::with_capacity(raw_settings.len());
+    for (subgroup, setting, ac, dc) in raw_settings {
+        if subgroup.eq_ignore_ascii_case(DISPLAY_SUBGROUP)
+            && USER_BRIGHTNESS_SETTINGS
+                .iter()
+                .any(|b| b.eq_ignore_ascii_case(&setting))
+        {
+            continue;
+        }
+        if exclude_usb
+            && subgroup.eq_ignore_ascii_case(USB_SUBGROUP)
+            && setting.eq_ignore_ascii_case(USB_SUSPEND_SETTING)
+        {
+            continue;
+        }
+        if exclude_pcie
+            && subgroup.eq_ignore_ascii_case(PCIE_SUBGROUP)
+            && setting.eq_ignore_ascii_case(PCIE_ASPM_SETTING)
+        {
+            continue;
+        }
+        settings.push(SchemeSettingEntry {
+            subgroup,
+            setting,
+            ac: ac as i64,
+            dc: dc as i64,
+        });
+    }
+    if settings.is_empty() {
+        return (false, "未能枚举到目标电源计划的可读电源项。".to_string());
+    }
     let snap = SchemeContentSnapshot {
         scheme: scheme.to_string(),
         previous_scheme: previous_scheme.to_string(),
-        settings: Vec::new(),
+        settings,
     };
     let path = app_data_root().join(SCHEME_SNAPSHOT_FILE);
-    if let Some(p) = path.parent() {
-        let _ = std::fs::create_dir_all(p);
-    }
-    match serde_json::to_vec_pretty(&snap).and_then(|b| std::fs::write(&path, b).map_err(|e| serde_json::Error::io(e))) {
+    let bytes = match serde_json::to_vec_pretty(&snap) {
+        Ok(b) => b,
+        Err(e) => return (false, format!("序列化电源快照失败：{e}")),
+    };
+    match atomic_write_file(&path, &bytes) {
         Ok(()) => (true, String::new()),
         Err(e) => (false, format!("保存电源快照失败：{e}")),
     }
+}
+
+pub fn read_existing_snapshot_scheme() -> Result<Option<(String, String)>, String> {
+    let path = app_data_root().join(SCHEME_SNAPSHOT_FILE);
+    if !path.is_file() {
+        return Ok(None);
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("电源内容快照不可读：{e}"))?;
+    let slice = strip_utf8_bom_bytes(&bytes);
+    let snap = serde_json::from_slice::<SchemeContentSnapshot>(slice)
+        .map_err(|e| format!("电源内容快照损坏：{e}"))?;
+    Ok(Some((snap.scheme, snap.previous_scheme)))
 }
 
 pub fn verify_and_restore_power_scheme_content(expected_scheme: &str) -> (bool, String) {
@@ -649,14 +813,17 @@ pub fn verify_and_restore_power_scheme_content(expected_scheme: &str) -> (bool, 
         return (true, String::new());
     }
     let Ok(bytes) = std::fs::read(&path) else {
-        return (false, "电源内容快照不可读。".to_string());
+        return (false, "电源内容快照不可读，已保留快照。".to_string());
     };
-    let Ok(snap) = serde_json::from_slice::<SchemeContentSnapshot>(&bytes) else {
-        return (false, "电源内容快照损坏。".to_string());
+    let slice = strip_utf8_bom_bytes(&bytes);
+    let Ok(snap) = serde_json::from_slice::<SchemeContentSnapshot>(slice) else {
+        return (false, "电源内容快照损坏，已保留快照。".to_string());
     };
     if !snap.scheme.eq_ignore_ascii_case(expected_scheme) {
-        return (false, "电源内容快照与锁定计划不符。".to_string());
+        return (false, "电源内容快照与锁定计划不符，已保留快照。".to_string());
     }
+    let mut restored_any = false;
+    let mut errors: Vec<String> = Vec::new();
     for item in &snap.settings {
         if item.subgroup.eq_ignore_ascii_case(DISPLAY_SUBGROUP)
             && USER_BRIGHTNESS_SETTINGS
@@ -665,24 +832,97 @@ pub fn verify_and_restore_power_scheme_content(expected_scheme: &str) -> (bool, 
         {
             continue;
         }
-        if let Ok((cur_ac, cur_dc)) = read_power_ac_dc_native(&snap.scheme, &item.subgroup, &item.setting) {
-            if cur_ac as i64 != item.ac {
-                let s = item.ac.to_string();
-                let _ = run_hidden_command(
-                    "powercfg.exe",
-                    &["/setacvalueindex", &snap.scheme, &item.subgroup, &item.setting, &s],
-                    Duration::from_secs(20),
-                );
-            }
-            if cur_dc as i64 != item.dc {
-                let s = item.dc.to_string();
-                let _ = run_hidden_command(
-                    "powercfg.exe",
-                    &["/setdcvalueindex", &snap.scheme, &item.subgroup, &item.setting, &s],
-                    Duration::from_secs(20),
-                );
+        if !valid_power_val(Some(item.ac)) || !valid_power_val(Some(item.dc)) {
+            errors.push(format!("{} / {} 快照数值越界", item.subgroup, item.setting));
+            continue;
+        }
+        let (cur_ac, cur_dc) =
+            match read_power_ac_dc_native(&snap.scheme, &item.subgroup, &item.setting) {
+                Ok(v) => v,
+                Err(e) => {
+                    errors.push(format!("{} / {} 读取失败：{e}", item.subgroup, item.setting));
+                    continue;
+                }
+            };
+        let mut item_wrote = false;
+        if cur_ac as i64 != item.ac {
+            let s = item.ac.to_string();
+            let (code, _, stderr) = run_hidden_command(
+                "powercfg.exe",
+                &["/setacvalueindex", &snap.scheme, &item.subgroup, &item.setting, &s],
+                Duration::from_secs(20),
+            );
+            if code != 0 {
+                errors.push(format!(
+                    "{} / {} AC 还原失败（退出码 {code}）：{}",
+                    item.subgroup,
+                    item.setting,
+                    stderr.trim()
+                ));
+            } else {
+                restored_any = true;
+                item_wrote = true;
             }
         }
+        if cur_dc as i64 != item.dc {
+            let s = item.dc.to_string();
+            let (code, _, stderr) = run_hidden_command(
+                "powercfg.exe",
+                &["/setdcvalueindex", &snap.scheme, &item.subgroup, &item.setting, &s],
+                Duration::from_secs(20),
+            );
+            if code != 0 {
+                errors.push(format!(
+                    "{} / {} DC 还原失败（退出码 {code}）：{}",
+                    item.subgroup,
+                    item.setting,
+                    stderr.trim()
+                ));
+            } else {
+                restored_any = true;
+                item_wrote = true;
+            }
+        }
+        if item_wrote {
+            match read_power_ac_dc_native(&snap.scheme, &item.subgroup, &item.setting) {
+                Ok((a, d)) if a as i64 == item.ac && d as i64 == item.dc => {}
+                Ok((a, d)) => errors.push(format!(
+                    "{} / {} 还原后复检不符（当前 AC={a}/DC={d}，期望 AC={}/DC={}）",
+                    item.subgroup, item.setting, item.ac, item.dc
+                )),
+                Err(e) => errors.push(format!(
+                    "{} / {} 还原后复检失败：{e}",
+                    item.subgroup, item.setting
+                )),
+            }
+        }
+    }
+    if restored_any {
+        if let Some(active) = read_active_power_scheme() {
+            if active.eq_ignore_ascii_case(&snap.scheme) {
+                let (code, _, stderr) = run_hidden_command(
+                    "powercfg.exe",
+                    &["/setactive", &snap.scheme],
+                    Duration::from_secs(20),
+                );
+                if code != 0 {
+                    errors.push(format!(
+                        "刷新电源计划失败（退出码 {code}）：{}",
+                        stderr.trim()
+                    ));
+                }
+            }
+        }
+    }
+    if !errors.is_empty() {
+        let preview = errors.iter().take(3).cloned().collect::<Vec<_>>().join("；");
+        return (
+            false,
+            format!(
+                "电源计划内容还原未完成（{} 项失败，已保留快照）：{preview}",
+                errors.len()
+            ),
+        );
     }
     (true, String::new())
 }
@@ -708,7 +948,7 @@ pub fn read_snapshot_previous_scheme(settings_prev: &str) -> Option<String> {
         };
     }
     let bytes = std::fs::read(&path).ok()?;
-    let snap = serde_json::from_slice::<SchemeContentSnapshot>(&bytes).ok()?;
+    let snap = serde_json::from_slice::<SchemeContentSnapshot>(strip_utf8_bom_bytes(&bytes)).ok()?;
     let prev = if snap.previous_scheme.is_empty() {
         settings_prev
     } else {
@@ -745,7 +985,7 @@ pub fn get_incomplete_power_backups(
             continue;
         };
         let reason: Option<String> = if name == SCHEME_SNAPSHOT_FILE {
-            match serde_json::from_slice::<SchemeContentSnapshot>(&bytes) {
+            match serde_json::from_slice::<SchemeContentSnapshot>(strip_utf8_bom_bytes(&bytes)) {
                 Err(_) => Some("电源内容快照损坏，原值无法完整确认".to_string()),
                 Ok(snap) => {
                     let prev = if snap.previous_scheme.is_empty() {
@@ -768,7 +1008,7 @@ pub fn get_incomplete_power_backups(
             } else {
                 (PCIE_SUBGROUP, PCIE_ASPM_SETTING, "PCIe 链接状态电源管理")
             };
-            match serde_json::from_slice::<PowerSettingBackup>(&bytes) {
+            match serde_json::from_slice::<PowerSettingBackup>(strip_utf8_bom_bytes(&bytes)) {
                 Err(_) => Some("JSON 损坏，无法取得可靠原值".to_string()),
                 Ok(b) => {
                     if Uuid::try_parse(&b.scheme).is_err()
@@ -872,7 +1112,7 @@ pub fn preserve_current_power_values(
         let id = Uuid::new_v4().simple().to_string();
         if item.file_name == MISSING_PLAN_RECORD {
             let dest = archive_dir.join(format!("{id}-missing-plan.json"));
-            if let Err(e) = std::fs::write(&dest, &plan_identity_bytes) {
+            if let Err(e) = atomic_write_file(&dest, &plan_identity_bytes) {
                 return (false, format!("旧备份处理未完成，证据保留：{e}"));
             }
         } else {
@@ -891,4 +1131,143 @@ pub fn preserve_current_power_values(
             archive_dir.display()
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_test_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "deltanfd-cpuframe-tweaks-{tag}-{}",
+            Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        dir
+    }
+
+    #[test]
+    fn h17_revert_reg_backup_preserves_file_on_access_denied_and_unelevated() {
+        let dir = temp_test_dir("h17");
+        let path = dir.join(REG_BACKUP_FILE);
+        let entries = vec![
+            FrameRegBackupEntry {
+                hive: "HKLM".to_string(),
+                key_path: USB_CONTROL_PATH.to_string(),
+                value_name: "DisableSelectiveSuspend".to_string(),
+                kind: 0,
+                data: String::new(),
+            },
+            FrameRegBackupEntry {
+                hive: "HKLM".to_string(),
+                key_path: PRIORITY_CONTROL_PATH.to_string(),
+                value_name: "Win32PrioritySeparation".to_string(),
+                kind: 4,
+                data: "2".to_string(),
+            },
+        ];
+        save_reg_backup_at(&path, &entries).expect("save backup");
+
+        // 1) Unelevated with HKLM entry: must fail without touching or deleting frame_reg_backup.json
+        let err = revert_reg_backup_file_with(
+            &path,
+            false,
+            false,
+            |_, _, _| panic!("delete_fn must not run when unelevated"),
+            |_, _, _, _| panic!("write_fn must not run when unelevated"),
+        );
+        assert_eq!(err.unwrap_err(), NOT_ELEVATED_MESSAGE);
+        assert!(path.is_file(), "backup must remain when unelevated");
+
+        // 2) Elevated, kind==0 delete fails with ERROR_ACCESS_DENIED while kind==4 succeeds:
+        //    must NOT delete frame_reg_backup.json; must retain the failed kind==0 entry.
+        let (restored, failures) = revert_reg_backup_file_with(
+            &path,
+            true,
+            false,
+            |_hive, _key, _val| Err("打开注册表键失败（Win32 5）".to_string()),
+            |_hive, _key, _val, _data| Ok(()),
+        )
+        .expect("should return partial result");
+        assert_eq!(restored, 1);
+        assert_eq!(failures.len(), 1);
+        assert!(path.is_file(), "backup must NOT be deleted when delete fails");
+        let remaining = read_reg_backup_checked_at(&path).expect("read remaining");
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].value_name, "DisableSelectiveSuspend");
+
+        // 3) Retry succeeds -> backup removed
+        let (restored2, failures2) = revert_reg_backup_file_with(
+            &path,
+            true,
+            false,
+            |_, _, _| Ok(()),
+            |_, _, _, _| Ok(()),
+        )
+        .expect("retry ok");
+        assert_eq!(restored2, 1);
+        assert!(failures2.is_empty());
+        assert!(!path.exists(), "backup should be removed after full restore");
+
+        // 4) Corrupt backup -> returns Err and leaves file intact
+        std::fs::write(&path, b"{corrupt json").unwrap();
+        let corrupt_res = revert_reg_backup_file_with(
+            &path,
+            true,
+            false,
+            |_, _, _| Ok(()),
+            |_, _, _, _| Ok(()),
+        );
+        assert!(corrupt_res.is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{corrupt json");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn m30_bom_stripped_and_atomic_write_roundtrip() {
+        let dir = temp_test_dir("m30");
+
+        // BOM-prefixed frame_reg_backup.json
+        let reg_path = dir.join(REG_BACKUP_FILE);
+        let mut bom_reg = vec![0xEF, 0xBB, 0xBF];
+        bom_reg.extend_from_slice(
+            br#"[{"Hive":"HKLM","KeyPath":"SYSTEM\\Test","ValueName":"V","Kind":4,"Data":"1"}]"#,
+        );
+        atomic_write_file(&reg_path, &bom_reg).expect("atomic write reg");
+        let parsed_reg = read_reg_backup_checked_at(&reg_path).expect("parse BOM reg");
+        assert_eq!(parsed_reg.len(), 1);
+        assert_eq!(parsed_reg[0].data, "1");
+
+        // Atomic overwrite replaces existing file without leaving .tmp behind
+        atomic_write_file(&reg_path, b"[]").expect("atomic overwrite");
+        assert_eq!(std::fs::read(&reg_path).unwrap(), b"[]");
+        let leftover_tmps: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftover_tmps.is_empty(), "atomic_write_file must not leave .tmp files");
+
+        // BOM-prefixed PowerSettingBackup and SchemeContentSnapshot
+        let mut bom_ps = vec![0xEF, 0xBB, 0xBF];
+        bom_ps.extend_from_slice(
+            br#"{"Scheme":"381b4222-f694-41f0-9685-ff5bb260df2e","Ac":1,"Dc":1}"#,
+        );
+        let ps: PowerSettingBackup =
+            serde_json::from_slice(strip_utf8_bom_bytes(&bom_ps)).expect("parse BOM power backup");
+        assert_eq!(ps.ac, Some(1));
+        assert_eq!(ps.dc, Some(1));
+
+        let mut bom_snap = vec![0xEF, 0xBB, 0xBF];
+        bom_snap.extend_from_slice(
+            br#"{"Scheme":"8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c","PreviousScheme":"381b4222-f694-41f0-9685-ff5bb260df2e","Settings":[]}"#,
+        );
+        let snap: SchemeContentSnapshot =
+            serde_json::from_slice(strip_utf8_bom_bytes(&bom_snap)).expect("parse BOM snapshot");
+        assert_eq!(snap.scheme, "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c");
+        assert_eq!(snap.previous_scheme, "381b4222-f694-41f0-9685-ff5bb260df2e");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -43,7 +43,7 @@ def download(urls, limit, expected):
     raise RuntimeError("No verified source is available: " + "; ".join(failures))
 
 
-def prepare(root, cache, manifest_bytes, expected_sha=MANIFEST_SHA256, expected_version="0.9200", directories=DIRECTORIES, include_background=True):
+def prepare(root, cache, manifest_bytes, expected_sha=MANIFEST_SHA256, expected_version="0.9200", directories=DIRECTORIES, include_background=False):
     if any(d.casefold() == "directxrepair" for d in directories):
         raise ValueError("Standalone DirectX payloads are not public build inputs")
     # VSTO resource paths exceed MAX_PATH in deep Windows checkouts.
@@ -145,7 +145,8 @@ if __name__ == "__main__":
     repository = Path(__file__).resolve().parent.parent
     raw = options.manifest.read_bytes() if options.manifest else download(MANIFEST_URLS, 1024 * 1024, MANIFEST_SHA256)
     cache = options.cache_dir or repository / "_buildcheck/source-assets-cache"
-    original = prepare(repository, cache, raw)
+    # Retired Assets/background.png is intentionally omitted; background.jpg is source-controlled.
+    original = prepare(repository, cache, raw, include_background=False)
     extra_sha = "c90973ae81b01bd33288ccffe915215238bc960519f420410eae867bb627199d"
     extra_urls = ("https://deltaxiaoxi.xin/updates/packages/0.9299/files.json",
         "https://github.com/DRXiaoXi/DeltaNFD/releases/download/v0.9299/DeltaNFD_Files_0.9299.0_x64.json")

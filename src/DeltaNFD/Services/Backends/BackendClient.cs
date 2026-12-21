@@ -188,6 +188,7 @@ internal sealed class BackendClient : IAsyncDisposable, IPageBackendProcess
 
     public static async Task<BackendClient> StartAsync(string moduleId, CancellationToken cancellationToken, PageBackendLease? pageOwner = null)
     {
+        PlayBackendPolicy.Check(moduleId);
         PageBackendSessions.RecheckPage(pageOwner);
         using var pageStart = pageOwner is null ? null : await pageOwner.BeginStartAsync(cancellationToken);
         using var starting = BackendOperationGate.EnterStart();
@@ -216,6 +217,7 @@ internal sealed class BackendClient : IAsyncDisposable, IPageBackendProcess
         Process process;
         try
         {
+            PlayBackendPolicy.Check(moduleId);
             process = Process.Start(startInfo)
                       ?? throw new BackendContractException($"无法启动官方后端 {spec.DisplayName}。");
         }
@@ -265,6 +267,7 @@ internal sealed class BackendClient : IAsyncDisposable, IPageBackendProcess
         try
         {
             await client.HandshakeAsync(executable, expectedHash, cancellationToken);
+            PlayBackendPolicy.Check(moduleId);
             client.StartReader();
             BackendSessions.Register(client);
             return client;
@@ -552,6 +555,7 @@ internal sealed class BackendClient : IAsyncDisposable, IPageBackendProcess
         await _invokeGate.WaitAsync(cancellationToken);
         try
         {
+            PlayBackendPolicy.Check(ModuleId);
             PageBackendSessions.RecheckPage(_pageOwner);
             using var pageCommand = _pageOwner?.BeginCommand(this);
             if (ModuleId == BackendModules.System && command is BackendCommands.SystemDefenderPreflight
@@ -614,6 +618,7 @@ internal sealed class BackendClient : IAsyncDisposable, IPageBackendProcess
             var invoke = new BackendInvoke(command, argsElement);
             var invokeFrame = BackendMessages.EncodeInvoke(_spec.Id, _sessionId, requestId, invoke);
             using var sending = BackendOperationGate.EnterStart();
+            PlayBackendPolicy.Check(ModuleId);
             // 写前执行意图：可能写入系统的命令在发送前先落盘，前端崩溃也能留下未知证据。
             var mutating = BackendModules.RequiresWriteIntent(_spec.Id, command);
             if (mutating)

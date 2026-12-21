@@ -117,7 +117,7 @@
                     <NavigationViewItem.Icon><PathIcon ui:DeskToolIcons.Key="spoof" Width="18" Height="18"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItemHeader Content="游戏与组件"/>
-                <NavigationViewItem Tag="gamemods" Content="游戏改动" ToolTipService.ToolTip="管理全屏优化设置与洲洲时刻录制组件">
+                <NavigationViewItem Tag="gamemods" Content="游戏改动" ToolTipService.ToolTip="管理全屏优化、洲洲时刻录制组件与 NVIDIA Reflex 修复">
                     <NavigationViewItem.Icon><PathIcon ui:DeskToolIcons.Key="gamemods" Width="18" Height="18"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem x:Name="RuntimeNavigationItem" Tag="runtime" Content="运行库" ToolTipService.ToolTip="检查并修复游戏所需的 VC++ 与 DirectX 运行库">
@@ -125,6 +125,13 @@
                 </NavigationViewItem>
                 <NavigationViewItem Tag="ace" Content="ACE 相关" ToolTipService.ToolTip="检查与清理异常的反作弊残留组件">
                     <NavigationViewItem.Icon><PathIcon ui:DeskToolIcons.Key="ace" Width="18" Height="18"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItemHeader Content="工具"/>
+                <NavigationViewItem Tag="fsr4" Content="FSR4" ToolTipService.ToolTip="管理 FSR 4.1.1 游戏组件，监视并还原游戏文件">
+                    <NavigationViewItem.Icon><PathIcon ui:DeskToolIcons.Key="fsr4" Width="18" Height="18"/></NavigationViewItem.Icon>
+                </NavigationViewItem>
+                <NavigationViewItem Tag="deltagc" Content="卡顿检测" ToolTipService.ToolTip="查看对局日志、GC 卡顿和性能趋势">
+                    <NavigationViewItem.Icon><PathIcon ui:DeskToolIcons.Key="deltagc" Width="18" Height="18"/></NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItemHeader Content="系统与恢复"/>
                 <NavigationViewItem Tag="system" Content="系统优化" ToolTipService.ToolTip="安全调整 Windows 性能项，修改前自动备份原值">

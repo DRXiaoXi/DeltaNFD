@@ -45,7 +45,8 @@ internal sealed class GameProcessMonitor : IDisposable
     {
         _fallback.SetEnabled(_state.CanUseReadOnlyFallback);
         var running = _state.DeltaRunning;
-        Backends.PageBackendSessions.Manager.ObserveDelta(running);
+        Backends.PageBackendSessions.Manager.ObserveGames(running,
+            GameTargetService.Default.IsCustom ? _state.TargetRunning : false);
         if (DeltaRunning != running)
         {
             DeltaRunning = running;

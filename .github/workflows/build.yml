@@ -65,6 +65,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "Deployment encoding negative-case regression" }
           & tools/InstallerNoLaunchChecks.ps1
           if ($LASTEXITCODE -ne 0) { throw "Actual setup preflight regression" }
+          & tools/InstallerSafetyChecks.ps1
+          if (-not $? -or ($LASTEXITCODE -and $LASTEXITCODE -ne 0)) { throw "Installer safety checks regression" }
 
       - name: Check source repository boundaries
         run: |
@@ -420,3 +422,22 @@ jobs:
         run: |
           dotnet run --project tools/McpBridgeChecks -c Release
           if ($LASTEXITCODE -ne 0) { throw "Agent bridge regression" }
+
+      - name: NativeAOT slim publish, PE VC++ CRT import audit, and DotNetLayoutCheck
+        shell: pwsh
+        run: |
+          $pubOut = Join-Path $env:RUNNER_TEMP 'deltanfd-ci-publish-slim'
+          $pubArt = Join-Path $env:RUNNER_TEMP 'deltanfd-ci-publish-artifacts'
+          if (Test-Path -LiteralPath $pubOut) { Remove-Item -LiteralPath $pubOut -Recurse -Force }
+          # Runs NativeAOT slim publish, forbids leaked PDB/CoreCLR/ML files, runs DeltaPeImportAudit
+          # across all shipped .exe/.dll binaries, executes DotNetLayoutCheck (including isolated
+          # --describe/--catalog native startup), and runs driver_payloads.py audit-layout.
+          & installer/publish-selfcontained.ps1 `
+            -OutDir $pubOut `
+            -ArtifactsRoot $pubArt `
+            -Configuration Release `
+            -PublishAot true `
+            -IncludeBundledRuntimes false `
+            -CargoOffline false `
+            -CleanStaging
+          if (-not $? -or ($LASTEXITCODE -and $LASTEXITCODE -ne 0)) { throw "NativeAOT slim publish / PE import audit / DotNetLayoutCheck failed" }

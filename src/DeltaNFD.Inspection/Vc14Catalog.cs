@@ -30,7 +30,7 @@ internal static class Vc14CatalogInspection
         // Only 14.44 is the current installation baseline; 14.42 is a retired baseline.
         Version.TryParse(version, out var v);
         if (name.Contains("Visual C++ v14", StringComparison.OrdinalIgnoreCase)
-            || v is { Major: 14, Minor: 50 or 51 })
+            || v is { Major: 14, Minor: 50 or 51 or 52 })
             return Vc14Severity.Evaluation;
         if (v is { Major: 14, Minor: 44 })
             return Vc14Severity.Normal;

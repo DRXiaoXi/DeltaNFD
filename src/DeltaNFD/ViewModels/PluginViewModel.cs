@@ -104,7 +104,13 @@ public sealed class PluginViewModel : INotifyPropertyChanged
     public bool TryAuthorize(IReadOnlyList<string> confirmations, out string error)
     {
         if (Selected is not { } item) { error = "请先选择一个插件。"; return false; }
-        if (!_manager.TryAuthorize(item.Id, confirmations, out _, out error)) return false;
+        return TryAuthorize(item, confirmations, out error);
+    }
+
+    public bool TryAuthorize(PluginListItem target, IReadOnlyList<string> confirmations, out string error)
+    {
+        if (target is null) { error = "请先选择一个插件。"; return false; }
+        if (!_manager.TryAuthorize(target.Id, confirmations, out _, out error)) return false;
         Refresh();
         return true;
     }
@@ -113,7 +119,13 @@ public sealed class PluginViewModel : INotifyPropertyChanged
     public bool TryDisable(out string error)
     {
         if (Selected is not { } item) { error = "请先选择一个插件。"; return false; }
-        if (!_manager.TrySetEnabled(item.Id, enabled: false, out _, out error)) return false;
+        return TryDisable(item, out error);
+    }
+
+    public bool TryDisable(PluginListItem target, out string error)
+    {
+        if (target is null) { error = "请先选择一个插件。"; return false; }
+        if (!_manager.TrySetEnabled(target.Id, enabled: false, out _, out error)) return false;
         Refresh();
         return true;
     }
@@ -121,7 +133,13 @@ public sealed class PluginViewModel : INotifyPropertyChanged
     public bool TryUninstall(out string error)
     {
         if (Selected is not { } item) { error = "请先选择一个插件。"; return false; }
-        if (!_manager.TryUninstall(item.Id, out error)) return false;
+        return TryUninstall(item, out error);
+    }
+
+    public bool TryUninstall(PluginListItem target, out string error)
+    {
+        if (target is null) { error = "请先选择一个插件。"; return false; }
+        if (!_manager.TryUninstall(target.Id, out error)) return false;
         Refresh();
         return true;
     }

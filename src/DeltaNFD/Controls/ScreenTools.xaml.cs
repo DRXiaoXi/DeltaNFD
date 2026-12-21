@@ -240,7 +240,7 @@ public sealed partial class ScreenTools : UserControl
         catch (Exception ex) { if (_attached && g==_generation) Feedback.Text=ex.Message; }
     }
     private async Task<bool> ConfirmEarlyRestoreAsync(string title,string body) => XamlRoot is not null && await new ContentDialog
-    { XamlRoot=XamlRoot,Title=title, Content=body, PrimaryButtonText="确认", CloseButtonText="取消", DefaultButton=ContentDialogButton.Close }.ShowAsync()==ContentDialogResult.Primary;
+    { XamlRoot=XamlRoot,Title=title, Content=body, PrimaryButtonText="确认", CloseButtonText="取消", DefaultButton=ContentDialogButton.Close }.ShowWithBackendRecoveryAsync()==ContentDialogResult.Primary;
     // A native Click covers pointer, keyboard and UI Automation. Assigning IsChecked while hydrating,
     // rolling back, or rendering an unknown (indeterminate) value does not raise Click.
     private void ModeFollow_Click(object sender,RoutedEventArgs e)=>SavePreference(resolution:true,linkClick:true);
@@ -360,7 +360,7 @@ public sealed partial class ScreenTools : UserControl
         try
         {
             var choice=await new ContentDialog {XamlRoot=XamlRoot,Title="保留当前显示模式？",Content="仅归档这一次待核对记录，不切换显示模式；以后不会再自动尝试还原这份记录。",
-                PrimaryButtonText="保留并归档",CloseButtonText="继续保留记录",DefaultButton=ContentDialogButton.Close}.ShowAsync();
+                PrimaryButtonText="保留并归档",CloseButtonText="继续保留记录",DefaultButton=ContentDialogButton.Close}.ShowWithBackendRecoveryAsync();
             if (choice==ContentDialogResult.Primary && _attached && g==_generation) await RunAsync(()=>ScreenResolution.KeepExternalAsync(token));
         }
         catch (Exception ex) { if (_attached && g==_generation) Feedback.Text=ex.Message; }

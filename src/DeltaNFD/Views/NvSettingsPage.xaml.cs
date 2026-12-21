@@ -28,42 +28,66 @@ public sealed partial class NvSettingsPage : Page, INotifyPropertyChanged
 
     public NvSettingsPage()
     {
-        NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Enabled;
+        NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Disabled;
         InitializeComponent();
         Loaded += (_, _) =>
         {
             _active = true;
             _pageEpoch++;
+            ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
+            ViewModel.PropertyChanged += OnViewModelPropertyChanged;
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(TargetLabel)));
+            NotifyDerivedProperties();
         };
-        Unloaded += (_, _) => { _active = false; _pageEpoch++; };
-
-        ViewModel.PropertyChanged += (_, e) =>
+        Unloaded += (_, _) =>
         {
-            if (e.PropertyName is nameof(NvSettingsViewModel.EnvironmentReady)
-                or nameof(NvSettingsViewModel.DrsFilesLocked)
-                or nameof(NvSettingsViewModel.LockBusy)
-                or nameof(NvSettingsViewModel.IsLoading)
-                or nameof(NvSettingsViewModel.IsSelectingOption)
-                or nameof(NvSettingsViewModel.IsApplying))
-            {
-                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShowNoNvidia)));
-                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanLock)));
-                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanUnlock)));
-                PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanReset)));
-            }
+            if (IsLoaded) return;
+            _active = false;
+            _pageEpoch++;
+            ViewModel.PropertyChanged -= OnViewModelPropertyChanged;
         };
+
+        ViewModel.PropertyChanged += OnViewModelPropertyChanged;
+    }
+
+    private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(NvSettingsViewModel.EnvironmentReady)
+            or nameof(NvSettingsViewModel.DrsFilesLocked)
+            or nameof(NvSettingsViewModel.LockBusy)
+            or nameof(NvSettingsViewModel.IsLoading)
+            or nameof(NvSettingsViewModel.IsSelectingOption)
+            or nameof(NvSettingsViewModel.IsApplying))
+        {
+            NotifyDerivedProperties();
+        }
+    }
+
+    private void NotifyDerivedProperties()
+    {
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(ShowNoNvidia)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanLock)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanUnlock)));
+        PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(CanReset)));
     }
 
     private async void RowCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        if (sender is not ComboBox combo || combo.Tag is not uint id) return;
-        var row = ViewModel.Rows.FirstOrDefault(r => r.Id == id);
-        if (row is null || ViewModel.IsLoading || row.SelectedIndex == combo.SelectedIndex) return;
-        // OneWay 回填避免未确认的「开启」先进入待写入状态；取消后立即复原显示。
-        await ViewModel.SelectOptionAsync(row, combo.SelectedIndex, ConfirmRebarAsync);
-        combo.SelectedIndex = row.SelectedIndex;
-        ViewModel.OnRowSelectionChanged();
+        try
+        {
+            if (sender is not ComboBox combo || combo.Tag is not uint id) return;
+            var row = ViewModel.Rows.FirstOrDefault(r => r.Id == id);
+            if (row is null || ViewModel.IsLoading || row.SelectedIndex == combo.SelectedIndex) return;
+            // OneWay 回填避免未确认的「开启」先进入待写入状态；取消后立即复原显示。
+            await ViewModel.SelectOptionAsync(row, combo.SelectedIndex, ConfirmRebarAsync);
+            combo.SelectedIndex = row.SelectedIndex;
+            ViewModel.OnRowSelectionChanged();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("显卡设置选项切换异常", ex);
+            ViewModel.StatusText = "选项切换失败：" + ex.Message;
+        }
     }
 
     private void OpenShaderRecovery_Click(object sender, RoutedEventArgs e)
@@ -83,34 +107,73 @@ public sealed partial class NvSettingsPage : Page, INotifyPropertyChanged
 
     private async void RefreshButton_Click(object sender, RoutedEventArgs e)
     {
-        await ViewModel.LoadAsync();
+        try
+        {
+            await ViewModel.LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Error("显卡设置刷新异常", ex);
+            ViewModel.StatusText = "刷新失败：" + ex.Message;
+        }
     }
 
     private async void ApplyButton_Click(object sender, RoutedEventArgs e)
     {
         var epoch = _pageEpoch;
-        var result = await ViewModel.ApplyChangesAsync(ConfirmRebarAsync);
-        if (_active && epoch == _pageEpoch && result is { Success: false, IsPartial: false, OutcomeUnknown: false })
+        try
         {
-            await ShowErrorAsync(result.Message);
+            var result = await ViewModel.ApplyChangesAsync(ConfirmRebarAsync);
+            if (_active && epoch == _pageEpoch && result is { Success: false, IsPartial: false, OutcomeUnknown: false })
+            {
+                await ShowErrorAsync(result.Message);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("显卡设置应用异常", ex);
+            ViewModel.StatusText = "应用更改失败：" + ex.Message;
+            if (_active && epoch == _pageEpoch) await ShowErrorAsync(ex.Message);
         }
     }
 
     private async void SaveDlssIndicator_Click(object sender, RoutedEventArgs e)
     {
         var epoch = _pageEpoch;
-        var result = await ViewModel.SaveDlssIndicatorAsync();
-        if (_active && epoch == _pageEpoch && result is { Success: false }) await ShowErrorAsync(result.Message);
+        try
+        {
+            var result = await ViewModel.SaveDlssIndicatorAsync();
+            if (_active && epoch == _pageEpoch && result is { Success: false }) await ShowErrorAsync(result.Message);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("DLSS 指示器保存异常", ex);
+            ViewModel.StatusText = "指示器保存失败：" + ex.Message;
+            if (_active && epoch == _pageEpoch) await ShowErrorAsync(ex.Message);
+        }
     }
 
     private async void DisplayContainer_Click(object sender, RoutedEventArgs e) =>
-        await ChangeNvContainerAsync(NvContainerTarget.Display);
+        await SafeChangeNvContainerAsync(NvContainerTarget.Display);
 
     private async void Telemetry_Click(object sender, RoutedEventArgs e) =>
-        await ChangeNvContainerAsync(NvContainerTarget.LegacyTelemetry);
+        await SafeChangeNvContainerAsync(NvContainerTarget.LegacyTelemetry);
 
     private async void LocalSystemContainer_Click(object sender, RoutedEventArgs e) =>
-        await ChangeNvContainerAsync(NvContainerTarget.LocalSystem);
+        await SafeChangeNvContainerAsync(NvContainerTarget.LocalSystem);
+
+    private async Task SafeChangeNvContainerAsync(NvContainerTarget target)
+    {
+        try
+        {
+            await ChangeNvContainerAsync(target);
+        }
+        catch (Exception ex)
+        {
+            Log.Error($"NVIDIA 服务调整异常（{target}）", ex);
+            ViewModel.StatusText = "服务调整失败：" + ex.Message;
+        }
+    }
 
     private async Task ChangeNvContainerAsync(NvContainerTarget target)
     {
@@ -123,7 +186,7 @@ public sealed partial class NvSettingsPage : Page, INotifyPropertyChanged
         };
         async Task<bool> Confirm(bool restore)
         {
-            if (!_active || epoch != _pageEpoch) return false;
+            if (!_active || epoch != _pageEpoch || XamlRoot is null) return false;
             var dialog = new ContentDialog
             {
                 XamlRoot = XamlRoot,
@@ -146,6 +209,7 @@ public sealed partial class NvSettingsPage : Page, INotifyPropertyChanged
     private async Task<bool> ConfirmRebarAsync(string warning)
     {
         var epoch = _pageEpoch;
+        if (!_active || XamlRoot is null) return false;
         var confirm = new ContentDialog
         {
             XamlRoot = XamlRoot,
@@ -161,23 +225,33 @@ public sealed partial class NvSettingsPage : Page, INotifyPropertyChanged
     private async void ResetButton_Click(object sender, RoutedEventArgs e)
     {
         var epoch = _pageEpoch;
-        var confirm = new ContentDialog
+        try
         {
-            XamlRoot = XamlRoot,
-            Title = "恢复游戏设置默认值？",
-            Content = "将删除此游戏驱动配置中本页管理的全部覆盖项（含 DLSS 总开关、各向异性过滤模式、监视器技术与 ReBAR），交还给游戏内选项与驱动默认值。整机 DLSS 指示器不变。确定继续？",
-            PrimaryButtonText = "恢复默认",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close,
-        };
+            if (!_active || XamlRoot is null) return;
+            var confirm = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "恢复游戏设置默认值？",
+                Content = "将删除此游戏驱动配置中本页管理的全部覆盖项（含 DLSS 总开关、各向异性过滤模式、监视器技术与 ReBAR），交还给游戏内选项与驱动默认值。整机 DLSS 指示器不变。确定继续？",
+                PrimaryButtonText = "恢复默认",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close,
+            };
 
-        if (await confirm.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary || !_active || epoch != _pageEpoch)
-            return;
+            if (await confirm.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary || !_active || epoch != _pageEpoch)
+                return;
 
-        var result = await ViewModel.ResetAllAsync();
-        if (_active && epoch == _pageEpoch && result is { Success: false, IsPartial: false, OutcomeUnknown: false })
+            var result = await ViewModel.ResetAllAsync();
+            if (_active && epoch == _pageEpoch && result is { Success: false, IsPartial: false, OutcomeUnknown: false })
+            {
+                await ShowErrorAsync(result.Message);
+            }
+        }
+        catch (Exception ex)
         {
-            await ShowErrorAsync(result.Message);
+            Log.Error("显卡设置恢复默认异常", ex);
+            ViewModel.StatusText = "恢复默认失败：" + ex.Message;
+            if (_active && epoch == _pageEpoch) await ShowErrorAsync(ex.Message);
         }
     }
 
@@ -185,66 +259,109 @@ public sealed partial class NvSettingsPage : Page, INotifyPropertyChanged
     {
         var epoch = _pageEpoch;
         bool IsCurrent() => _active && epoch == _pageEpoch;
-        var result = await ViewModel.ResetProfileForFlickerAsync(async () =>
+        try
         {
-            var confirm = new ContentDialog
+            var result = await ViewModel.ResetProfileForFlickerAsync(async () =>
             {
-                XamlRoot = XamlRoot,
-                Title = "防闪屏性重置？",
-                Content = "请先退出三角洲，并关闭 NVIDIA App、控制面板及其他驱动设置工具。\n\n"
-                    + "将先备份原值，再完整恢复三角洲专用驱动配置，清除全部用户修改，包括本页未列出的项目、DLSS、ReBAR 等覆盖，以及用户添加的程序关联；用户自行建立的配置可能被移除。\n\n"
-                    + "全局设置仍会被继承，其他游戏配置和整机 DLSS 指示器不变。本页尚未应用的选择将丢弃。完成后请重新启动游戏，在原问题位置确认效果；不保证修复所有闪屏。",
-                PrimaryButtonText = "备份并重置",
-                CloseButtonText = "取消",
-                DefaultButton = ContentDialogButton.Close,
-            };
-            return await confirm.ShowWithBackendRecoveryAsync() == ContentDialogResult.Primary;
-        }, IsCurrent);
-        if (IsCurrent() && result is { Success: false, OutcomeUnknown: false }) await ShowErrorAsync(result.Message);
+                if (!IsCurrent() || XamlRoot is null) return false;
+                var confirm = new ContentDialog
+                {
+                    XamlRoot = XamlRoot,
+                    Title = "防闪屏性重置？",
+                    Content = "请先退出三角洲，并关闭 NVIDIA App、控制面板及其他驱动设置工具。\n\n"
+                        + "将先备份原值，再完整恢复三角洲专用驱动配置，清除全部用户修改，包括本页未列出的项目、DLSS、ReBAR 等覆盖，以及用户添加的程序关联；用户自行建立的配置可能被移除。\n\n"
+                        + "全局设置仍会被继承，其他游戏配置和整机 DLSS 指示器不变。本页尚未应用的选择将丢弃。完成后请重新启动游戏，在原问题位置确认效果；不保证修复所有闪屏。",
+                    PrimaryButtonText = "备份并重置",
+                    CloseButtonText = "取消",
+                    DefaultButton = ContentDialogButton.Close,
+                };
+                return await confirm.ShowWithBackendRecoveryAsync() == ContentDialogResult.Primary;
+            }, IsCurrent);
+            if (IsCurrent() && result is { Success: false, OutcomeUnknown: false }) await ShowErrorAsync(result.Message);
+        }
+        catch (Exception ex)
+        {
+            Log.Error("防闪屏性重置异常", ex);
+            ViewModel.StatusText = "防闪屏性重置失败：" + ex.Message;
+            if (IsCurrent()) await ShowErrorAsync(ex.Message);
+        }
     }
 
     private async void LockButton_Click(object sender, RoutedEventArgs e)
     {
-        var confirm = new ContentDialog
+        var epoch = _pageEpoch;
+        try
         {
-            XamlRoot = XamlRoot,
-            Title = "锁定驱动配置数据库为只读？",
-            Content = "将把 nvdrsdb0.bin / nvdrsdb1.bin 设为只读：\n\n" +
-                      "· 驱动更新、NVIDIA App、其他工具都无法再改写驱动配置（你的优化不会被重置）\n" +
-                      "· 本工具之后也无法写入设置——需要修改时先回来解锁\n" +
-                      "· 个别驱动在长期无法写库时可能重建数据库，解锁后重新应用即可\n\n确定锁定？",
-            PrimaryButtonText = "锁定",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close,
-        };
+            if (!_active || XamlRoot is null) return;
+            var confirm = new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "锁定驱动配置数据库为只读？",
+                Content = "将把 nvdrsdb0.bin / nvdrsdb1.bin 设为只读：\n\n" +
+                          "· 驱动更新、NVIDIA App、其他工具都无法再改写驱动配置（你的优化不会被重置）\n" +
+                          "· 本工具之后也无法写入设置——需要修改时先回来解锁\n" +
+                          "· 个别驱动在长期无法写库时可能重建数据库，解锁后重新应用即可\n\n确定锁定？",
+                PrimaryButtonText = "锁定",
+                CloseButtonText = "取消",
+                DefaultButton = ContentDialogButton.Close,
+            };
 
-        if (await confirm.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary)
-        {
-            return;
+            if (await confirm.ShowWithBackendRecoveryAsync() != ContentDialogResult.Primary || !_active || epoch != _pageEpoch)
+            {
+                return;
+            }
+
+            var result = await ViewModel.SetLockAsync(true);
+            if (_active && epoch == _pageEpoch && result is { Success: false })
+            {
+                await ShowErrorAsync(result.Message);
+            }
         }
-
-        var result = await ViewModel.SetLockAsync(true);
-        if (result is { Success: false })
+        catch (Exception ex)
         {
-            await ShowErrorAsync(result.Message);
+            Log.Error("锁定驱动配置数据库异常", ex);
+            ViewModel.LockStatusText = "锁定失败：" + ex.Message;
+            if (_active && epoch == _pageEpoch) await ShowErrorAsync(ex.Message);
         }
     }
 
     private async void UnlockButton_Click(object sender, RoutedEventArgs e)
     {
-        var result = await ViewModel.SetLockAsync(false);
-        if (result is { Success: false })
+        var epoch = _pageEpoch;
+        try
         {
-            await ShowErrorAsync(result.Message);
+            if (!_active) return;
+            var result = await ViewModel.SetLockAsync(false);
+            if (_active && epoch == _pageEpoch && result is { Success: false })
+            {
+                await ShowErrorAsync(result.Message);
+            }
+        }
+        catch (Exception ex)
+        {
+            Log.Error("解除驱动配置数据库锁定异常", ex);
+            ViewModel.LockStatusText = "解锁失败：" + ex.Message;
+            if (_active && epoch == _pageEpoch) await ShowErrorAsync(ex.Message);
         }
     }
 
-    private async Task ShowErrorAsync(string message) => await new ContentDialog
+    private async Task ShowErrorAsync(string message)
     {
-        XamlRoot = XamlRoot,
-        Title = "操作失败",
-        Content = message,
-        CloseButtonText = "知道了",
-        DefaultButton = ContentDialogButton.Close,
-    }.ShowWithBackendRecoveryAsync();
+        if (!_active || XamlRoot is null) return;
+        try
+        {
+            await new ContentDialog
+            {
+                XamlRoot = XamlRoot,
+                Title = "操作失败",
+                Content = message,
+                CloseButtonText = "知道了",
+                DefaultButton = ContentDialogButton.Close,
+            }.ShowWithBackendRecoveryAsync();
+        }
+        catch (Exception ex)
+        {
+            Log.Warn("显示显卡设置错误提示失败：" + ex.Message);
+        }
+    }
 }
