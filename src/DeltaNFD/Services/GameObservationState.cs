@@ -28,7 +28,7 @@ internal sealed class GameObservationState : IDisposable
         ?? (_fallback is { } sample && sample.At <= _clock().AddSeconds(2)
             && _clock() - sample.At <= TimeSpan.FromSeconds(10) ? sample.Running : null);
 
-    // Only the Delta page restriction uses this observation. Never manufacture a backend/automation snapshot.
+    // Read-only Delta presence for page access and display. Never manufacture a backend/automation snapshot.
     internal void AcceptFallback(bool? running, DateTimeOffset at)
     {
         lock (_stateGate)
@@ -38,6 +38,17 @@ internal sealed class GameObservationState : IDisposable
             Notify();
         }
     }
+    // A Delta probe can update presence, but can never establish custom target identity or automation.
+    internal bool? DisplayRunning(bool custom, string executablePath)
+    {
+        if (!custom) return DeltaRunning;
+        var snapshot = Latest;
+        return snapshot is { IsCustomTarget: true, MonitorRunning: true }
+            && !string.IsNullOrWhiteSpace(executablePath)
+            && string.Equals(snapshot.TargetExecutablePath, executablePath, StringComparison.OrdinalIgnoreCase)
+            && Fresh(snapshot, _clock()) && !_blocked() ? snapshot.GameRunning : null;
+    }
+
     internal bool? TargetRunning
     {
         get
@@ -67,7 +78,7 @@ internal sealed class GameObservationState : IDisposable
         {
             if (Volatile.Read(ref _disposed) != 0 || Latest is { } previous && snapshot.UpdatedUtc < previous.UpdatedUtc) return;
             Latest = snapshot;
-            _fallback = null;
+            if (HasBackendObservation) _fallback = null;
             Failure = "";
             if (snapshot.MonitorRunning) AutomationFailure = "";
             Notify();

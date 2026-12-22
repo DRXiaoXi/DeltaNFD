@@ -607,7 +607,7 @@ fn handle_request(req: &Value, app_dir: &str, catalog: &[Value]) -> Option<Value
             Ok(json!({
                 "protocolVersion": proto,
                 "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "DeltaNFD.Mcp", "version": "0.9700.0.0" }
+                "serverInfo": { "name": "DeltaNFD.Mcp", "version": "0.9702.0.0" }
             }))
         }
         "ping" => Ok(json!({})),

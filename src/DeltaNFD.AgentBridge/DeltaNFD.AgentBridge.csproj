@@ -5,8 +5,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
-    <Version>0.9700</Version>
-    <InformationalVersion>Alpha0.97</InformationalVersion>
+    <Version>0.9702</Version>
+    <InformationalVersion>Alpha0.97-RC2</InformationalVersion>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../DeltaNFD.Contracts/DeltaNFD.Contracts.csproj" />

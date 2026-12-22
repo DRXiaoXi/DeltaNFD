@@ -73,7 +73,7 @@
                     </ItemsControl.ItemsPanel>
                     <ItemsControl.ItemTemplate>
                         <DataTemplate x:DataType="vm:BxSectionChipVm">
-                            <ToggleButton Content="{x:Bind Title}" IsChecked="{x:Bind IsSelected, Mode=TwoWay}" Click="BxChip_Click" FontWeight="SemiBold"/>
+                            <ToggleButton Tag="{x:Bind}" Content="{x:Bind Title}" IsChecked="{x:Bind IsSelected, Mode=TwoWay}" Click="BxChip_Click" FontWeight="SemiBold"/>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
                 </ItemsControl>
@@ -108,17 +108,17 @@
                                         </Grid>
                                         <TextBlock Text="{x:Bind Description}" Style="{StaticResource CardDescStyle}" TextWrapping="Wrap"/>
                                     </StackPanel>
-                                    <Button x:Name="BxDetailsButton" x:Load="{x:Bind HasDetails}" Grid.Column="1" Content="{x:Bind DetailsButtonText, Mode=OneWay}" FontSize="11" Padding="10,4" VerticalAlignment="Center" Click="BxDetailsButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
+                                    <Button x:Name="BxDetailsButton" Tag="{x:Bind}" x:Load="{x:Bind HasDetails}" Grid.Column="1" Content="{x:Bind DetailsButtonText, Mode=OneWay}" FontSize="11" Padding="10,4" VerticalAlignment="Center" Click="BxDetailsButton_Click" Style="{StaticResource SecondaryButtonStyle}"/>
                                     <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                                        <Button x:Name="BxSecurityRestoreButton" x:Load="{x:Bind ShowSecurityRestore, Mode=OneWay}" Content="恢复此项" Style="{StaticResource SecondaryButtonStyle}" IsEnabled="{x:Bind CanEdit, Mode=OneWay}" Click="RestoreSecurityItem_Click" ToolTipService.ToolTip="仅准备恢复此项的已备份原值，点击应用更改后执行。"/>
-                                        <ComboBox x:Name="BxGearCombo" x:Load="{x:Bind ShowGearSelector, Mode=OneWay}" MinWidth="150" VerticalAlignment="Center" IsEnabled="{x:Bind CanEdit, Mode=OneWay}" ItemsSource="{x:Bind GearOptions}" SelectedIndex="{x:Bind SelectedGearIndex, Mode=OneWay}" SelectionChanged="GearSelection_Changed">
+                                        <Button x:Name="BxSecurityRestoreButton" Tag="{x:Bind}" x:Load="{x:Bind ShowSecurityRestore, Mode=OneWay}" Content="恢复此项" Style="{StaticResource SecondaryButtonStyle}" IsEnabled="{x:Bind CanEdit, Mode=OneWay}" Click="RestoreSecurityItem_Click" ToolTipService.ToolTip="仅准备恢复此项的已备份原值，点击应用更改后执行。"/>
+                                        <ComboBox x:Name="BxGearCombo" Tag="{x:Bind}" x:Load="{x:Bind ShowGearSelector, Mode=OneWay}" MinWidth="150" VerticalAlignment="Center" IsEnabled="{x:Bind CanEdit, Mode=OneWay}" ItemsSource="{x:Bind GearOptions}" SelectedIndex="{x:Bind SelectedGearIndex, Mode=OneWay}" SelectionChanged="GearSelection_Changed">
                                             <ComboBox.ItemTemplate>
                                                 <DataTemplate x:DataType="tweak:BxGearOption">
                                                     <TextBlock Text="{x:Bind Label}"/>
                                                 </DataTemplate>
                                             </ComboBox.ItemTemplate>
                                         </ComboBox>
-                                        <ToggleSwitch x:Name="BxItemToggle" x:Load="{x:Bind ShowToggle, Mode=OneWay}" VerticalAlignment="Center" IsEnabled="{x:Bind CanEdit, Mode=OneWay}" IsOn="{x:Bind IsOn, Mode=OneWay}" Toggled="BxToggle_Toggled" OnContent="" OffContent="" MinWidth="0" Margin="0" HorizontalAlignment="Right"/>
+                                        <ToggleSwitch x:Name="BxItemToggle" Tag="{x:Bind}" x:Load="{x:Bind ShowToggle, Mode=OneWay}" VerticalAlignment="Center" IsEnabled="{x:Bind CanEdit, Mode=OneWay}" IsOn="{x:Bind IsOn, Mode=OneWay}" Toggled="BxToggle_Toggled" OnContent="" OffContent="" MinWidth="0" Margin="0" HorizontalAlignment="Right"/>
                                     </StackPanel>
                                     <TextBlock Grid.Row="1" Grid.ColumnSpan="3" Text="{x:Bind StateText, Mode=OneWay}" Style="{StaticResource NoteStyle}" FontWeight="SemiBold" TextWrapping="Wrap" Margin="0,8,0,0"/>
                                     <ItemsControl x:Name="BxDetailsList" x:Load="{x:Bind DetailsVisible, Mode=OneWay}" Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3" ItemsSource="{x:Bind Details}" Margin="0,8,0,0">

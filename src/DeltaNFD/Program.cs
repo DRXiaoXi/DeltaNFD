@@ -8,15 +8,8 @@ internal static class Program
     [STAThread]
     private static void Main(string[] args)
     {
-        // The frame host and shortcut-to-an-existing-host need neither XAML nor WinAppRuntime.
-        // Never treat an invalid handoff as a normal launch, especially one with an orphaned active bit.
-        if (args.Length > 0 && args[0] == LowFrameHandoff.Argument)
-        {
-            if (LowFrameHost.ShouldRestore(args)) { InitializeAppSdk(); StartWinUi(); }
-            return;
-        }
-        if ((args.Length == 0 || args is [Services.StartupPresentation.LogonArgument])
-            && LowFrameHost.FocusExisting(foreground: args.Length == 0)) return;
+        // A retired child invocation must never start a second full application.
+        if (args.Length > 0 && args[0] == "--frame-lite-handoff") return;
 
         InitializeAppSdk(); // preserve the original initialization on all pre-existing launch paths
         if (args is [FrameDisplaySession.Argument]) { RunDisplayHelper(); return; }

@@ -50,7 +50,6 @@ public sealed partial class DeltaGcPage : Page
         Scenario.Items.Add("自动推荐");
         _poll.Tick += Poll;
         Services.Backends.PageBackendSessions.Manager.ReducedChanged += OnPlayChanged;
-        PauseRequested += PauseAnalysis;
         Scenario.SelectedIndex = 0;
         Tabs.RegisterPropertyChangedCallback(Controls.DeskSectionPicker.SelectedIndexProperty, (_, _) => { _page = 0; RefreshBody(); });
         if (App.MainWindow is { } main)

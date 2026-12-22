@@ -101,6 +101,7 @@ internal sealed class PageBackendLease(string route)
     {
         lock (_gate) if (!RefreshReviewedExitLocked()) return;
         if (_left) BackendCaller.ReleasePage(Id);
+        else NotifyChanged();
     }
 
     private bool RefreshReviewedExitLocked()
@@ -173,6 +174,21 @@ internal sealed class PageBackendSessionManager : IPageBackendSessionManager
     private volatile bool _reduced;
     internal bool Reduced => _reduced;
     internal const string PauseReason = "帧格或游戏正在运行。请关闭帧格并退出游戏后再使用此功能。";
+    private bool? _targetObservation;
+    internal string? SystemWriteBlocker
+    {
+        get
+        {
+            if (!Reduced && DeltaRunning == false) return null;
+            var reasons = new List<string>(3);
+            if (_frameActive) reasons.Add("帧格已开启，请关闭帧格");
+            if (DeltaRunning == true) reasons.Add("三角洲正在运行，请完全退出游戏");
+            else if (DeltaRunning is null) reasons.Add("三角洲状态未知，请点击「重新确认」");
+            if (_targetActive) reasons.Add(_targetObservation == true
+                ? "自定义目标正在运行，请退出目标游戏" : "自定义目标退出状态待确认，请恢复监控连接");
+            return string.Join("。", reasons) + "。确认后自动恢复编辑。";
+        }
+    }
     internal event Action? ReducedChanged;
 
     internal void ObserveFrame(bool active)
@@ -186,7 +202,8 @@ internal sealed class PageBackendSessionManager : IPageBackendSessionManager
     internal void ObserveGames(bool? delta, bool? target)
     {
         bool targetActive = target ?? _targetActive;
-        if (DeltaRunning == delta && _targetActive == targetActive) return;
+        if (DeltaRunning == delta && _targetActive == targetActive && _targetObservation == target) return;
+        _targetObservation = target;
         _targetActive = targetActive;
         DeltaRunning = delta;
         _deltaActive = delta ?? _deltaActive;
@@ -210,7 +227,7 @@ internal sealed class PageBackendSessionManager : IPageBackendSessionManager
         if (Current is not null) { Current.Changed += NotifyChanged; ApplyState(); }
         NotifyChanged();
     }
-    public void ObserveDelta(bool? running) => ObserveGames(running, null);
+    public void ObserveDelta(bool? running) => ObserveGames(running, _targetObservation);
     private void NotifyChanged() => PageBackendSessions.Notify(Changed);
     private void ApplyState()
     {
@@ -306,10 +323,7 @@ internal static class PageBackendSessions
         if (page is not null && routes.Contains(page.Route)) return page.Service(factory);
         using var unowned = ConstructFor(null); return fallback.Value;
     }
-    internal static string? SystemWriteBlocker => Manager.Reduced ? PageBackendSessionManager.PauseReason
-        : Manager.DeltaRunning == false ? null
-        : Manager.DeltaRunning == true ? "三角洲正在运行，系统优化仅供查看；请退出游戏后执行修改、还原或清理。"
-        : "无法确认三角洲运行状态，系统优化暂时仅供查看。";
+    internal static string? SystemWriteBlocker => Manager.SystemWriteBlocker;
     internal static async Task FinishUnownedAsync(BackendClient? client, PageBackendLease? owner)
     {
         if (owner is not null || client is null || client.RequiresAttention) return;

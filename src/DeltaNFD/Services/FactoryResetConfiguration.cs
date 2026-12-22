@@ -9,10 +9,8 @@ internal sealed class FactoryResetConfiguration(string root)
     private const string ColorPreference = "ColorDisplay/frame-color.json";
     private const string ScreenPreference = "ScreenTools/preferences.json";
     private const string WorkshopEndpoint = "ColorWorkshop/endpoint.txt";
-    // This reset component is also built standalone. Keep the ordinary preference name in one contract.
-    internal const string LowFrameFile = "FrameLowOccupancy.pref";
     // Exact ordinary preferences only; never enumerate profiles, recovery journals, server storage or archives.
-    private static readonly string[] DisplayPreferences = [ColorPreference, ScreenPreference, WorkshopEndpoint, LowFrameFile,
+    private static readonly string[] DisplayPreferences = [ColorPreference, ScreenPreference, WorkshopEndpoint,
         FrameDisplayParticipation.ResolutionFile, FrameDisplayParticipation.ReticleFile, FrameDisplayParticipation.CalibrationFile];
     private static readonly string[] ConfigurationFiles = ["settings.json", "procman-rules.json", "procman-background.json", .. DisplayPreferences];
     private readonly Dictionary<string, string?> _originalDisplayHashes = new(StringComparer.Ordinal);
@@ -89,7 +87,6 @@ internal sealed class FactoryResetConfiguration(string root)
             [ColorPreference] = null,
             [ScreenPreference] = null,
             [WorkshopEndpoint] = null, // Only the client address; no presets, uploads or server data.
-            [LowFrameFile] = null, // Missing is ordinary full WinUI mode; never touch frame recovery evidence.
             [FrameDisplayParticipation.ResolutionFile] = null,
             [FrameDisplayParticipation.ReticleFile] = null,
             [FrameDisplayParticipation.CalibrationFile] = null,

@@ -76,6 +76,7 @@ public sealed partial class FrameService : IFrameService
     private string _gpuSpoofRegistryPath = "";
     private string _gpuSpoofFakeName = "";
     private bool _frameModeActive;
+    private bool _fsrAutoReplaceEnabled;
     private bool _isGameRunning;
     private string _statusText = "";
 
@@ -106,6 +107,7 @@ public sealed partial class FrameService : IFrameService
         RefreshDualCcdArmState();
 
         var startupSettings = AppSettingsStore.Read();
+        _fsrAutoReplaceEnabled = startupSettings.FsrAutoReplaceEnabled;
         if (startupSettings.TempSpoofRestorePending && !automationBlocked)
         {
             // 临时重启生效伪装的收尾：登录后还原原显卡型号
@@ -118,7 +120,9 @@ public sealed partial class FrameService : IFrameService
         }
 
         ServiceLocator.GameMonitor.Tick += OnGameMonitorTick;
+        _isGameRunning = ServiceLocator.GameMonitor.TargetRunning == true;
         ServiceLocator.GameMonitor.StatusChanged += OnObservationStateChanged;
+        FsrMonitor.Changed += OnFsrChanged;
         // 后端状态：显示实际生效状态（游戏运行、内存清理状态文字）。
         Backends.BackendCpuFrameService.Instance.StatusUpdated += OnCpuFrameStatus;
         Backends.BackendProcmanService.Instance.StatusUpdated += OnProcmanStatus;
@@ -137,11 +141,7 @@ public sealed partial class FrameService : IFrameService
             OnPropertyChanged(nameof(GamePowerStatusText));
             OnPropertyChanged(nameof(DwmStatusText));
             _memoryCleanStatusText = string.IsNullOrEmpty(snapshot.MemoryCleanStatus) ? _memoryCleanStatusText : snapshot.MemoryCleanStatus;
-            if (snapshot.GameRunning != _isGameRunning)
-            {
-                _isGameRunning = snapshot.GameRunning;
-                OnPropertyChanged(nameof(IsGameRunning));
-            }
+            // Presence is delivered once by GameProcessMonitor, including the read-only fallback.
             OnPropertyChanged(nameof(MemoryCleanStatusText));
             UpdateStatus();
         }
@@ -741,6 +741,104 @@ public sealed partial class FrameService : IFrameService
         }
     }
 
+    private void OnFsrChanged()
+    {
+        void Refresh()
+        {
+            if (_fsrAutoReplaceEnabled && FsrMonitor.LastEnd is { Error: not null })
+            {
+                _fsrAutoReplaceEnabled = false;
+                try { AppSettingsStore.UpdateRequired(s => s.FsrAutoReplaceEnabled = false); }
+                catch (Exception ex) { Log.Warn("FSR4 停止状态未保存 · " + ex.Message); }
+                OnPropertyChanged(nameof(FsrAutoReplaceEnabled));
+            }
+            OnPropertyChanged(nameof(FsrAutoReplaceStatusText));
+        }
+        if (_dispatcher is null || _dispatcher.HasThreadAccess) Refresh();
+        else _dispatcher.TryEnqueue(Refresh);
+    }
+
+    public bool FsrAutoReplaceEnabled => _fsrAutoReplaceEnabled;
+    // Never validate a live swap against the pre-launch hash. The off switch must remain usable.
+    public bool FsrAutoReplaceAvailable => _fsrAutoReplaceEnabled ||
+        (!FsrMonitor.NeedsRestore && FsrMonitor.TryReadSavedPlan(out _, out _));
+    public string FsrAutoReplaceStatusText
+    {
+        get
+        {
+            if (FsrMonitor.Active) return FsrMonitor.Status;
+            if (FsrMonitor.NeedsRestore) return "还原待核对，请打开 FSR4 页。";
+            if (!_fsrAutoReplaceEnabled && FsrMonitor.LastEnd?.Error != null) return "监控已停止，请在 FSR4 页查看原因。";
+            if (!FsrMonitor.TryReadSavedPlan(out _, out var reason)) return reason;
+            if (!_fsrAutoReplaceEnabled) return "已配置，可在帧格中启用";
+            return _frameModeActive ? "监控未运行，请核对后重新开启。" : "已启用，等待开启帧格";
+        }
+    }
+
+    public async Task<OperationResult> SetFsrAutoReplaceAsync(bool enabled)
+    {
+        if (enabled)
+        {
+            if (FsrMonitor.Active) return OperationResult.Ok(FsrMonitor.Status);
+            if (FsrMonitor.NeedsRestore) return OperationResult.Fail("请先在 FSR4 页核对还原。");
+            if (!FsrMonitor.TryReadSavedPlan(out var plan, out var reason))
+            {
+                _fsrAutoReplaceEnabled = false;
+                SaveSettings();
+                OnPropertyChanged(nameof(FsrAutoReplaceEnabled));
+                OnPropertyChanged(nameof(FsrAutoReplaceStatusText));
+                return OperationResult.Fail(reason);
+            }
+            _fsrAutoReplaceEnabled = true;
+            SaveSettings();
+            OnPropertyChanged(nameof(FsrAutoReplaceEnabled));
+            if (_frameModeActive && !FsrMonitor.Active)
+            {
+                try { FsrMonitor.Start(plan, false); }
+                catch (Exception ex) { _fsrAutoReplaceEnabled = false; SaveSettings(); return OperationResult.Fail("FSR4 自动替换未启动：" + ex.Message); }
+            }
+            OnPropertyChanged(nameof(FsrAutoReplaceStatusText));
+            return OperationResult.Ok("FSR4 自动替换已启用。");
+        }
+
+        var result = await FsrMonitor.StopAndRestoreAsync(TimeSpan.FromSeconds(30));
+        if (!result.Success) return result;
+        _fsrAutoReplaceEnabled = false;
+        SaveSettings();
+        OnPropertyChanged(nameof(FsrAutoReplaceEnabled));
+        OnPropertyChanged(nameof(FsrAutoReplaceStatusText));
+        return OperationResult.Ok("FSR4 自动替换已关闭。");
+    }
+
+    private OperationResult StartFsrAutoReplaceIfReady()
+    {
+        if (!_fsrAutoReplaceEnabled || FsrMonitor.Active) return OperationResult.Ok("");
+        if (FsrMonitor.NeedsRestore) return OperationResult.Fail("请先在 FSR4 页核对还原。");
+        if (!FsrMonitor.TryReadSavedPlan(out var plan, out var reason))
+        {
+            _fsrAutoReplaceEnabled = false;
+            SaveSettings();
+            OnPropertyChanged(nameof(FsrAutoReplaceEnabled));
+            OnPropertyChanged(nameof(FsrAutoReplaceStatusText));
+            FsrMonitor.Note("FSR4 自动替换已关闭 · " + reason);
+            return OperationResult.Ok("FSR4 自动替换已关闭：" + reason);
+        }
+        try
+        {
+            if (!FsrMonitor.Active) FsrMonitor.Start(plan, false);
+            OnPropertyChanged(nameof(FsrAutoReplaceStatusText));
+            return OperationResult.Ok("FSR4 自动替换已随帧格启动。");
+        }
+        catch (Exception ex)
+        {
+            _fsrAutoReplaceEnabled = false;
+            SaveSettings();
+            OnPropertyChanged(nameof(FsrAutoReplaceEnabled));
+            OnPropertyChanged(nameof(FsrAutoReplaceStatusText));
+            return OperationResult.Fail("FSR4 自动替换未启动：" + ex.Message);
+        }
+    }
+
     internal void RefreshActiveState() => ApplyActiveState(AppSettingsStore.Read().FrameModeActive);
 
     private void ApplyActiveState(bool value)
@@ -1006,7 +1104,12 @@ public sealed partial class FrameService : IFrameService
 
         // 游戏节能 / 临时优化 / 电源锁定：由后端执行。
         var execution = await SyncBackendExecutionAsync();
-        var notes = ccd.Message + execution.Message;
+        var fsr = execution.Success && !execution.IsPartial && !execution.OutcomeUnknown && ccd.Success && !ccd.IsPartial && !ccd.OutcomeUnknown
+            ? StartFsrAutoReplaceIfReady()
+            : OperationResult.Ok("");
+        var notes = ccd.Message + execution.Message + " " + fsr.Message;
+        if (!fsr.Success)
+            return new OperationResult { Success = true, IsPartial = true, Message = "帧格已开启，但 FSR4 自动替换未启动。" + notes };
         if (!execution.Success || !ccd.Success || ccd.IsPartial || ccd.OutcomeUnknown)
             return new OperationResult { Success = true, IsPartial = true,
                 RequiresReboot = useSpoof && GpuSpoofApplyMode == GpuSpoofApplyMode.Reboot,
@@ -1081,6 +1184,12 @@ public sealed partial class FrameService : IFrameService
         }
 
         Log.Info("── 退出一键帧格模式 ──");
+        var fsrStop = await FsrMonitor.StopAndRestoreAsync(TimeSpan.FromSeconds(30));
+        if (!fsrStop.Success)
+        {
+            StatusText = fsrStop.Message;
+            return OperationResult.Fail("FSR4 自动替换尚未完成还原，帧格保持开启。" + fsrStop.Message);
+        }
         var useSpoof = IsGpuSpoofInFrame;
         var skippedReload = false;
         var needsDisplayConfirm = false;
@@ -1613,6 +1722,7 @@ public sealed partial class FrameService : IFrameService
         _gpuSpoofRegistryPath = s.GpuSpoofRegistryPath;
         _gpuSpoofFakeName = s.GpuSpoofFakeName;
         _frameModeActive = s.FrameModeActive;
+        _fsrAutoReplaceEnabled = s.FsrAutoReplaceEnabled;
     }
 
     private void SaveSettings()
@@ -1647,6 +1757,7 @@ public sealed partial class FrameService : IFrameService
                 s.FrameNicPowerSavingOffEnabled = _nicPowerSavingOff;
                 s.FrameUsbSuspendOffEnabled = _usbSuspendOff;
                 s.FramePcieAspmOffEnabled = _pcieAspmOff;
+                s.FsrAutoReplaceEnabled = _fsrAutoReplaceEnabled;
             });
         }
     }

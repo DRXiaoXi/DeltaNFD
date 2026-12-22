@@ -4,7 +4,7 @@
     <IsAotCompatible>true</IsAotCompatible>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.9700</Version>
-    <InformationalVersion>Alpha0.97</InformationalVersion>
+    <Version>0.9702</Version>
+    <InformationalVersion>Alpha0.97-RC2</InformationalVersion>
   </PropertyGroup>
 </Project>

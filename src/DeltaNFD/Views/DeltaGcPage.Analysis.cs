@@ -33,17 +33,6 @@ public sealed partial class DeltaGcPage
 
     private readonly List<Process> _professional = [];
     private static bool PlayActive => PageBackendSessions.Manager.Reduced;
-    private static event Action? PauseRequested;
-    private static readonly HashSet<Task> ClosingWindows = [];
-    private static bool _closeFailed;
-    internal static async Task<bool> PauseForLowFrameAsync()
-    {
-        _closeFailed = false;
-        PauseRequested?.Invoke();
-        await Task.WhenAll(ClosingWindows.ToArray());
-        return !_closeFailed;
-    }
-
     private void OnPlayChanged()
     {
         if (!PlayActive) return;
@@ -69,9 +58,7 @@ public sealed partial class DeltaGcPage
         _hud?.Close();
         foreach (var process in _professional.ToArray())
         {
-            var closing = CloseProfessionalAsync(process);
-            ClosingWindows.Add(closing);
-            _ = ForgetWindowAsync(closing);
+            _ = CloseProfessionalAsync(process);
         }
         _binding = true;
         try
@@ -85,12 +72,6 @@ public sealed partial class DeltaGcPage
         ToolTipService.SetToolTip(SourceLine, null);
         SourceLine.Text = "分析会话已关闭。结束帧格并退出游戏后，请重新载入日志。";
         Render();
-    }
-
-    private static async Task ForgetWindowAsync(Task closing)
-    {
-        try { await closing; }
-        finally { ClosingWindows.Remove(closing); }
     }
 
     // Only close the professional windows launched by this page, never an unrelated standalone tool.
@@ -111,7 +92,6 @@ public sealed partial class DeltaGcPage
         catch (Exception ex)
         {
             Log.Warn("卡顿检测专业窗口未确认退出：" + ex.Message);
-            _closeFailed = true;
             if (!_closed) { _professional.Add(process); return; }
         }
         process.Dispose();
@@ -120,7 +100,6 @@ public sealed partial class DeltaGcPage
     private void Shutdown()
     {
         PageBackendSessions.Manager.ReducedChanged -= OnPlayChanged;
-        PauseRequested -= PauseAnalysis;
         foreach (var process in _professional) process.Dispose();
         _professional.Clear();
         _closed = true;

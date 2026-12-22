@@ -29,6 +29,8 @@ public sealed class AppSettings
     public string GpuSpoofRegistryPath { get; set; } = "";
     public string GpuSpoofFakeName { get; set; } = "";
     public bool FrameModeActive { get; set; }
+    /// <summary>帧格页的 FSR4 自动替换偏好。开启前必须在 FSR4 页完成官签 DLL 与游戏目录核对。</summary>
+    public bool FsrAutoReplaceEnabled { get; set; }
     // Null migrates a previously enabled session; fresh installations never enable system changes on their own.
     public bool? FrameResumeOnAppStart { get; set; }
     public bool FrameStartupRecoveryPending { get; set; }

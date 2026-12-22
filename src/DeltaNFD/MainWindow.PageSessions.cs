@@ -118,7 +118,6 @@ public sealed partial class MainWindow
     {
         UpdatePageAvailability();
         ReturnFromRestrictedPlayerPage();
-        if (ContentFrame.Content is SystemOptimizePage system) system.RefreshGameReadOnlyState();
     }
     private void OnGameObservationStatus() => UpdatePageAvailability();
     private async void GameStateRetry_Click(object sender, Microsoft.UI.Xaml.RoutedEventArgs e)
@@ -129,7 +128,6 @@ public sealed partial class MainWindow
     {
         UpdatePageAvailability();
         ReturnFromRestrictedPlayerPage();
-        if (ContentFrame.Content is SystemOptimizePage page) page.RefreshGameReadOnlyState();
     });
     internal void ReportPageOperationResult(string title, string message) => DispatcherQueue.TryEnqueue(() =>
     { PageOperationResult.Title = title; PageOperationResult.Message = message; PageOperationResult.IsOpen = true; });
@@ -168,7 +166,7 @@ public sealed partial class MainWindow
         GamePageRestriction.IsOpen = reduced || running != false;
         GamePageRestriction.Title = reduced ? "帧格或游戏运行期间的功能限制" : "三角洲运行状态待确认";
         GamePageRestriction.Message = reduced
-            ? "仅保留帧格和进程管理后端。卡顿检测、显卡设置和维护操作已暂停，系统优化仅供查看。关闭帧格并退出游戏后可重新使用。"
+            ? "系统优化仅供查看，卡顿检测、显卡设置和维护操作已暂停。" + PageBackendSessions.SystemWriteBlocker
             : ServiceLocator.GameMonitor.StatusDetail + " 系统优化暂时仅供查看，其他维护栏目确认后开放。";
         GameStateRetryButton.Visibility = running is null ? Microsoft.UI.Xaml.Visibility.Visible : Microsoft.UI.Xaml.Visibility.Collapsed;
         GameStateRetryButton.IsEnabled = !ServiceLocator.GameMonitor.IsConnecting;

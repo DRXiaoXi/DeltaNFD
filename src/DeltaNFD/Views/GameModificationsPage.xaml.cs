@@ -53,7 +53,7 @@ public sealed partial class GameModificationsPage : Page
     {
         if (_busy) return;
         SetBusy(true);
-        try { await ReadStatesAsync(); }
+        try { await Task.WhenAll(RefreshReflexAsync(), ReadStatesAsync()); }
         catch (Exception ex) { StatusBar.Title = "读取未完成"; StatusBar.Message = ex.Message; StatusBar.Severity = InfoBarSeverity.Warning; }
         finally { SetBusy(false); }
     }

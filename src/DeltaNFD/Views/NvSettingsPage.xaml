@@ -109,7 +109,7 @@
                                                         <RowDefinition Height="Auto"/>
                                                     </Grid.RowDefinitions>
                                                     <StackPanel Spacing="2" VerticalAlignment="Center">
-                                                        <TextBlock Text="{x:Bind Title}" TextWrapping="Wrap" Style="{StaticResource H3Style}" ui:HelpTip.Text="{x:Bind TitleHelpText}"/>
+                                                        <TextBlock Text="{x:Bind Title}" TextWrapping="Wrap" Style="{StaticResource H3Style}"/>
                                                         <TextBlock Text="{x:Bind Description}" Visibility="{x:Bind ShowDescription}" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
                                                         <TextBlock Text="{x:Bind StateText, Mode=OneWay}" TextWrapping="Wrap" Style="{StaticResource CaptionStyle}"/>
                                                     </StackPanel>

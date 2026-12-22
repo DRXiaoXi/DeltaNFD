@@ -49,7 +49,7 @@
                 </StackPanel>
             </Border>
         </Grid>
-        <NavigationView x:Name="NavView" Grid.Row="1" PaneDisplayMode="Auto" OpenPaneLength="240" CompactPaneLength="48" Background="Transparent" CornerRadius="0"
+        <NavigationView x:Name="NavView" KeyboardAcceleratorPlacementMode="Hidden" Grid.Row="1" PaneDisplayMode="Auto" OpenPaneLength="240" CompactPaneLength="48" Background="Transparent" CornerRadius="0"
                         CompactModeThresholdWidth="0" ExpandedModeThresholdWidth="900" IsTitleBarAutoPaddingEnabled="False"
                         IsBackButtonVisible="Collapsed" IsSettingsVisible="False" AlwaysShowHeader="False"
                         ItemInvoked="NavView_ItemInvoked" SelectionChanged="NavView_SelectionChanged" BackRequested="NavView_BackRequested"

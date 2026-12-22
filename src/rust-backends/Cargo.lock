@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "backend-ace"
-version = "0.9700.0"
+version = "0.9702.0"
 dependencies = [
  "base64",
  "delta-v1-backend-sdk",
@@ -17,7 +17,7 @@ dependencies = [
 
 [[package]]
 name = "backend-cpuframe"
-version = "0.9700.0"
+version = "0.9702.0"
 dependencies = [
  "delta-v1-backend-sdk",
  "serde",
@@ -29,7 +29,7 @@ dependencies = [
 
 [[package]]
 name = "backend-gpu"
-version = "0.9700.0"
+version = "0.9702.0"
 dependencies = [
  "delta-v1-backend-sdk",
  "serde",
@@ -41,7 +41,7 @@ dependencies = [
 
 [[package]]
 name = "backend-procman"
-version = "0.9700.0"
+version = "0.9702.0"
 dependencies = [
  "delta-v1-backend-sdk",
  "serde",
@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "backend-runtime"
-version = "0.9700.0"
+version = "0.9702.0"
 dependencies = [
  "delta-v1-backend-sdk",
  "serde",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "backend-system"
-version = "0.9700.0"
+version = "0.9702.0"
 dependencies = [
  "delta-v1-backend-sdk",
  "serde",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "delta-v1-backend-sdk"
-version = "0.9700.0"
+version = "0.9702.0"
 dependencies = [
  "base64",
  "serde",
@@ -135,7 +135,7 @@ dependencies = [
 
 [[package]]
 name = "delta-v1-contract-probe"
-version = "0.9700.0"
+version = "0.9702.0"
 dependencies = [
  "delta-v1-backend-sdk",
  "serde_json",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "file-updater"
-version = "0.9700.0"
+version = "0.9702.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -232,7 +232,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 
 [[package]]
 name = "mcp-host"
-version = "0.9700.0"
+version = "0.9702.0"
 dependencies = [
  "serde",
  "serde_json",

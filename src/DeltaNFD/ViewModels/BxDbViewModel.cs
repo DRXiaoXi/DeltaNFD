@@ -871,6 +871,8 @@ public partial class BxDbViewModel : ObservableObject
         Items.Clear();
         foreach (var row in rows)
         {
+            // A game or frame transition may have occurred while awaiting section data.
+            row.GameReadOnly = GameReadOnly;
             Items.Add(row);
         }
     }

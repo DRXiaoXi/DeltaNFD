@@ -176,6 +176,12 @@ public interface IFrameService : INotifyPropertyChanged
     /// <summary>帧格模式当前是否处于激活状态（激活期间显卡可能处于伪装状态）。</summary>
     bool FrameModeActive { get; }
 
+    /// <summary>FSR4 自动替换偏好，以及帧格页显示的简短状态。</summary>
+    bool FsrAutoReplaceEnabled { get; }
+    bool FsrAutoReplaceAvailable { get; }
+    string FsrAutoReplaceStatusText { get; }
+    Task<OperationResult> SetFsrAutoReplaceAsync(bool enabled) => Task.FromResult(OperationResult.Fail("当前帧格服务不支持 FSR4 自动替换。"));
+
     /// <summary>帧格功能开关是否允许编辑（帧格模式激活期间锁定，需先退出）。</summary>
     bool FeaturesEditable { get; }
 

@@ -33,24 +33,22 @@ public sealed class GameProcessService : IGameProcessService
         var monitor = ServiceLocator.GameMonitor;
         monitor.Tick += OnGameMonitorTick;
         OnGameMonitorTick(monitor.IsRunning, monitor.ProcessId);
-        // 后端状态：显示实际生效的游戏运行态（前端不再自行枚举目标进程）。
-        Backends.BackendCpuFrameService.Instance.StatusUpdated += OnCpuFrameStatus;
+        monitor.StatusChanged += OnObservationStatusChanged;
     }
 
-    private void OnCpuFrameStatus(CpuFrameStatusSnapshot snapshot)
+    private (bool? Running, bool High)? _lastPresence;
+    private void OnObservationStatusChanged()
     {
-        void Apply()
-        {
-            if (snapshot.GameRunning != _isGameRunning)
-            {
-                IsGameRunning = snapshot.GameRunning;
-                StatusText = DescribeStatus();
-            }
-        }
-
-        if (_dispatcher is null || _dispatcher.HasThreadAccess) Apply();
-        else _dispatcher.TryEnqueue(Apply);
+        var monitor = ServiceLocator.GameMonitor;
+        var state = (monitor.TargetRunning, PriorityConfirmed(monitor));
+        if (_lastPresence == state) return;
+        _lastPresence = state;
+        if (_gamePriorityEnabled) StatusText = DescribeStatus();
     }
+
+    private static bool PriorityConfirmed(GameProcessMonitor monitor) =>
+        monitor.Latest is { MonitorRunning: true, GameRunning: true, PriorityEnabled: true, PriorityApplied: "High" }
+        && monitor.ProcessId is not null;
 
     // ---------------- 属性 ----------------
 
@@ -149,7 +147,12 @@ public sealed class GameProcessService : IGameProcessService
     private string DescribeStatus()
     {
         if (!_gamePriorityEnabled) return "进程优先级提升未启用";
-        if (_isGameRunning) return $"{GameTargetService.Default.Current.DisplayName} · 优先级 High（后端维持）";
+        var monitor = ServiceLocator.GameMonitor;
+        if (monitor.TargetRunning is null) return "目标游戏状态待确认，优先级执行状态未知。";
+        if (_isGameRunning)
+            return PriorityConfirmed(monitor)
+                ? $"{GameTargetService.Default.Current.DisplayName} · 优先级 High（后端维持）"
+                : "目标游戏正在运行，优先级执行状态待确认。";
         return "等待目标游戏启动（后端将自动提升优先级）";
     }
 

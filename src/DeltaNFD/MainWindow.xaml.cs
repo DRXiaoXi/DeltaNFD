@@ -77,15 +77,16 @@ public sealed partial class MainWindow : Window
     }
     internal void RefreshFrameRecoveryNotice()
     {
-        FrameRecoveryNotice.IsOpen = AppSettingsStore.Read().FrameStartupRecoveryPending || BackendsNeedFrameReview();
+        FrameRecoveryNotice.IsOpen = AppSettingsStore.Read().FrameStartupRecoveryPending || BackendsNeedFrameReview(includeProcman: true);
         FrameRecoveryNotice.Message = AppSettingsStore.Read().FrameModeActive
             ? "一键帧格有设置尚待核对，建议点击右侧检查还原状态。"
             : "一键帧格当前未开启，建议点击核对上次的电源与后台设置是否已还原。";
     }
 
-    private static bool BackendsNeedFrameReview() => Services.Backends.BackendAttention.Snapshot()
-        .Any(n => n.Module == DeltaNFD.Backends.BackendModules.CpuFrame || LowFrameHost.ReturnToShell.NeedsReview
-            && n.Module == DeltaNFD.Backends.BackendModules.Procman);
+    // Process-manager warnings have their own review path. Only CPU/frame evidence triggers startup power recovery.
+    private static bool BackendsNeedFrameReview(bool includeProcman = false) => Services.Backends.BackendAttention.Snapshot()
+        .Any(n => n.Module == DeltaNFD.Backends.BackendModules.CpuFrame
+            || (includeProcman && n.Module == DeltaNFD.Backends.BackendModules.Procman));
 
     internal void RefreshFrameAfterCancelledShutdown()
     {
@@ -98,9 +99,6 @@ public sealed partial class MainWindow : Window
         try
         {
             if (OfflineModeGuard.BlocksNormalAutomation || ServiceLocator.Frame is not FrameService frame) return;
-            // The successor has already drained, or returned with a specific failure. The visible
-            // review must not be replaced by an automatic retry based on an old persisted active bit.
-            if (LowFrameHost.ReturnToShell is { Restore: true, NeedsReview: true }) return;
             if (BackendsNeedFrameReview() && !AppSettingsStore.Read().FrameStartupRecoveryPending)
                 AppSettingsStore.UpdateRequired(s => s.FrameStartupRecoveryPending = true);
             if (AppSettingsStore.Read().FrameStartupRecoveryPending)
@@ -112,17 +110,9 @@ public sealed partial class MainWindow : Window
             }
             var procmanReady = await Services.Backends.BackendProcmanService.Instance.ActivateSavedRulesAsync();
             await frame.RestorePersistentCpuSchedulingAsync();
-            if (!LowFrameHost.ReturnToShell.Restore && procmanReady && FrameSessionState.CanResume(AppSettingsStore.Read()) && !frame.IsGpuSpoofInFrame
+            if (procmanReady && FrameSessionState.CanResume(AppSettingsStore.Read()) && !frame.IsGpuSpoofInFrame
                 && !AppSettingsStore.Read().TempSpoofRestorePending)
             {
-                if (LowFramePreference.Enabled)
-                {
-                    // A persisted resume choice is not a one-shot handoff or fresh display consent.
-                    RestoreFromTray();
-                    NavigateByTag("frame");
-                    ReportPageOperationResult("帧格等待开启", "已选择低占用模式。请在此确认开启帧格，再切换到小窗。");
-                    return;
-                }
                 var result = await frame.ActivateFrameModeAsync(automatic: true);
                 if (!result.Success || result.IsPartial)
                     Log.Warn("打开软件后帧格未完整开启：" + result.Message);
@@ -147,10 +137,8 @@ public sealed partial class MainWindow : Window
             var cpu = DeltaNFD.Backends.BackendModules.CpuFrame;
             var proc = DeltaNFD.Backends.BackendModules.Procman;
             var pending = Services.Backends.BackendUnconfirmedStore.PendingModules();
-            if (LowFrameHost.ReturnToShell.NeedsReview && pending.Contains(proc))
+            if (pending.Contains(proc) && Services.Backends.BackendUnconfirmedStore.AttentionFingerprint(proc) is not null)
             {
-                // The low host retains the actual failing worker's receipt. Do not route a Procman
-                // failure to an unrelated power-only review or call that a successful recovery.
                 await BackendReviewFlow.RunAsync(Content.XamlRoot, pending.Contains(cpu) ? [proc, cpu] : [proc]);
             }
             else if (pending.Contains(cpu))
@@ -254,11 +242,6 @@ public sealed partial class MainWindow : Window
 
         // A failed update resumes visibly on Settings, without starting game/background automation.
         if (App.PendingFileFallback is not null) NavigateByTag("settings");
-        else if (LowFrameHost.ReturnToShell is { Restore: true } returned)
-        {
-            NavigateByTag("frame");
-            ReportPageOperationResult(returned.NeedsReview ? "低占用模式 · 请核对" : "低占用模式", returned.Message);
-        }
         else NavigateByTag("dashboard");
 
         InitializeWindowPresentation();
@@ -401,7 +384,6 @@ public sealed partial class MainWindow : Window
         }
         _ = CheckGameVersionsAsync(force: true);
         // Win10 now uses a player-supplied DPC EXE; never resume legacy TESTSIGNING/certificate preparation.
-        if (retiredRecovery.Success && !_exitRequested && !_deploymentInProgress) FsrMonitor.ResumeApproved();
         if (retiredRecovery.Success) await InitializeFrameSessionAsync();
         else RefreshFrameRecoveryNotice();
 
@@ -1105,19 +1087,6 @@ public sealed partial class MainWindow : Window
     }
 
     internal void ExitForDeployment() => ExitAfterPreparedHandover();
-
-    // The native frame child requires a clean exit and no revocation after the seal.
-    // If WinUI declines the exit request, keep this window and its independent policy/tray alive.
-    private void RequestLowFrameExit()
-    {
-        FlushWindowPlacement();
-        App.ExitAlreadyPrepared = _exitRequested = true;
-        try { Application.Current.Exit(); }
-        catch { App.ExitAlreadyPrepared = _exitRequested = false; throw; }
-        try { EmergencyPolicyUpdateService.Stop(); } catch (Exception ex) { Log.Warn("退出时停止策略轮询：" + ex.Message); }
-        try { _trayIcon?.Dispose(); } catch (Exception ex) { Log.Warn("退出时移除托盘图标：" + ex.Message); }
-        _trayIcon = null;
-    }
 
     private void ExitAfterPreparedHandover()
     {

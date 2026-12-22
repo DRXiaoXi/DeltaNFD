@@ -62,12 +62,10 @@ internal static class FrameModeFlow
 
     // The UI and MCP share one in-flight confirmation, not a queue of clicks. The service's
     // existing operation lock and backend readiness checks still guard the actual work.
-    private static int _direction; // 0 idle, 1 activate, 2 deactivate, 3 save preference, 4 committed to child
-    internal static bool LowFrameSubmitted => Volatile.Read(ref _direction) == 4;
+    private static int _direction; // 0 idle, 1 activate, 2 deactivate
     internal static string BusyText => Volatile.Read(ref _direction) switch
     {
-        1 => "正在处理开启请求…", 2 => "正在处理关闭请求…", 3 => "正在保存低占用模式选项…",
-        4 => "已提交低占用模式交接，正在退出完整界面…", _ => ""
+        1 => "正在处理开启请求…", 2 => "正在处理关闭请求…", _ => ""
     };
     internal static string LastIssue { get; private set; } = "";
     internal static event Action? SwitchChanged;
@@ -85,23 +83,6 @@ internal static class FrameModeFlow
         if (saved.ResolutionOptions.Enabled)
             text += "\n主显示器试切使用全屏拉伸；超时未确认会尝试还原。";
         return text + "\n手动应用项保留。";
-    }
-
-    internal static async Task<LowFramePreference.Snapshot> SaveLowFramePreferenceAsync(FrameService frame, bool enabled,
-        LowFramePreference.Snapshot reviewed, CancellationToken cancel)
-    {
-        if (!ReferenceEquals(frame, ServiceLocator.Frame) || frame.FrameModeEnabled)
-            throw new InvalidOperationException("请先关闭帧格，再修改低占用模式。");
-        if (enabled && !DeltaNFD.Native.FrameMiniWindow.IsSupported)
-            throw new InvalidOperationException("此版本的低占用小窗仅支持 Windows x64。");
-        if (Interlocked.CompareExchange(ref _direction, 3, 0) != 0)
-            throw new InvalidOperationException("帧格正在处理其他请求，请稍后再修改低占用模式。");
-        try
-        {
-            NotifySwitchChanged();
-            return await Task.Run(() => frame.SetLowFramePreference(enabled, reviewed, cancel), cancel);
-        }
-        finally { Volatile.Write(ref _direction, 0); NotifySwitchChanged(); }
     }
 
     public static Task RunActivateAsync(XamlRoot root, IFrameService frame) => RunToggleAsync(root, frame, true);
@@ -147,7 +128,6 @@ internal static class FrameModeFlow
         finally
         {
             frame.PropertyChanged -= TrackState;
-            // A committed handoff owns this process until exit. Late UI/MCP clicks must not start it again.
             Interlocked.CompareExchange(ref _direction, 0, requested ? 1 : 2);
             NotifySwitchChanged();
         }
@@ -182,10 +162,6 @@ internal static class FrameModeFlow
         var displayFrame = frame as FrameService;
         if (displayFrame is not null && !ReferenceEquals(displayFrame, ServiceLocator.Frame))
         { ReportIssue("帧格服务已变化，请返回帧格页重新确认。"); return; }
-        // Adapters never read the player's preference or gain access to the live window. Only a
-        // real opt-in freezes the settings whose effects the user is about to review.
-        var preference = displayFrame is null ? default : await Task.Run(LowFramePreference.Read);
-        var consentStamp = preference.Enabled ? await Task.Run(LowFrameEngine.GetConfigurationStamp) : "";
         // 硬拦截预检：目标显卡正在驱动显示器（或无法确认）时禁止重载——
         // 禁用正在输出画面的显卡会造成无法恢复的黑屏（内屏直连 dGPU 的机型尤其如此）。
         if (frame.GpuSpoofEnabled && frame.IsGpuSpoofInFrame &&
@@ -203,10 +179,7 @@ internal static class FrameModeFlow
         if (!await canContinue()) return;
         var resolution = saved?.ResolutionOptions;
         var confirmation = BuildActivateConfirmText(frame) + DisplayFollowNote(saved, starting: true);
-        if (preference.Enabled)
-            confirmation += "\n\n低占用模式：完整界面将退出，运行时只保留小窗。关闭帧格后会回到「帧格」页。" +
-                "\n若所选功能需要完整界面，本次不会开启。";
-        if (!await ConfirmAsync(root, "开启一键帧格模式？", confirmation, preference.Enabled))
+        if (!await ConfirmAsync(root, "开启一键帧格模式？", confirmation))
         {
             return;
         }
@@ -220,31 +193,6 @@ internal static class FrameModeFlow
         { ReportIssue("分辨率联动设置已变化，请核对尺寸后重新开启。"); return; }
         if (current != saved)
         { ReportIssue("显示联动设置已变化，请核对后重新开启帧格。"); return; }
-
-        if (displayFrame is not null)
-        {
-            if (await Task.Run(LowFramePreference.Read) != preference)
-            { ReportIssue("低占用模式选项已变化，本次未开启。请重新确认。"); return; }
-            if (preference.Enabled)
-            {
-                if (string.IsNullOrWhiteSpace(consentStamp) || consentStamp != await Task.Run(LowFrameEngine.GetConfigurationStamp))
-                { ReportIssue("确认期间帧格配置已变化，本次未开启。请核对后重试。"); return; }
-                if (!await canContinue()) return;
-                var window = App.MainWindow;
-                var issue = saved is not null && window is not null && window.Content?.XamlRoot == root && window.GetPlayerDeskAvailability("frame").Enabled
-                    ? await window.TryEnterLowFrameAsync(saved!, consentStamp)
-                    : "当前窗口或帧格状态已变化，请返回帧格页重试。";
-                if (issue == "") Volatile.Write(ref _direction, 4);
-                else
-                {
-                    issue = string.IsNullOrWhiteSpace(issue) ? "交接结果未确认，请在完整界面核对后重试。" : issue;
-                    ReportIssue(issue);
-                    await ShowMessageAsync(root, "未切换到低占用模式", issue);
-                }
-                return; // Submitted and denied handoffs alike: never fall through to a second, normal activation.
-            }
-            if (!await canContinue()) return;
-        }
 
         var result = displayFrame is null ? await frame.ActivateFrameModeAsync()
             : await displayFrame.ActivateFrameModeAsync(automatic: false,
@@ -480,15 +428,15 @@ internal static class FrameModeFlow
         return false;
     }
 
-    private static async Task<bool> ConfirmAsync(XamlRoot root, string title, string content, bool lowFrame = false)
+    private static async Task<bool> ConfirmAsync(XamlRoot root, string title, string content)
         => await new ContentDialog
         {
             XamlRoot = root,
             Title = title,
             Content = content,
-            PrimaryButtonText = lowFrame ? "开启并切换到小窗" : "确认",
+            PrimaryButtonText = "确认",
             CloseButtonText = "取消",
-            DefaultButton = lowFrame ? ContentDialogButton.Close : ContentDialogButton.Primary,
+            DefaultButton = ContentDialogButton.Primary,
         }.ShowWithBackendRecoveryAsync() == ContentDialogResult.Primary;
 
     private static async Task AskRebootAsync(XamlRoot root, IFrameService frame, string title, OperationResult result)

@@ -23,6 +23,23 @@ BxDbViewModel Model(params BxItemVm[] rows)
     cache.Clear(); cache["test"] = rows.ToList(); vm.Items.Clear(); foreach (var r in rows) vm.Items.Add(r);
     return vm;
 }
+// A section read may finish after the game has already exited or started.
+var accessRow = Row("access");
+var access = Model(accessRow);
+var publishRows = typeof(BxDbViewModel).GetMethod("ReplaceItems", BindingFlags.NonPublic | BindingFlags.Instance)!;
+accessRow.GameReadOnly = true;
+publishRows.Invoke(access, [new List<BxItemVm> { accessRow }]);
+Check(accessRow.CanEdit && access.ApplyChangesEnabled, "a delayed row must adopt the unlocked page");
+access.GameReadOnly = true;
+accessRow.GameReadOnly = false;
+publishRows.Invoke(access, [new List<BxItemVm> { accessRow }]);
+Check(!accessRow.CanEdit && !access.ApplyChangesEnabled, "a delayed row must adopt the locked page");
+access.GameReadOnly = false;
+Check(accessRow.CanEdit && access.ApplyChangesEnabled, "unlock restores pending intent without submitting");
+await access.ToggleAsync(accessRow, false);
+Check(!access.ApplyChangesEnabled && access.PendingCount == 0, "toggle back clears the pending batch");
+await access.ToggleAsync(accessRow, true);
+Check(access.ApplyChangesEnabled && access.PendingCount == 1, "second toggle enables apply");
 foreach (var scenario in new[] { "cancel", "throw", "cleanup-fail", "cleanup-throw", "success" })
 {
     int applied = 0, cleanup = 0; bool excluded = false; bool? notStarted = null;

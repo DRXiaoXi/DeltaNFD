@@ -6,6 +6,21 @@ namespace DeltaNFD.UnitTests;
 public sealed class GameParityTests
 {
     [Fact]
+    public void Fsr4MonitorKeepsTheOriginalCadence()
+    {
+        Assert.Equal(40, FsrMonitor.PollMilliseconds);
+        Assert.Equal(3000, FsrMonitor.SwapDelayMilliseconds);
+        Assert.Equal(300, FsrMonitor.RestoreDelayMilliseconds);
+        var cycle = new FsrCycle(FsrMonitor.SwapDelayMilliseconds, FsrMonitor.RestoreDelayMilliseconds, false);
+        Assert.Equal(FsrAction.Wait, cycle.Next(0, true, false));
+        Assert.Equal(FsrAction.Wait, cycle.Next(2999, true, false));
+        Assert.Equal(FsrAction.Swap, cycle.Next(3000, true, false));
+        cycle.Applied = true;
+        Assert.Equal(FsrAction.Wait, cycle.Next(3299, false, true));
+        Assert.Equal(FsrAction.Restore, cycle.Next(3599, false, true));
+    }
+
+    [Fact]
     public void WatcherDebouncesStartAndExit()
     {
         var cycle = new FsrCycle(500, 300, false);

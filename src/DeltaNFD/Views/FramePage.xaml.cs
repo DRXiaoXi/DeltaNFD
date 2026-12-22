@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using DeltaNFD.Services;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 
@@ -107,6 +106,7 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
 
     private bool _memoryGuidanceRequested;
+    private bool _fsrPainting, _fsrChanging;
 
     public void ShowAutomaticMemorySettings()
     {
@@ -181,6 +181,40 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
         FrameSrv.NicPowerSavingOffEnabled || FrameSrv.UsbSuspendOffEnabled || FrameSrv.PcieAspmOffEnabled,
         FrameSrv.FrameModeEnabled);
 
+    private void RefreshFsrPresentation()
+    {
+        if (!IsLoaded) return;
+        _fsrPainting = true;
+        try
+        {
+            FsrAutoReplaceToggle.IsOn = FrameSrv.FsrAutoReplaceEnabled;
+            FsrAutoReplaceToggle.IsEnabled = !_fsrChanging && FrameSrv.FsrAutoReplaceAvailable;
+            FsrAutoReplaceStatus.Text = FrameSrv.FsrAutoReplaceStatusText;
+        }
+        finally { _fsrPainting = false; }
+    }
+
+    private async void FsrAutoReplace_Toggled(object sender, RoutedEventArgs e)
+    {
+        if (_fsrPainting || _fsrChanging || sender is not ToggleSwitch toggle || !IsLoaded) return;
+        var requested = toggle.IsOn;
+        _fsrChanging = true;
+        toggle.IsEnabled = false;
+        string? failure = null;
+        try
+        {
+            var result = await FrameSrv.SetFsrAutoReplaceAsync(requested);
+            if (!result.Success) failure = result.Message;
+        }
+        catch (Exception ex) { failure = "FSR4 切换未完成 · " + ex.Message; }
+        finally
+        {
+            _fsrChanging = false;
+            RefreshFsrPresentation();
+            if (IsLoaded && failure != null) FsrAutoReplaceStatus.Text = failure;
+        }
+    }
+
     // 绑定回写可能由界面刷新触发；父功能关闭或帧格激活时不覆盖保存的子选项。
     public bool ResponsivenessSelected
     {
@@ -236,12 +270,14 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
         {
             FrameSrv.PropertyChanged -= OnFramePropertyChanged;
             FrameSrv.PropertyChanged += OnFramePropertyChanged;
-            AttachLowFramePreference();
+            ServiceLocator.GameMonitor.StatusChanged -= UpdateGameDot;
+            ServiceLocator.GameMonitor.StatusChanged += UpdateGameDot;
             GameTargetService.Default.Changed -= OnFrameTargetChanged;
             GameTargetService.Default.Changed += OnFrameTargetChanged;
             FrameSrv.RefreshDualCcdArmState();
             UpdateGameDot();
             RefreshFeaturePresentation();
+            RefreshFsrPresentation();
             _ = LoadFrameBackgroundAsync();
             _ = LoadPowerLockTargetsAsync();
             ShowMemoryGuidanceIfReady();
@@ -250,7 +286,7 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
         {
             if (IsLoaded) return;
             FrameSrv.PropertyChanged -= OnFramePropertyChanged;
-            DetachLowFramePreference();
+            ServiceLocator.GameMonitor.StatusChanged -= UpdateGameDot;
             GameTargetService.Default.Changed -= OnFrameTargetChanged;
         };
         UpdateGameDot();
@@ -260,12 +296,13 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
 
     private void OnFramePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is null or "" or nameof(IFrameService.FrameModeEnabled) or nameof(IFrameService.FeaturesEditable))
-            OnLowFrameStateChanged();
         if (e.PropertyName == nameof(IFrameService.IsGameRunning))
         {
             UpdateGameDot();
         }
+        if (e.PropertyName is null or "" or nameof(IFrameService.FsrAutoReplaceEnabled)
+            or nameof(IFrameService.FsrAutoReplaceAvailable) or nameof(IFrameService.FsrAutoReplaceStatusText))
+            RefreshFsrPresentation();
 
         if (e.PropertyName is null or "" or nameof(IFrameService.FeaturesEditable) or nameof(IFrameService.FrameModeEnabled)
             or nameof(IFrameService.IsGameRunning) or nameof(IFrameService.DwmRestartOnGameStart) or nameof(IFrameService.DwmStatusText)
@@ -367,124 +404,23 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
         FrameSrv.FramePowerLockTargetGuid = item.Guid;
     }
 
-    private LowFramePreference.Snapshot? _lowReviewed;
-    private CancellationTokenSource? _lowVisit;
-    private MainWindow? _lowWindow;
-    private long _lowRead;
-    private bool _lowPainting, _lowSaving, _lowOffline;
-    private string _lowIssue = "";
-
-    private void AttachLowFramePreference()
-    {
-        if (_lowVisit is not null) return;
-        _lowVisit = new();
-        _lowWindow = App.MainWindow;
-        if (_lowWindow is not null) _lowWindow.PlayerDeskAvailabilityChanged += OnLowFrameStateChanged;
-        FrameModeFlow.SwitchChanged += OnLowFrameStateChanged;
-        _ = ReadLowFramePreferenceAsync();
-    }
-
-    private void DetachLowFramePreference()
-    {
-        if (_lowWindow is not null) _lowWindow.PlayerDeskAvailabilityChanged -= OnLowFrameStateChanged;
-        FrameModeFlow.SwitchChanged -= OnLowFrameStateChanged;
-        _lowWindow = null;
-        _lowVisit?.Cancel(); _lowVisit?.Dispose(); _lowVisit = null;
-        ++_lowRead; _lowReviewed = null; _lowSaving = false;
-        LowFrameToggle.IsEnabled = false;
-    }
-
-    private async Task ReadLowFramePreferenceAsync(string feedback = "")
-    {
-        if (_lowVisit is null) return;
-        var revision = ++_lowRead;
-        _lowReviewed = null; _lowIssue = feedback; PaintLowFramePreference();
-        if (FrameSrv is not FrameService) return; // No real preferences are read for a service adapter.
-        try
-        {
-            var value = await Task.Run(() => (Preference: LowFramePreference.Read(), Offline: OfflineModeGuard.BlocksNormalAutomation));
-            if (revision != _lowRead) return;
-            _lowReviewed = value.Preference; _lowOffline = value.Offline;
-        }
-        catch (Exception ex)
-        {
-            if (revision != _lowRead) return;
-            _lowIssue = "低占用模式选项未能读取：" + ex.Message;
-        }
-        PaintLowFramePreference();
-    }
-
-    private void OnLowFrameStateChanged()
-    {
-        if (!DispatcherQueue.HasThreadAccess) { DispatcherQueue.TryEnqueue(OnLowFrameStateChanged); return; }
-        if (_lowVisit is not null) PaintLowFramePreference();
-    }
-
-    private void PaintLowFramePreference()
-    {
-        _lowPainting = true;
-        try
-        {
-            var route = _lowWindow?.GetPlayerDeskAvailability("frame") ?? (Enabled: false, Reason: "窗口尚未准备好。");
-            var busy = FrameModeFlow.BusyText;
-            var supported = DeltaNFD.Native.FrameMiniWindow.IsSupported;
-            const string unsupported = "此版本的低占用小窗仅支持 Windows x64。";
-            var reason = FrameSrv is not FrameService ? "当前服务不支持低占用模式。" : busy.Length > 0 ? busy
-                : FrameSrv.FrameModeEnabled ? "帧格已开启。关闭帧格后可更改此选项。" : !route.Enabled ? route.Reason
-                : _lowReviewed is null ? (_lowIssue.Length == 0 ? "正在读取低占用模式选项…" : "")
-                : _lowOffline ? FrameModeFlow.OfflineMessage : !supported && !_lowReviewed.Value.Enabled ? unsupported : "";
-            LowFrameToggle.IsEnabled = _lowReviewed.HasValue && !_lowSaving && reason.Length == 0;
-            LowFrameToggle.OffContent = _lowReviewed.HasValue ? "未选择" : "待核对";
-            LowFrameToggle.IsOn = _lowReviewed?.Enabled == true;
-            var platformNote = !supported && _lowReviewed?.Enabled == true && reason.Length == 0
-                ? unsupported + "关闭此选项后可使用完整界面。" : "";
-            var status = string.Join("\n", new[] { reason, platformNote, _lowIssue }.Where(s => s.Length > 0));
-            LowFrameStatus.Text = status;
-            LowFrameStatus.Visibility = status.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-            LowFrameRetry.Visibility = _lowIssue.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-            LowFrameRetry.IsEnabled = !_lowSaving && busy.Length == 0;
-            AutomationProperties.SetHelpText(LowFrameToggle, status.Length > 0 ? status : LowFrameDescription.Text);
-        }
-        finally { _lowPainting = false; }
-    }
-
-    private async void LowFrame_Toggled(object sender, RoutedEventArgs e)
-    {
-        if (_lowPainting || _lowVisit is not { } visit || sender is not ToggleSwitch toggle) return;
-        var requested = toggle.IsOn; var admitted = toggle.IsEnabled;
-        PaintLowFramePreference(); // A native click changes IsOn first. Show the verified state until the save succeeds.
-        if (!admitted || !toggle.IsEnabled || _lowSaving || !IsLoaded || FrameSrv is not FrameService frame ||
-            _lowReviewed is not { } reviewed || requested == reviewed.Enabled) return;
-        var token = visit.Token;
-        _lowSaving = true; _lowIssue = ""; PaintLowFramePreference();
-        try
-        {
-            var actual = await FrameModeFlow.SaveLowFramePreferenceAsync(frame, requested, reviewed, token);
-            if (ReferenceEquals(visit, _lowVisit)) _lowReviewed = actual;
-        }
-        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
-        catch (Exception ex)
-        {
-            if (ReferenceEquals(visit, _lowVisit)) await ReadLowFramePreferenceAsync("选项未确认保存：" + ex.Message);
-        }
-        finally
-        {
-            if (ReferenceEquals(visit, _lowVisit)) { _lowSaving = false; PaintLowFramePreference(); }
-            else if (_lowVisit is not null && !_lowSaving) _ = ReadLowFramePreferenceAsync();
-        }
-    }
-
-    private async void LowFrameRetry_Click(object sender, RoutedEventArgs e)
-    {
-        if (IsLoaded && !_lowSaving && FrameModeFlow.BusyText.Length == 0) await ReadLowFramePreferenceAsync();
-    }
-
     private async void FrameRequest_Finished(object? sender, EventArgs e)
     {
-        if (IsLoaded && !FrameModeFlow.LowFrameSubmitted) await LoadFrameBackgroundAsync();
+        if (IsLoaded) await LoadFrameBackgroundAsync();
     }
 
-    private void UpdateGameDot() => GameDotBrush = FrameSrv.IsGameRunning ? GameRunningBrush : GameStoppedBrush;
+    private void UpdateGameDot()
+    {
+        if (!DispatcherQueue.HasThreadAccess) { DispatcherQueue.TryEnqueue(UpdateGameDot); return; }
+        var running = ServiceLocator.GameMonitor.TargetRunning;
+        GameDotBrush = running == true ? GameRunningBrush : GameStoppedBrush;
+        FrameTargetActivity.Text = running switch
+        {
+            true => "已检测到目标游戏运行",
+            false => "目标游戏未运行",
+            null => "目标游戏状态待确认"
+        };
+    }
 
     private static SolidColorBrush MakeBrush(byte r, byte g, byte b) =>
         new(Windows.UI.Color.FromArgb(255, r, g, b));
@@ -524,7 +460,7 @@ public sealed partial class FramePage : Page, INotifyPropertyChanged
                     FrameSrv.DwmRestartOnGameStart = false;
                     FrameSrv.PowerPlanLockEnabled = false;
                     FrameSrv.PowerSaveLatencyEnabled = false;
-                    BeginnerPresetFeedback.Text = "已勾选「低配省资源」（稳帧推荐 + 降低后台 CPU 预留）。需要进一步省内存可打开上方「低占用模式」。";
+                    BeginnerPresetFeedback.Text = "已勾选「低配省资源」（稳帧推荐 + 降低后台 CPU 预留）。";
                     break;
                 case "clear":
                     AppSettingsStore.Update(s => s.FrameAutomaticMemoryEnabled = false);

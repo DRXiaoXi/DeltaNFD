@@ -106,7 +106,9 @@
                         <Border Style="{StaticResource CardBorderStyle}" Padding="16">
                             <StackPanel Spacing="10">
                                 <TextBlock Text="NVIDIA Reflex 冷启动修复" Style="{StaticResource H2Style}"/>
-                                <TextBlock Text="修复冷启动时两个开关不一致的问题。退出游戏后选择模式，确认前可查看当前值。撤销仅移除旧开关，保留所选模式。" TextWrapping="Wrap"/>
+                                <TextBlock x:Name="ReflexStatus" Text="正在读取 Reflex 设置…" Style="{StaticResource BodyStyle}"
+                                           TextWrapping="Wrap" IsTextSelectionEnabled="True" AutomationProperties.LiveSetting="Polite"/>
+                                <TextBlock Text="退出游戏后选择模式以同步两个开关。撤销补键只移除旧开关，保留所选模式。可点击上方「刷新状态」重新读取。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
                                 <ui:DeskFlowPanel Spacing="8" RowSpacing="6">
                                     <Button Content="低延迟" Tag="1" Click="Graphics_Click"/>
                                     <Button Content="低延迟 + 增强" Tag="2" Click="Graphics_Click"/>

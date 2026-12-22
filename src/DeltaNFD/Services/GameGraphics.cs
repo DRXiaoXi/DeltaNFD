@@ -42,7 +42,37 @@ internal static class GameGraphics
         }
     }
 
-    internal static byte[] Reflex(byte[] data, int mode, out string state)
+    internal static byte[] Reflex(byte[] data, int mode, out string state) =>
+        ProcessReflex(data, mode, out state);
+
+    internal static string InspectReflex(byte[] data)
+    {
+        ProcessReflex(data, null, out var state);
+        return state;
+    }
+
+    internal static string ReadReflexStatus(IEnumerable<string> roots)
+    {
+        var results = new List<string>();
+        foreach (var root in roots)
+        {
+            try
+            {
+                var path = Target(root, false);
+                if (new FileInfo(path).Length > 4194304) throw new IOException("配置文件过大。");
+                results.Add(InspectReflex(File.ReadAllBytes(path)) + "\n" + path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                var reason = ex is FileNotFoundException or DirectoryNotFoundException
+                    ? "未找到画质配置，请在游戏中保存画质设置，退出游戏后刷新。" : ex.Message;
+                results.Add($"无法读取 Reflex 设置 · {reason}\n{root}");
+            }
+        }
+        return results.Count == 0 ? "未找到三角洲安装，请先管理游戏目录。" : string.Join("\n\n", results);
+    }
+
+    private static byte[] ProcessReflex(byte[] data, int? mode, out string state)
     {
         if (mode is < -1 or > 2) throw new ArgumentOutOfRangeException(nameof(mode));
         if (data.Length > 4194304 || data.Contains((byte)0)) throw new IOException("不支持的 INI 编码或大小。");
@@ -56,6 +86,7 @@ internal static class GameGraphics
         int end = start;
         while (end < lines.Count && !lines[end].TrimStart().StartsWith('[')) end++;
         var cr = lines[start - 1].EndsWith('\r') ? "\r" : "";
+        bool duplicate = false;
         string Edit(string key, string? value)
         {
             var old = new List<string>();
@@ -73,11 +104,20 @@ internal static class GameGraphics
                 lines.Insert(start, key + "=" + value + cr);
                 end++;
             }
+            duplicate |= old.Count > 1;
             return old.Count == 0 ? "缺失" : string.Join("/", old);
         }
-        var legacy = Edit("NVIDIAReflex", mode < 0 ? "" : mode == 0 ? "False" : "True");
-        var current = Edit("NVIDIAReflexMode", mode < 0 ? null : mode.ToString());
-        state = $"NVIDIAReflexMode = {current}，NVIDIAReflex = {legacy}";
+        var legacy = Edit("NVIDIAReflex", mode is null ? null : mode < 0 ? "" : mode == 0 ? "False" : "True");
+        var current = Edit("NVIDIAReflexMode", mode is null or < 0 ? null : mode.ToString());
+        var label = current switch { "0" => "关闭", "1" => "低延迟", "2" => "低延迟 + 增强", _ => "未确定" };
+        var advice = duplicate ? "存在重复键，请重新选择模式修复"
+            : current is not ("0" or "1" or "2") ? "模式缺失或无效，请选择模式"
+            : legacy == "缺失" ? "旧开关缺失，可选择当前模式补齐"
+            : !bool.TryParse(legacy, out var enabled) || enabled != (current != "0") ? "两个开关不一致，请选择模式修复"
+            : "两个开关一致，无需修复";
+        static string Display(string value) => value.Length > 80 ? value[..80] + "…" : value.Length == 0 ? "空值" : value;
+        state = $"当前模式 · {label}　{advice}\nNVIDIAReflexMode = {Display(current)}，NVIDIAReflex = {Display(legacy)}";
+        if (mode is null) return data;
         
         return Encoding.Latin1.GetBytes(bom + string.Join("\n", lines));
     }
@@ -89,7 +129,7 @@ internal static class GameGraphics
         return Convert.ToHexString(SHA256.HashData(stream));
     }
 
-    internal static string Apply(string file, string expected, int mode, string? source, FsrPlan? launch = null)
+    internal static string Apply(string file, string expected, int mode, string? source, FsrPlan? launch = null, Action? beforeReplace = null)
     {
         lock (Gate)
         {
@@ -135,9 +175,18 @@ internal static class GameGraphics
                 if (Hash(file) != expected || Hash(temp) != digest) throw new IOException("文件已变化，请重试。");
                 var restore = fsr && mode == -1;
                 if (!restore && File.Exists(backup) && Hash(backup) != expected) throw new IOException("已有备份不匹配。");
+                if (fsr && !restore && Directory.GetFiles(Path.GetDirectoryName(file)!, prefix + "*.bak").Length != 0)
+                    throw new IOException("替换前发现新备份，请先核对。");
+                beforeReplace?.Invoke();
                 File.Replace(temp, file, restore || File.Exists(backup) ? null : backup);
                 if (Hash(file) != digest) throw new IOException("写后核验失败，请检查备份。");
-                if (restore) File.Delete(backups[0]);
+                if (fsr && !restore && (Hash(backup) != expected || Hash(source!) != digest))
+                    throw new IOException("写后备份或来源核验失败，请核对。");
+                if (restore)
+                {
+                    if (Hash(backups[0]) != digest) throw new IOException("还原后备份已变化，已保留备份。");
+                    File.Delete(backups[0]);
+                }
                 return restore ? "已还原并核验原版 DLL。" : "已写入并核验。原件备份：" + backup;
             }
             finally { File.Delete(temp); }

@@ -19,25 +19,6 @@ internal sealed record FactoryResetManifestEntry(string File, bool Exists, strin
 
 internal sealed record ProcmanRulesResetFile(int SchemaVersion, ProcmanRuleEntry[] Rules);
 
-internal sealed record LowFrameConfigStampPayload(
-    int Schema,
-    Dictionary<string, JsonElement> Fields,
-    bool Enabled,
-    Guid Revision,
-    bool ScreenKnown,
-    bool Registered,
-    string Width,
-    string Height,
-    ReticleStyle? Reticle,
-    bool ColorKnown,
-    string? ColorLabel,
-    string? ColorDigest,
-    bool? ResolutionParticipation,
-    bool? ReticleParticipation,
-    bool? CalibrationParticipation,
-    string Background,
-    string? Rules);
-
 internal sealed record BugFeedbackReportPayload(
     int schemaVersion,
     string requestId,
@@ -158,7 +139,6 @@ internal sealed record MhcArchivePayload(
 [JsonSerializable(typeof(ProcmanBackgroundConfig))]
 [JsonSerializable(typeof(ProcmanRulesResetFile))]
 [JsonSerializable(typeof(List<FactoryResetManifestEntry>))]
-[JsonSerializable(typeof(LowFrameConfigStampPayload))]
 [JsonSerializable(typeof(BugFeedbackReportPayload))]
 [JsonSerializable(typeof(BackendRecoveryDiagnosticPayload))]
 [JsonSerializable(typeof(BackendUnconfirmedStore.Evidence))]

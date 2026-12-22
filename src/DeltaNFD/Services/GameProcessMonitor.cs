@@ -16,7 +16,14 @@ internal sealed class GameProcessMonitor : IDisposable
     internal bool? DeltaRunning { get; private set; }
     internal bool IsRunning { get; private set; }
     internal int? ProcessId { get; private set; }
-    internal bool? TargetRunning => _state.TargetRunning;
+    internal bool? TargetRunning
+    {
+        get
+        {
+            var target = GameTargetService.Default.Current;
+            return _state.DisplayRunning(target.IsCustom, target.ExecutablePath);
+        }
+    }
     internal CpuFrameStatusSnapshot? Latest => _state.Latest;
     internal string StatusDetail => _state.Detail;
     internal string AutomationError => _service.AutomationError.Length > 0 ? _service.AutomationError
@@ -38,25 +45,35 @@ internal sealed class GameProcessMonitor : IDisposable
     internal Task StartAfterRecoveryAsync() => _state.ConnectAsync(bootstrapAutomation: true);
     internal Task ReconnectAsync() => _state.ConnectAsync(); // Observation-only; no mutation replay.
     internal IDisposable PauseConnections() => _state.PauseConnections();
-    private void OnTargetChanged(GameTarget target) => Dispatch(() => { IsRunning = false; ProcessId = null; Notify(Tick, false, null); });
+    private void OnTargetChanged(GameTarget target) => Dispatch(() =>
+    {
+        IsRunning = false;
+        ProcessId = null;
+        Notify(Tick, false, null);
+        OnStateChanged();
+    });
     private void OnStatusUpdated(CpuFrameStatusSnapshot snapshot) => _state.Accept(snapshot);
     private void OnConnectionEnded() => _state.Unavailable("CPU/帧格状态连接已中断或超时，请点击“重新确认”；如有未确认执行者，请先核对恢复记录。");
     private void OnStateChanged() => Dispatch(() =>
     {
         _fallback.SetEnabled(_state.CanUseReadOnlyFallback);
         var running = _state.DeltaRunning;
-        Backends.PageBackendSessions.Manager.ObserveGames(running,
-            GameTargetService.Default.IsCustom ? _state.TargetRunning : false);
+        var selected = GameTargetService.Default.Current;
+        var presence = selected.IsCustom ? _state.DisplayRunning(true, selected.ExecutablePath) : running;
+        Backends.PageBackendSessions.Manager.ObserveGames(running, selected.IsCustom ? presence : false);
         if (DeltaRunning != running)
         {
             DeltaRunning = running;
             foreach (Action<bool?> handler in DeltaStateChanged?.GetInvocationList() ?? [])
                 try { handler(running); } catch (Exception ex) { Log.Error("栏目游戏状态订阅失败", ex); }
         }
-        if (_state.TargetRunning is { } target)
+        ProcessId = null;
+        if (presence is { } target)
         {
             IsRunning = target;
-            ProcessId = target && _state.Latest?.MonitorRunning == true ? _state.Latest.GamePid : null;
+            if (target && _state.Latest is { MonitorRunning: true, GameRunning: true } snapshot
+                && snapshot.IsCustomTarget == selected.IsCustom && (selected.IsCustom || _state.HasBackendObservation))
+                ProcessId = snapshot.GamePid;
             Notify(Tick, target, ProcessId);
         }
         foreach (Action handler in StatusChanged?.GetInvocationList() ?? [])

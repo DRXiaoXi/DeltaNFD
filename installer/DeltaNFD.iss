@@ -1,9 +1,9 @@
 ; 三角帧不掉洲（Delta No FPS Drops / Delta NFD）安装脚本 · Inno Setup 6
 ; 编译：ISCC.exe DeltaNFD.iss（默认瘦身版：.NET 10 NativeAOT 前端 + 7 个 Rust 原生后端 + 微软官方源按需运行库）
 ; 离线完整版可传：ISCC.exe /DIncludeBundledRuntimes=true DeltaNFD.iss
-; 产物：三角帧不掉洲_DeltaNFD_安装包_0.9700_x64.exe（目标机免装 .NET / VC++ 等前置依赖，LZMA2 固实高压缩）
+; 产物：三角帧不掉洲_DeltaNFD_安装包_0.9702_x64.exe（目标机免装 .NET / VC++ 等前置依赖，LZMA2 固实高压缩）
 ;
-; 当前源码版本：0.9700 / Alpha0.97。内部更新数值保持递增；显示为 Alpha0.97。
+; 当前源码版本：0.9702 / Alpha0.97-RC2。内部更新数值保持递增；显示为 Alpha0.97-RC2。
 ;
 ; 安装/卸载先封锁新启动，通知主程序排空执行者并退出，再逐项核对。
 ; 卸载保留已应用的持久设置和原数据目录，可另存校验副本；无需先完整恢复系统设置。
@@ -15,8 +15,8 @@
 #define MyAppShortName "Delta NFD"
 #define MyAppEnglishName "Delta No FPS Drops"
 #define MyAppDisplayName "三角帧不掉洲（Delta NFD）"
-#define MyAppVersion "0.9700"
-#define MyAppDisplayVersion "Alpha0.97"
+#define MyAppVersion "0.9702"
+#define MyAppDisplayVersion "Alpha0.97-RC2"
 #define MyAppExeName "DeltaNFD.exe"
 ; 登录任务名（与 AppControlService / FrameService 创建的一致）
 #define AutoStartTaskName "DeltaNFD_AutoStart"

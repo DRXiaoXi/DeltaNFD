@@ -6,18 +6,6 @@
         <DataTemplate x:Key="FrameWrappingText"><TextBlock Text="{Binding}" TextWrapping="Wrap"/></DataTemplate>
     </Page.Resources>
     <ScrollViewer IsEnabled="{x:Bind NormalModeControlsEnabled, Mode=OneWay}" HorizontalContentAlignment="Stretch" HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
-        <VisualStateManager.VisualStateGroups>
-            <VisualStateGroup x:Name="FrameTargetSignalStates">
-                <VisualState x:Name="FrameTargetRunning">
-                    <VisualState.StateTriggers><StateTrigger IsActive="{x:Bind FrameSrv.IsGameRunning, Mode=OneWay}"/></VisualState.StateTriggers>
-                    <VisualState.Setters><Setter Target="FrameTargetActivity.Text" Value="已检测到目标游戏运行"/></VisualState.Setters>
-                </VisualState>
-                <VisualState x:Name="FrameTargetNoSignal">
-                    <VisualState.StateTriggers><AdaptiveTrigger MinWindowWidth="0"/></VisualState.StateTriggers>
-                    <VisualState.Setters><Setter Target="FrameTargetActivity.Text" Value="尚未检测到目标游戏运行"/></VisualState.Setters>
-                </VisualState>
-            </VisualStateGroup>
-        </VisualStateManager.VisualStateGroups>
         <Grid HorizontalAlignment="Stretch">
             <StackPanel MaxWidth="1200" Padding="20,20,20,32" Spacing="0" ui:PageMotion.Stagger="True">
                 <ui:PageHeader Title="帧格" SectionLabel="常用开始" Margin="0,0,0,12"
@@ -33,7 +21,7 @@
                                 <Grid ColumnSpacing="8">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                     <Ellipse Width="8" Height="8" Fill="{x:Bind GameDotBrush, Mode=OneWay}" VerticalAlignment="Center" AutomationProperties.AccessibilityView="Raw"/>
-                                    <TextBlock Grid.Column="1" x:Name="FrameTargetActivity" Text="尚未检测到目标游戏运行" Style="{StaticResource NoteStyle}" AutomationProperties.LiveSetting="Polite"/>
+                                    <TextBlock Grid.Column="1" x:Name="FrameTargetActivity" Text="正在确认目标游戏状态…" Style="{StaticResource NoteStyle}" AutomationProperties.LiveSetting="Polite"/>
                                 </Grid>
                             </StackPanel>
                             <StackPanel Grid.Row="1" ui:AdaptiveColumns.WideColumn="1" Spacing="4">
@@ -45,14 +33,10 @@
                         <Grid ColumnSpacing="12" RowSpacing="4">
                             <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-                            <TextBlock Text="低占用模式" Style="{StaticResource H3Style}" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level3"/>
-                            <ToggleSwitch x:Name="LowFrameToggle" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" MinWidth="0"
-                                          IsEnabled="False" OnContent="已选择" OffContent="未选择" AutomationProperties.Name="低占用模式" Toggled="LowFrame_Toggled"/>
-                            <StackPanel Grid.Row="1" Grid.ColumnSpan="2" Spacing="4">
-                                <TextBlock x:Name="LowFrameDescription" Text="这只保存偏好，不会开启帧格。下次确认开启后，完整界面退出，只保留小窗；关闭帧格后回到本页。" Style="{StaticResource NoteStyle}" TextWrapping="Wrap"/>
-                                <TextBlock x:Name="LowFrameStatus" Style="{StaticResource CaptionStyle}" Visibility="Collapsed" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
-                                <Button x:Name="LowFrameRetry" Content="重新读取选项" AutomationProperties.Name="重新读取低占用模式选项" Click="LowFrameRetry_Click" Visibility="Collapsed" HorizontalAlignment="Left" Style="{StaticResource SecondaryButtonStyle}"/>
-                            </StackPanel>
+                            <TextBlock Text="FSR4 自动替换" Style="{StaticResource H3Style}" TextWrapping="Wrap" VerticalAlignment="Center" AutomationProperties.HeadingLevel="Level3"/>
+                            <ToggleSwitch x:Name="FsrAutoReplaceToggle" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Center" MinWidth="0"
+                                          OnContent="已启用" OffContent="未启用" AutomationProperties.Name="FSR4 自动替换" Toggled="FsrAutoReplace_Toggled"/>
+                            <TextBlock x:Name="FsrAutoReplaceStatus" Grid.Row="1" Grid.ColumnSpan="2" TextWrapping="Wrap" Style="{StaticResource NoteStyle}" AutomationProperties.LiveSetting="Polite"/>
                         </Grid>
                         <Border Style="{StaticResource DividerStyle}"/>
                         <TextBlock Text="帧格意外退出时，临时改动可能尚未还原。重新打开工具后，请按恢复提示核对结果。" Style="{StaticResource WarningTextStyle}"/>

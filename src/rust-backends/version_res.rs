@@ -16,7 +16,7 @@ pub fn emit_version_resource(file_description: &str, original_filename: &str) {
         return;
     }
 
-    let pkg_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.9700.0".to_string());
+    let pkg_version = env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.9702.0".to_string());
     let pkg_name = env::var("CARGO_PKG_NAME").unwrap_or_else(|_| file_description.to_string());
     let (major, minor, patch, build) = parse_version_parts(&pkg_version);
     let version_str = format!("{major}.{minor}.{patch}.{build}");

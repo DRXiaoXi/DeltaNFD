@@ -21,7 +21,7 @@ use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetProcessTimes, SetPriorityClass, SetProcessShutdownParameters,
 };
 
-pub const APP_VERSION_NUMERIC: &str = "0.9700.0";
+pub const APP_VERSION_NUMERIC: &str = "0.9702.0";
 
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_USAGE: i32 = 2;
